@@ -1,0 +1,105 @@
+# QW4-001 native fixture probe
+
+This standalone qualification build targets macOS arm64. It uses the
+llama.cpp source archive for commit
+`74e7f44650e264c311e777cd894e24f9847dc050` and the published first GGUF
+shard of `ggml-org/Qwen4-35B-A3B-GGUF` at
+`06c1bf24df22f0045948928730f4ac8169a81f30`. The first shard contains the
+actual vocabulary and metadata. Its SHA-256 is validated by the runner.
+
+The C++ renderer reads the original five chat fixtures. It tokenises
+protocol and data spans independently and passes the admitted IDs to the
+native prefill batch. The reference vectors were generated once with the
+publisher’s encoder at `849378c8db0d4537b7c6731738147378729d8920`. This runner
+consumes those pinned vectors as data. Python runs the fixture orchestration.
+
+The runner generates a small Llama model with synthetic weights and the same
+vocabulary. It loads those weights through the real multipart loader with
+memory mapping enabled and runs native prefill. Strict loading is opt-in and
+treats the explicit ordered backbone list as authoritative. The Mach-O
+`fopen` observer checks the attempted paths. The legacy decoy case checks that
+the observer detects a real attempt opened through upstream discovery.
+
+## Reproduce
+
+From this directory, take the pinned upstream source archive and first shard
+from the earlier qualification cache, or supply those exact artifacts. Use a
+fresh scratch directory for each reproduction.
+
+```sh
+qw4_archive=/private/tmp/minutus-qw4-001/llama-source.tar.gz
+qw4_first_shard=/private/tmp/minutus-qw4-001/first.gguf
+qw4_scratch="$(mktemp -d /private/tmp/minutus-qw4-probe.XXXXXXXX)"
+printf '%s  %s\n' \
+  f87b6d9bc75ff26a60f706751634f5409c9aea9551499b9421fb1585bb611898 \
+  "$qw4_archive" | shasum -a 256 -c -
+mkdir "$qw4_scratch/source"
+tar -xf "$qw4_archive" --strip-components 1 -C "$qw4_scratch/source"
+git -C "$qw4_scratch/source" apply --whitespace=error "$PWD/strict-split-paths.patch"
+cmake -S . -B "$qw4_scratch/build" -G Ninja \
+  -DLLAMA_SOURCE_DIR="$qw4_scratch/source" -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=13.3 \
+  -DGGML_METAL=ON -DGGML_METAL_EMBED_LIBRARY=ON -DGGML_CCACHE=OFF
+cmake --build "$qw4_scratch/build" --target qw4_fixture_probe qw4_file_audit
+python3 run.py "$qw4_scratch/build/qw4_fixture_probe" \
+  "$qw4_scratch/build/libqw4_file_audit.dylib" "$qw4_first_shard" "$qw4_scratch/results"
+```
+
+## Qualification boundary
+
+The fixture suite covers the reference text prompts and ordered tool history
+with synthetic tensors. The live target adds typed image parts and exercises
+the real Qwen4 model. Wider JSON and Unicode serialisation and the other
+reference history controls remain outside this fixture corpus. The loader
+receives verified, canonicalised inputs. Path replacement across a packaged
+app-to-worker launch remains a separate boundary to qualify.
+
+## Live Apple Silicon qualification
+
+Enable the isolated live target after applying the same pinned split patch.
+It uses a single owned native worker, Metal, the matching projector and the
+typed multimodal prompt API. The supervisor verifies every required artifact
+before launch. Its silent-prefill test cancels the independent pipe read,
+retires the native worker and checks its reap deadline. The transport under
+test is the qualification process pipe.
+
+```sh
+cmake -S . -B "$qw4_scratch/build" -DQW4_BUILD_LIVE=ON
+cmake --build "$qw4_scratch/build" --target qw4_live_probe
+python3 run-live.py "$qw4_scratch/build/qw4_live_probe" "$qw4_scratch/live" \
+  "$qw4_shard_one" "$qw4_shard_two" "$qw4_shard_three" "$qw4_projector" \
+  --context 32768
+```
+
+The run writes native logs, ordered stream events and structured timings.
+The first process starts after digest verification. The warm process measures
+restart with the host filesystem cache in its naturally resulting state.
+Native memory, disk and page-in counters are process-wide. The lazy tensor
+messages identify the PLE mode.
+
+The developer bookmark probe links the existing Minutus verifier and native
+bookmark module. Compile `bookmark-live.rs` against the current workspace's
+`model_runtime`, `serde_json`, `objc2` and `objc2_foundation` debug libraries.
+Run `bookmark-live register STATE PIN_RECORD SHARD1 SHARD2 SHARD3 PROJECTOR`
+and then `bookmark-live reopen STATE` in a fresh process. Redirect the
+reopened paths to a JSON file and pass it using `run-live.py --reopened`.
+
+`SandboxBookmarks.swift` is a separate AppKit qualification probe. Build it
+into an ad-hoc signed app with App Sandbox, user-selected read-only and
+app-scoped bookmark entitlements. Run `BookmarkStudy register` with the
+external fixture paths and choose each named file in the native picker.
+Run `BookmarkStudy reopen` with the same ordered paths in a fresh process.
+The probe checks that a fresh process can read each file only while its
+stored security scope is active.
+
+For a signed live run, build the `qw4_live_embedded` target and place
+`libqw4_live_embedded.dylib` in the qualification app's
+`Contents/Frameworks` directory. Sign the library ad hoc before signing
+the qualification app. Place the probe-owned managed member in its app
+container. The live run used a temporary hard link to the same managed
+inode. Pass `BookmarkStudy live CONTEXT MANAGED FIRST THIRD PROJECTOR`;
+the three external members must appear in the order used by `register`.
+The worker reads `text`, `red` and `blue` as newline-delimited fixture
+requests from stdin. The signed host retains the scopes until native
+inference finishes. Scope transfer into a separately packaged inference
+worker remains a separate boundary.

@@ -1,0 +1,126 @@
+diff --git a/include/llama.h b/include/llama.h
+--- a/include/llama.h
++++ b/include/llama.h
+@@ -365,6 +365,7 @@
+         bool no_host;         // bypass host buffer allowing extra buffers to be used
+         bool no_alloc;        // only load metadata and simulate memory allocations
+         bool load_mtp;        // whether to load MTP layers
++        bool strict_splits;   // open only the complete ordered list supplied to llama_model_load_from_splits
+     };
+ 
+     struct llama_sampler_seq_config {
+diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
+--- a/src/llama-model-loader.h
++++ b/src/llama-model-loader.h
+@@ -184,6 +184,7 @@
+         bool check_tensors,
+         bool no_alloc,
+         bool load_mtp,
++        bool strict_splits,
+         const llama_model_kv_override * param_overrides_p,
+         const llama_model_tensor_buft_override * param_tensor_buft_overrides_p);
+ 
+diff --git a/src/llama.cpp b/src/llama.cpp
+--- a/src/llama.cpp
++++ b/src/llama.cpp
+@@ -317,7 +317,8 @@
+         const std::string & fname, std::vector<std::string> & splits, FILE * file, llama_model_params & params) {
+     try {
+         llama_model_loader ml(metadata, set_tensor_data, set_tensor_data_ud, fname, splits, file, params.load_mode,
+-            params.check_tensors, params.no_alloc, params.load_mtp, params.kv_overrides, params.tensor_buft_overrides);
++            params.check_tensors, params.no_alloc, params.load_mtp, params.strict_splits,
++            params.kv_overrides, params.tensor_buft_overrides);
+ 
+         ml.lazy.mode = params.lazy_mode;
+ 
+@@ -403,6 +404,11 @@
+     // TODO: remove
+     ggml_time_init();
+ 
++    if (params.strict_splits && splits.empty()) {
++        LLAMA_LOG_ERROR("%s: strict split loading requires an explicit path list\n", __func__);
++        return nullptr;
++    }
++
+     if (!params.vocab_only && ggml_backend_reg_count() == 0) {
+         LLAMA_LOG_ERROR("%s: no backends are loaded. hint: use ggml_backend_load() or ggml_backend_load_all() to load a backend before calling this function\n", __func__);
+         return nullptr;
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -3684,6 +3684,7 @@
+         /*.no_host                     =*/ false,
+         /*.no_alloc                    =*/ false,
+         /*.load_mtp                    =*/ false,
++        /*.strict_splits               =*/ false,
+     };
+ 
+     return result;
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -545,6 +545,7 @@
+         bool check_tensors,
+         bool no_alloc,
+         bool load_mtp,
++        bool strict_splits,
+         const llama_model_kv_override * param_overrides_p,
+         const llama_model_tensor_buft_override * param_tensor_buft_overrides_p)
+         : metadata(meta), set_tensor_data(set_tensor_data), set_tensor_data_ud(set_tensor_data_ud) {
+@@ -603,6 +604,11 @@
+         const std::string kv_split_no = llm_kv(LLM_KV_SPLIT_NO);
+         get_key(llm_kv(LLM_KV_SPLIT_COUNT), n_split, false);
+ 
++        if (strict_splits && paths.size() != std::max<size_t>(1, n_split)) {
++            throw std::runtime_error(format("invalid strict split count: got %zu, expected %u",
++                    paths.size(), std::max<unsigned>(1, n_split)));
++        }
++
+         if (n_split > 1) {
+             uint16_t idx = 0;
+             get_key(kv_split_no, idx);
+@@ -611,7 +617,7 @@
+             }
+ 
+             std::vector<char> prefix(fname.size() + 1, 0);
+-            if (paths.empty() || llama_split_prefix(prefix.data(), prefix.size(), fname.c_str(), idx, n_split)) {
++            if (!strict_splits && (paths.empty() || llama_split_prefix(prefix.data(), prefix.size(), fname.c_str(), idx, n_split))) {
+                 auto backbone = llama_get_list_splits(fname, idx, n_split);
+                 auto file_name = [](const std::string & path) {
+                     return path.substr(path.find_last_of("/\\") + 1);
+@@ -629,7 +635,7 @@
+                 }
+                 paths = std::move(backbone);
+                 paths.insert(paths.end(), extras.begin(), extras.end());
+-            } else if (paths.size() != n_split) {
++            } else if (!strict_splits && paths.size() != n_split) {
+                 throw std::runtime_error(format("invalid split count, given: %zu splits, but expected %d", paths.size(), n_split));
+             }
+             n_backbone = n_split;
+@@ -690,6 +696,13 @@
+                 }
+                 if (gguf_get_kv_type(ctx_gguf.get(), kid) != GGUF_TYPE_UINT16) {
+                     throw std::runtime_error(format("invalid type for %s in GGUF split %s", kv_split_no.c_str(), fname_split));
++                }
++                if (strict_splits) {
++                    const int count_key = gguf_find_key(ctx_gguf.get(), llm_kv(LLM_KV_SPLIT_COUNT).c_str());
++                    if (count_key < 0 || gguf_get_kv_type(ctx_gguf.get(), count_key) != GGUF_TYPE_UINT16 ||
++                            gguf_get_val_u16(ctx_gguf.get(), count_key) != n_split) {
++                        throw std::runtime_error(format("invalid declared split count in GGUF split %s", fname_split));
++                    }
+                 }
+                 const uint16_t idx_gguf = gguf_get_val_u16(ctx_gguf.get(), kid);
+                 if (idx_gguf != idx) {
+diff --git a/src/llama-quant.cpp b/src/llama-quant.cpp
+--- a/src/llama-quant.cpp
++++ b/src/llama-quant.cpp
+@@ -3230,7 +3230,8 @@
+     const llama_model_kv_override * kv_overrides = params->kv_overrides;
+     std::vector<std::string> splits = {};
+     llama_model_loader ml(/*metadata*/ nullptr, /*set_tensor_data*/ nullptr, /*set_tensor_data_ud*/ nullptr,
+-        fname_inp, splits, /*file*/ nullptr, /*load_mode*/ load_mode, /*check_tensors*/ true, /*no_alloc*/ false, /*load_mtp*/ true, kv_overrides, nullptr);
++        fname_inp, splits, /*file*/ nullptr, /*load_mode*/ load_mode, /*check_tensors*/ true, /*no_alloc*/ false,
++        /*load_mtp*/ true, /*strict_splits*/ false, kv_overrides, nullptr);
+     ml.init_mappings(false); // no prefetching
+ 
+     auto mparams = llama_model_default_params();
