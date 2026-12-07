@@ -1,7 +1,7 @@
 //! Resolve import-verified external files using current access and availability checks.
 use crate::{AppCore, AppCoreError};
 use app_storage::{ModelCompanionMetadata, ModelMetadata};
-use model_runtime::{ModelArtifact, ModelManifest};
+use model_runtime::ModelManifest;
 use std::path::Path;
 
 use super::availability::{external_state, require_available};
@@ -99,14 +99,4 @@ impl AppCore {
         }
         Ok(())
     }
-}
-pub(super) fn bundle_artifacts(model: &ModelManifest) -> Vec<&ModelArtifact> {
-    std::iter::once(model.artifact())
-        .chain(
-            model
-                .companions()
-                .iter()
-                .map(model_runtime::CompanionArtifact::artifact),
-        )
-        .collect()
 }

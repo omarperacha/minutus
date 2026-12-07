@@ -1,3 +1,4 @@
+use super::multipart::{RawMultipartBundle, validate_multipart};
 use super::{
     ArtifactFormat, ArtifactKey, CatalogueError, CompanionArtifact, CompanionKind, Deserialize,
     HashSet, InferenceBackend, MAX_COMPANIONS, MAX_CONTEXT_TOKENS, MAX_DISPLAY_NAME_BYTES,
@@ -20,6 +21,8 @@ pub(super) struct RawModelManifest {
     version: String,
     display_name: String,
     artifact: RawModelArtifact,
+    #[serde(default, deserialize_with = "RawMultipartBundle::deserialize_present")]
+    multipart: Option<RawMultipartBundle>,
     companions: Vec<RawCompanionArtifact>,
     companion_compatibility_version: String,
     multimodal_profile: Option<RawMultimodalProfile>,
@@ -104,6 +107,7 @@ struct RawOllamaDistribution {
 pub(super) fn validate_model(
     raw: RawModelManifest,
     index: usize,
+    schema_version: u32,
 ) -> Result<ModelManifest, CatalogueError> {
     validate_identifier(&raw.id, MAX_ID_BYTES).map_err(|reason| invalid(index, "id", reason))?;
     validate_version_component(&raw.version, MAX_VERSION_BYTES)
@@ -183,10 +187,11 @@ pub(super) fn validate_model(
     let usage_policy_url = validate_https_url(&raw.usage_policy_url)
         .map_err(|reason| invalid(index, "usagePolicyUrl", reason))?;
 
-    Ok(ModelManifest {
+    let mut model = ModelManifest {
         key,
         display_name: raw.display_name,
         artifact,
+        multipart: None,
         companions,
         companion_compatibility_version: raw.companion_compatibility_version,
         multimodal_profile,
@@ -199,7 +204,9 @@ pub(super) fn validate_model(
         ollama,
         license_url,
         usage_policy_url,
-    })
+    };
+    model.multipart = validate_multipart(raw.multipart, &model, schema_version, index)?;
+    Ok(model)
 }
 
 fn validate_tensor_artifact(

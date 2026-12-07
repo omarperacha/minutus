@@ -201,6 +201,11 @@ impl AppCore {
             return Ok(self.catalogue_registration_state(key)?
                 == ipc_types::ModelRegistrationState::Available);
         }
+        // Multipart bundles require per-file registration. Singular managed
+        // receipts carry no verification evidence for the other weight shards.
+        if model.multipart().is_some() {
+            return Ok(false);
+        }
         if model.backend() == InferenceBackend::Ollama {
             let selection = ModelSelection {
                 model_id: model.key().id().to_owned(),
@@ -269,6 +274,9 @@ impl AppCore {
             .model_catalogue
             .model(key)
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
+        if model.multipart().is_some() {
+            return Ok(false);
+        }
         if model.backend() == InferenceBackend::Ollama {
             return match self
                 .with_ollama_provider(|provider| Ok(provider.check_available().is_ok()))
@@ -940,9 +948,7 @@ pub(super) fn complete_model_bytes(
     {
         return Ok(bytes);
     }
-    let artifacts = std::iter::once(model.artifact())
-        .chain(model.companions().iter().map(CompanionArtifact::artifact))
-        .collect::<Vec<_>>();
+    let artifacts = model.artifacts().collect::<Vec<_>>();
     checked_artifact_bytes(&artifacts)
 }
 

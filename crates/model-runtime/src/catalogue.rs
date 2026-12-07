@@ -5,11 +5,13 @@ use std::{collections::HashSet, error::Error, fmt};
 use serde::Deserialize;
 use url::Url;
 
+mod multipart;
 mod platform;
 mod speech;
 mod tensor_bundle;
 mod validation;
 
+pub use multipart::MultipartModelBundle;
 pub use platform::ModelPlatform;
 pub use tensor_bundle::OllamaBlob;
 
@@ -21,7 +23,7 @@ pub use error::CatalogueError;
 use validation::{RawCatalogue, validate_model};
 
 /// Catalogue schema understood by this build.
-pub const CATALOGUE_SCHEMA_VERSION: u32 = 4;
+pub const CATALOGUE_SCHEMA_VERSION: u32 = 5;
 
 const MAX_CATALOGUE_BYTES: usize = 1024 * 1024;
 const MAX_MODELS: usize = 128;
@@ -39,7 +41,7 @@ const MAX_CONTEXT_TOKENS: u32 = 1_048_576;
 ///
 /// Returns an error if the bundled document is malformed or violates an invariant.
 pub fn bundled_catalogue() -> Result<ModelCatalogue, CatalogueError> {
-    ModelCatalogue::parse_json(include_str!("../catalogue/v4.json"))
+    ModelCatalogue::parse_json(include_str!("../catalogue/v5.json"))
 }
 
 /// Stable identity of one model release.
@@ -483,6 +485,7 @@ pub struct ModelManifest {
     key: ModelKey,
     display_name: String,
     artifact: ModelArtifact,
+    multipart: Option<MultipartModelBundle>,
     companions: Vec<CompanionArtifact>,
     companion_compatibility_version: String,
     multimodal_profile: Option<MultimodalProfile>,
@@ -510,10 +513,41 @@ impl ModelManifest {
         &self.display_name
     }
 
-    /// Returns the primary downloadable artifact.
+    /// Returns the single-file weights or the first shard of a multipart release.
     #[must_use]
     pub const fn artifact(&self) -> &ModelArtifact {
         &self.artifact
+    }
+
+    /// Returns the additional shards and provenance of a multipart release.
+    #[must_use]
+    pub const fn multipart(&self) -> Option<&MultipartModelBundle> {
+        self.multipart.as_ref()
+    }
+
+    /// Iterates over all required weights in loader order.
+    pub fn weight_artifacts(&self) -> impl Iterator<Item = &ModelArtifact> {
+        std::iter::once(self.artifact()).chain(
+            self.multipart()
+                .into_iter()
+                .flat_map(MultipartModelBundle::additional_shards),
+        )
+    }
+
+    /// Iterates over weights followed by companions in catalogue order.
+    pub fn artifacts(&self) -> impl Iterator<Item = &ModelArtifact> {
+        self.weight_artifacts()
+            .chain(self.companions().iter().map(CompanionArtifact::artifact))
+    }
+
+    /// Iterates over artifacts whose absence prevents bundle readiness.
+    pub fn required_artifacts(&self) -> impl Iterator<Item = &ModelArtifact> {
+        self.weight_artifacts().chain(
+            self.companions()
+                .iter()
+                .filter(|companion| companion.required_for_setup())
+                .map(CompanionArtifact::artifact),
+        )
     }
 
     /// Returns companion artifacts in stable catalogue order.

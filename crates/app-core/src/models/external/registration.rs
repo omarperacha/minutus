@@ -6,10 +6,7 @@ use model_runtime::{
 };
 use std::path::{Path, PathBuf};
 
-use super::{
-    availability::{external_state, require_available},
-    runtime::bundle_artifacts,
-};
+use super::availability::{external_state, require_available};
 impl AppCore {
     /// Registers exact catalogue files in place after verifying the complete bundle.
     ///
@@ -32,7 +29,7 @@ impl AppCore {
         if !self.external_import_supported(key)? {
             return Err(ExternalModelError::Unsupported.into());
         }
-        let artifacts = bundle_artifacts(model);
+        let artifacts: Vec<_> = model.artifacts().collect();
         if paths.len() != artifacts.len() {
             return Err(AppCoreError::InvalidCompanionSelection);
         }
@@ -46,10 +43,9 @@ impl AppCore {
         let mut files = Vec::new();
         for (artifact, path) in artifacts.into_iter().zip(paths) {
             let Some(path) = path else {
-                if artifact.key() == model.artifact().key()
-                    || model
-                        .companion(artifact.key().id())
-                        .is_some_and(model_runtime::CompanionArtifact::required_for_setup)
+                if model
+                    .required_artifacts()
+                    .any(|required| required.key() == artifact.key())
                 {
                     return Err(AppCoreError::InvalidCompanionSelection);
                 }

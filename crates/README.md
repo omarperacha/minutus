@@ -188,6 +188,16 @@ before filesystem checks; grants never replace SHA verification. Removal and
 replacement stop inference before releasing scopes, and scopes outlive provider
 teardown. No bookmark, path or native scope is exposed through model/frontend IPC.
 
+### Multipart chat model bundles
+
+Catalogue schema v5 binds each split GGUF weight shard and required projector to
+one conversion revision. The same release records the publisher revision,
+reference encoder, tokenizer and patched runtime identities. The catalogue lists
+weights in loader order, followed by companions. The app-core availability check
+requires an import-verified or download-verified record for each required file and
+checks its current access and file stamp. Existing schema v4 catalogue documents
+and persisted single-file registrations remain readable with their original keys.
+
 ### Speech model boundary
 
 `model-runtime/catalogue/speech-v1.json` and `SpeechProfile` are an independently

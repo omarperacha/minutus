@@ -10,7 +10,7 @@ fn initializes_private_rust_owned_storage() -> Result<(), Box<dyn Error>> {
         SCHEMA_VERSION
     );
     assert!(app.diagnostic_logging_enabled());
-    assert_eq!(app.model_catalogue().models().len(), 3);
+    assert_eq!(app.model_catalogue().models().len(), 4);
     assert_eq!(
         app.model_catalogue()
             .models()

@@ -3,9 +3,8 @@ use crate::{AppCore, AppCoreError};
 use app_storage::ExternalModelRegistration;
 use ipc_types::ModelRegistrationState;
 use model_runtime::{ExternalModelError, ModelKey, ModelManifest, external_file_stamp};
-use std::path::Path;
+use std::{collections::HashSet, path::Path};
 
-use super::runtime::bundle_artifacts;
 impl AppCore {
     /// Durable registration plus current availability; missing files never erase history.
     ///
@@ -58,36 +57,36 @@ pub(super) fn external_state(
     registration: &ExternalModelRegistration,
     access: &dyn super::ExternalModelAccess,
 ) -> ModelRegistrationState {
-    let artifacts = bundle_artifacts(model);
     if registration.selection.model_id != model.key().id()
         || registration.selection.model_version != model.key().version()
         || registration.verification_failed
     {
         return ModelRegistrationState::VerificationFailed;
     }
-    let has_primary = registration
-        .files
-        .iter()
-        .any(|file| file.artifact_id == model.artifact().key().id());
-    let missing_required = !has_primary
-        || model
-            .companions()
+    let missing_required = model.required_artifacts().any(|artifact| {
+        !registration
+            .files
             .iter()
-            .filter(|companion| companion.required_for_setup())
-            .any(|companion| {
-                !registration
-                    .files
-                    .iter()
-                    .any(|file| file.artifact_id == companion.artifact().key().id())
-            });
+            .any(|file| file.artifact_id == artifact.key().id())
+    });
+    let multipart = model.multipart().is_some();
+    let mut next_position = 0;
+    let mut paths = HashSet::new();
     let mut state = ModelRegistrationState::Available;
     for file in &registration.files {
-        let Some(artifact) = artifacts
-            .iter()
-            .find(|artifact| artifact.key().id() == file.artifact_id)
+        let Some((position, artifact)) = model
+            .artifacts()
+            .enumerate()
+            .find(|(_, artifact)| artifact.key().id() == file.artifact_id)
         else {
             return ModelRegistrationState::VerificationFailed;
         };
+        if multipart {
+            if position < next_position || !paths.insert(&file.path) {
+                return ModelRegistrationState::VerificationFailed;
+            }
+            next_position = position + 1;
+        }
         if artifact.sha256() != file.sha256 || artifact.installed_bytes() != file.bytes {
             return ModelRegistrationState::VerificationFailed;
         }
@@ -111,3 +110,6 @@ pub(super) fn external_state(
         state
     }
 }
+
+#[cfg(test)]
+mod tests;

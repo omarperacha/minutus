@@ -8,8 +8,6 @@ use model_runtime::{
 };
 use std::path::{Path, PathBuf};
 
-use super::runtime::bundle_artifacts;
-
 impl AppCore {
     /// Projects module requirements and individual availability without exposing paths.
     ///
@@ -24,9 +22,11 @@ impl AppCore {
         let verification_failed = self
             .external_registration(model)?
             .is_some_and(|record| record.verification_failed);
-        Ok(bundle_artifacts(model)
-            .into_iter()
-            .map(|artifact| {
+        let weight_count = model.weight_artifacts().count();
+        Ok(model
+            .artifacts()
+            .enumerate()
+            .map(|(index, artifact)| {
                 let companion = model.companion(artifact.key().id());
                 let file = files
                     .iter()
@@ -35,6 +35,9 @@ impl AppCore {
                     artifact_id: artifact.key().id().to_owned(),
                     display_name: companion.map_or_else(
                         || {
+                            if weight_count > 1 {
+                                return format!("Weight shard {} of {weight_count}", index + 1);
+                            }
                             model
                                 .display_name()
                                 .split(" · ")
@@ -196,7 +199,7 @@ impl AppCore {
         }
         files.retain(|retained| retained.artifact_id != file.artifact_id);
         files.push(file);
-        let artifacts = bundle_artifacts(model);
+        let artifacts: Vec<_> = model.artifacts().collect();
         files.sort_by_key(|file| {
             artifacts
                 .iter()
@@ -248,7 +251,7 @@ impl AppCore {
         let mut files = Vec::new();
         let provider_installed = model.backend() == InferenceBackend::Ollama
             && self.catalogue_model_installed(model.key())?;
-        for artifact in bundle_artifacts(model) {
+        for artifact in model.artifacts() {
             let recorded = if provider_installed {
                 self.ollama_models_directory.as_ref().map(|root| {
                     (
@@ -310,8 +313,8 @@ fn module_artifact<'a>(
     model: &'a ModelManifest,
     artifact_id: &str,
 ) -> Result<&'a ModelArtifact, AppCoreError> {
-    bundle_artifacts(model)
-        .into_iter()
+    model
+        .artifacts()
         .find(|artifact| artifact.key().id() == artifact_id)
         .ok_or(AppCoreError::InvalidCompanionSelection)
 }

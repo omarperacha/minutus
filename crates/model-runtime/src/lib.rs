@@ -22,8 +22,8 @@ pub use catalogue::{
     ArtifactFormat, ArtifactKey, CATALOGUE_SCHEMA_VERSION, CatalogueError, CompanionArtifact,
     CompanionKind, InferenceBackend, ModelArtifact, ModelCapabilities, ModelCapability,
     ModelCatalogue, ModelDefaults, ModelIntegrationStatus, ModelKey, ModelManifest, ModelPlatform,
-    MultimodalProfile, OllamaBlob, OllamaDistribution, SpeechBackend, SpeechCatalogue,
-    SpeechProfile, bundled_catalogue, bundled_speech_catalogue,
+    MultimodalProfile, MultipartModelBundle, OllamaBlob, OllamaDistribution, SpeechBackend,
+    SpeechCatalogue, SpeechProfile, bundled_catalogue, bundled_speech_catalogue,
 };
 pub use download::{
     DownloadCancellation, DownloadError, DownloadPhase, DownloadProgress, ModelDownloadManager,

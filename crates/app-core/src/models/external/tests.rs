@@ -37,7 +37,7 @@ impl Fixture {
         core.ollama_service = std::sync::Mutex::new(service);
 
         let mut document: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../model-runtime/catalogue/v4.json"))?;
+            serde_json::from_str(include_str!("../../../../model-runtime/catalogue/v5.json"))?;
         let models = document["models"].as_array_mut().ok_or("models missing")?;
         models.truncate(1);
         let model = &mut models[0];
@@ -678,8 +678,8 @@ fn persisted_native_access_is_restored_before_availability_and_runtime_use()
         .model_catalogue
         .model(&fixture.key)
         .ok_or("model missing")?;
-    let artifacts: Vec<_> = super::runtime::bundle_artifacts(model)
-        .iter()
+    let artifacts: Vec<_> = model
+        .artifacts()
         .map(|artifact| artifact.key().id().to_owned())
         .collect();
     for (artifact, path) in artifacts.iter().zip(&fixture.paths) {

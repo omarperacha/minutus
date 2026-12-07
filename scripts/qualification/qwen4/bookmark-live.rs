@@ -6,7 +6,7 @@ use model_runtime::{ModelCatalogue, external_file_stamp, verify_external_file};
 use serde_json::{Value, json};
 use std::{error::Error, fs, path::Path};
 
-const CATALOGUE: &str = include_str!("../../../crates/model-runtime/catalogue/v4.json");
+const CATALOGUE: &str = include_str!("../../../crates/model-runtime/catalogue/v5.json");
 
 fn register(pin_path: &Path, destination: &Path, paths: &[String]) -> Result<(), Box<dyn Error>> {
     let pins: Value = serde_json::from_slice(&fs::read(pin_path)?)?;

@@ -1,7 +1,6 @@
 use super::{
-    ArtifactKey, CATALOGUE_SCHEMA_VERSION, CatalogueError, CompanionArtifact, HashSet,
-    MAX_CATALOGUE_BYTES, MAX_MODELS, ModelArtifact, ModelKey, ModelManifest, RawCatalogue,
-    validate_model,
+    ArtifactKey, CATALOGUE_SCHEMA_VERSION, CatalogueError, HashSet, MAX_CATALOGUE_BYTES,
+    MAX_MODELS, ModelArtifact, ModelKey, ModelManifest, RawCatalogue, validate_model,
 };
 
 /// Validated, immutable catalogue owned by Rust.
@@ -23,7 +22,7 @@ impl ModelCatalogue {
             return Err(CatalogueError::TooLarge);
         }
         let raw: RawCatalogue = serde_json::from_str(json).map_err(CatalogueError::Json)?;
-        if raw.schema_version != CATALOGUE_SCHEMA_VERSION {
+        if !matches!(raw.schema_version, 4 | CATALOGUE_SCHEMA_VERSION) {
             return Err(CatalogueError::UnsupportedSchema {
                 found: raw.schema_version,
                 supported: CATALOGUE_SCHEMA_VERSION,
@@ -40,13 +39,11 @@ impl ModelCatalogue {
         let mut artifact_keys = HashSet::with_capacity(raw.models.len());
         let mut models = Vec::with_capacity(raw.models.len());
         for (index, model) in raw.models.into_iter().enumerate() {
-            let validated = validate_model(model, index)?;
+            let validated = validate_model(model, index, raw.schema_version)?;
             if !model_keys.insert(validated.key.clone()) {
                 return Err(CatalogueError::DuplicateModel(validated.key));
             }
-            for artifact in std::iter::once(&validated.artifact)
-                .chain(validated.companions.iter().map(CompanionArtifact::artifact))
-            {
+            for artifact in validated.artifacts() {
                 if !artifact_keys.insert(artifact.key.clone()) {
                     return Err(CatalogueError::DuplicateArtifact(artifact.key.clone()));
                 }
@@ -80,12 +77,8 @@ impl ModelCatalogue {
     /// Resolves one exact artifact.
     #[must_use]
     pub fn artifact(&self, key: &ArtifactKey) -> Option<&ModelArtifact> {
-        self.models
-            .iter()
-            .flat_map(|model| {
-                std::iter::once(model.artifact())
-                    .chain(model.companions().iter().map(CompanionArtifact::artifact))
-            })
+        self.model(key.model())?
+            .artifacts()
             .find(|artifact| artifact.key() == key)
     }
 }
