@@ -10,7 +10,13 @@ type Props = {
   model: CatalogueModel; disabled: boolean; onChanged: () => Promise<void>; children?: ReactNode;
   settings?: boolean; setupActive?: boolean; onSetupStarted?: () => void; onSetupFinished?: () => void; onBusyChange?: (busy: boolean) => void;
 };
-type Operation = { artifactId: string; kind: "import" | "download" };
+type Operation = { artifactId: string | null; kind: "import" | "download"; bundle: boolean };
+
+function formatBytes(bytes: number) {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(2)} GiB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
+  return `${bytes.toLocaleString()} B`;
+}
 
 export function ModelFileActions({ model, disabled, onChanged, children, settings = false, setupActive = false, onSetupStarted, onSetupFinished, onBusyChange }: Props) {
   const [locallyExpanded, setExpanded] = useState(false);
@@ -18,7 +24,9 @@ export function ModelFileActions({ model, disabled, onChanged, children, setting
   const [operation, setOperation] = useState<Operation | null>(null);
   const [removing, setRemoving] = useState(false);
   const [progress, setProgress] = useState<ExternalModelProgress | null>(null);
+  const [completedDownloads, setCompletedDownloads] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [cancelRequested, setCancelRequested] = useState(false);
   const busy = operation !== null || removing;
   const readiness = moduleSetupReadiness(model.modules);
   const missingModules = model.modules.filter((module) => module.registrationState !== "available");
@@ -28,36 +36,67 @@ export function ModelFileActions({ model, disabled, onChanged, children, setting
     if (expanded && !busy && readiness.allReady && onSetupFinished) onSetupFinished();
   }, [expanded, busy, readiness.allReady, onSetupFinished]);
 
-  async function run(modules: CatalogueModule | CatalogueModule[], kind: Operation["kind"]) {
+  async function run(modules: CatalogueModule | CatalogueModule[], kind: Operation["kind"], bundle = false) {
     if (busy || disabled) return;
     const pending = Array.isArray(modules) ? modules : [modules];
     if (pending.length === 0) return;
     onSetupStarted?.();
     onBusyChange?.(true);
-    setOperation({ artifactId: pending[0].artifactId, kind });
+    setOperation({ artifactId: bundle ? null : pending[0].artifactId, kind, bundle });
     setError(null);
     setProgress(null);
+    setCompletedDownloads([]);
+    setCancelRequested(false);
+    let activeId = bundle ? null : pending[0].artifactId;
     let unlisten: (() => void) | undefined;
     try {
-      for (const module of pending) {
-        setOperation({ artifactId: module.artifactId, kind });
+      unlisten = await listen<ExternalModelProgress>("external-model-progress", ({ payload }) => {
+        if (payload.modelId !== model.id || payload.modelVersion !== model.version) return;
+        if (!bundle && activeId !== payload.artifactId) return;
+        if (bundle && activeId && activeId !== payload.artifactId) {
+          const completedId = activeId;
+          setCompletedDownloads((previous) => [...previous, completedId]);
+        }
+        activeId = payload.artifactId;
+        setOperation({ artifactId: activeId, kind, bundle });
+        setProgress(payload);
+      });
+      if (bundle) {
+        await invoke("download_model_module", { selection, artifactId: null });
+      } else for (const module of pending) {
+        activeId = module.artifactId;
+        setOperation({ artifactId: activeId, kind, bundle });
         setProgress(null);
-        unlisten = await listen<ExternalModelProgress>("external-model-progress", ({ payload }) => {
-          if (payload.modelId === model.id && payload.artifactId === module.artifactId) setProgress(payload);
-        });
-        await invoke(kind === "import" ? "register_external_model" : "download_model_module", { selection, artifactId: module.artifactId });
-        unlisten();
-        unlisten = undefined;
+        if (kind === "import") {
+          if (!(await invoke<boolean>("register_external_model", { selection, artifactId: module.artifactId }))) break;
+        } else {
+          await invoke("download_model_module", { selection, artifactId: module.artifactId });
+        }
         await onChanged();
       }
     } catch (failure) {
-      setError(modelFileErrorMessage(failure));
+      const module = model.modules.find((entry) => entry.artifactId === activeId);
+      const cancelled = typeof failure === "object" && failure !== null && "code" in failure && failure.code === "cancelled";
+      setError(cancelled ? "Download paused. Retry to resume from retained files." : `${module ? `${module.displayName} — ` : ""}${modelFileErrorMessage(failure)}`);
     } finally {
       unlisten?.();
       await onChanged().catch(() => setError("Could not refresh module availability. Reopen Settings to retry."));
       setOperation(null);
       setProgress(null);
+      setCompletedDownloads([]);
+      setCancelRequested(false);
       onBusyChange?.(false);
+    }
+  }
+
+  async function cancelDownload() {
+    setCancelRequested(true);
+    try {
+      if (!(await invoke<boolean>("cancel_model_download"))) setCancelRequested(false);
+    }
+    catch (failure) {
+      setCancelRequested(false);
+      setError(modelFileErrorMessage(failure));
     }
   }
 
@@ -76,11 +115,12 @@ export function ModelFileActions({ model, disabled, onChanged, children, setting
   }
 
   if (!model.localImportSupported) return children ? <div className="model-import">{children}</div> : null;
-  if (settings && model.installed && readiness.allReady && !model.externalFiles && !expanded) return null;
+  if (settings && !model.setupOnly && model.installed && readiness.allReady && !model.externalFiles && !expanded) return null;
   return <div className="model-import model-file-actions">
     {expanded ? <div className="model-module-list" aria-label="Model setup modules">
       {model.modules.map((module) => {
-        const ready = module.registrationState === "available";
+        const completed = completedDownloads.includes(module.artifactId);
+        const ready = completed || module.registrationState === "available";
         const active = operation?.artifactId === module.artifactId;
         return <section className="model-module" key={module.artifactId} aria-label={`${module.displayName} — ${module.required ? "Required" : "Optional"}`}>
           <div className="model-module-heading">
@@ -89,31 +129,41 @@ export function ModelFileActions({ model, disabled, onChanged, children, setting
           </div>
           <small className="model-module-filename">{module.fileName}</small>
           <span className={ready ? "setting-status configured" : "setting-status"} role="status">
-            {active ? progress ? progress.phase === "downloading" ? "Downloading…" : "Verifying SHA-256…" : operation?.kind === "import" ? "Choose this module’s file…" : "Starting download…" : moduleStatusLabel(module)}
+            {active ? progress ? progress.phase === "downloading" ? "Downloading…" : progress.phase === "installing" ? "Saving verified file…" : "Verifying SHA-256…" : operation?.kind === "import" ? "Choose this module’s file…" : "Preparing download…" : completed ? "Downloaded · Verified" : moduleStatusLabel(module)}
           </span>
           {!ready ? <div className="model-module-actions">
             <button className="secondary-action" type="button" disabled={disabled || busy} onClick={() => void run(module, "import")}>
               {module.registrationState === "unavailable" || module.registrationState === "verificationFailed" ? "Locate local files" : "Import from local files"}
             </button>
             <button className="secondary-action" type="button" disabled={disabled || busy} onClick={() => void run(module, "download")} aria-label={`Download ${module.displayName} — ${module.required ? "Required" : "Optional"}`}>
-              Download · {(module.downloadBytes / 1024 ** 3 >= 1 ? `${(module.downloadBytes / 1024 ** 3).toFixed(1)} GiB` : `${(module.downloadBytes / 1024 ** 2).toFixed(0)} MiB`)}
+              Download · {formatBytes(module.downloadBytes)}
             </button>
           </div> : null}
-          {active && progress ? <progress aria-label={`${module.displayName} ${progress.phase}`} max={progress.totalBytes} value={progress.verifiedBytes} /> : null}
-          {active && operation?.kind === "download" && progress?.phase === "downloading" ? <button className="secondary-action" type="button" onClick={() => void invoke("cancel_model_download")}>Cancel download</button> : null}
+          {active && progress ? <>
+            <progress aria-label={`${module.displayName} ${progress.phase}`} max={progress.totalBytes} value={progress.verifiedBytes} />
+            <small>{formatBytes(progress.verifiedBytes)} / {formatBytes(progress.totalBytes)}</small>
+          </> : null}
         </section>;
       })}
-      <p className="phase-note">Every Required module must be verified to finish setup. Optional modules can be added later in Settings. Imported files stay in place and are never copied, moved or deleted.</p>
+      {operation?.bundle ? <div className="download-progress" role="status">
+        {progress ? <>
+          <span>Bundle download · {formatBytes(progress.aggregateBytes)} / {formatBytes(progress.aggregateTotalBytes)}</span>
+          <progress aria-label="Bundle download" value={progress.aggregateBytes} max={progress.aggregateTotalBytes} />
+        </> : <span>Preparing bundle download…</span>}
+      </div> : null}
+      {operation?.kind === "download" ? <button className="secondary-action" type="button" disabled={cancelRequested || !progress} onClick={() => void cancelDownload()}>{cancelRequested ? "Pausing…" : "Cancel and keep progress"}</button> : null}
+      <p className="phase-note">{model.setupOnly ? "Choose each of the three weight shards and the matching image projector, or download any missing files. Imported files stay in place." : "Every Required module must be verified to finish setup. Optional modules can be added later in Settings. Imported files stay in place and are never copied, moved or deleted."}</p>
     </div> : null}
     <div className="model-file-action-buttons">
       {!busy && !expanded ? children : null}
-      {!expanded && (!settings || !model.installed || !readiness.allReady) ? <button className="secondary-action" type="button" disabled={disabled || busy} onClick={() => { onSetupStarted?.(); setExpanded(true); }}>{model.installed ? "Manage modules" : "Import local files"}</button> : null}
+      {!expanded && (model.setupOnly || !settings || !model.installed || !readiness.allReady) ? <button className="secondary-action" type="button" disabled={disabled || busy} onClick={() => { onSetupStarted?.(); setExpanded(true); }}>{model.setupOnly || model.installed ? "Manage modules" : "Import local files"}</button> : null}
       {settings && expanded ? <button className="secondary-action" type="button" disabled={disabled || busy} onClick={() => setExpanded(false)}>Done</button> : null}
+      {expanded && model.setupOnly && !readiness.requiredReady ? <button className="primary-action" type="button" disabled={disabled || busy} onClick={() => void run(missingModules.filter((module) => module.required), "download", true)}>Download required files</button> : null}
       {expanded && onSetupFinished ? <>
         {missingModules.some((module) => !module.required) ? <button className="primary-action" type="button" disabled={disabled || busy} onClick={() => void run(missingModules, "download")}>Download all modules</button> : null}
         <button className="primary-action" type="button" disabled={disabled || busy} onClick={() => readiness.requiredReady ? onSetupFinished() : void run(missingModules.filter((module) => module.required), "download")}>{readiness.requiredReady ? "Finish setup" : "Download required modules"}</button>
       </> : null}
-      {settings && model.externalFiles ? <button className="secondary-action" type="button" disabled={disabled || busy} onClick={() => void remove()}>Remove from Minutus</button> : null}
+      {settings && (model.setupOnly ? expanded : model.externalFiles) ? <button className="secondary-action" type="button" disabled={disabled || busy} onClick={() => void remove()}>Remove from Minutus</button> : null}
     </div>
     {error ? <p className="download-error" role="alert">{error}</p> : null}
   </div>;

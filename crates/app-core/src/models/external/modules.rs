@@ -6,7 +6,10 @@ use model_runtime::{
     CompanionKind, DownloadCancellation, DownloadProgress, ExternalModelError, InferenceBackend,
     ModelArtifact, ModelKey, ModelManifest, external_file_stamp, verify_external_file,
 };
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::UNIX_EPOCH,
+};
 
 impl AppCore {
     /// Projects module requirements and individual availability without exposing paths.
@@ -19,9 +22,11 @@ impl AppCore {
             .model(key)
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
         let files = self.module_files(model)?;
-        let verification_failed = self
-            .external_registration(model)?
-            .is_some_and(|record| record.verification_failed);
+        let verification_failed = self.external_registration(model)?.is_some_and(|record| {
+            record.verification_failed
+                || (model.multipart().is_some()
+                    && !super::availability::registration_matches(model, &record))
+        });
         let weight_count = model.weight_artifacts().count();
         Ok(model
             .artifacts()
@@ -69,7 +74,9 @@ impl AppCore {
                         }
                     }),
                     source: file.map(|file| {
-                        if self.is_managed_module(artifact, Path::new(&file.path)) {
+                        if file.access_bookmark.is_none()
+                            && self.is_managed_module(artifact, Path::new(&file.path))
+                        {
                             ModelModuleSource::Downloaded
                         } else {
                             ModelModuleSource::Imported
@@ -148,16 +155,93 @@ impl AppCore {
         let _activity = self.foreground_activity.begin_chat()?;
         let model = self.module_model(key)?;
         let artifact = module_artifact(model, artifact_id)?;
-        let downloaded = self
-            .model_downloads
-            .download(artifact, cancellation, &mut progress)?;
-        // Capture a stable verified-file stamp for the same durable registration
-        // format as local imports. Runtime use checks access and file attributes.
-        let file = verified_file(artifact, downloaded.path(), |_| {})?;
+        self.download_module(model, artifact, cancellation, &mut progress)
+    }
+
+    /// Downloads missing required modules in catalogue order under one cancellation handle.
+    ///
+    /// Progress includes the active file and cumulative transfer bytes for this attempt.
+    /// # Errors
+    /// Returns setup, disk-space, cancellation, transfer or persistence failures.
+    /// Successfully registered modules survive cancellation and later failures.
+    pub fn download_required_multipart_modules(
+        &self,
+        key: &ModelKey,
+        cancellation: &DownloadCancellation,
+        mut progress: impl FnMut(&str, DownloadProgress, u64, u64),
+    ) -> Result<(), AppCoreError> {
+        let _activity = self.foreground_activity.begin_chat()?;
+        let model = self.module_model(key)?;
+        if !self.multipart_setup_supported(model) {
+            return Err(ExternalModelError::Unsupported.into());
+        }
+        let modules = self.catalogue_modules(key)?;
+        let pending = model
+            .required_artifacts()
+            .filter(|artifact| {
+                !modules.iter().any(|module| {
+                    module.artifact_id == artifact.key().id()
+                        && module.registration_state == ModelRegistrationState::Available
+                })
+            })
+            .collect::<Vec<_>>();
+        let total = pending
+            .iter()
+            .map(|artifact| artifact.download_bytes())
+            .sum::<u64>();
+        self.model_downloads.ensure_disk_space_for(&pending)?;
+        let mut completed = 0;
+        for artifact in pending {
+            self.download_module(model, artifact, cancellation, |step| {
+                progress(
+                    artifact.key().id(),
+                    step,
+                    completed + step.downloaded_bytes(),
+                    total,
+                );
+            })?;
+            completed += artifact.download_bytes();
+        }
+        Ok(())
+    }
+
+    fn download_module(
+        &self,
+        model: &ModelManifest,
+        artifact: &ModelArtifact,
+        cancellation: &DownloadCancellation,
+        progress: impl FnMut(DownloadProgress),
+    ) -> Result<(), AppCoreError> {
         if cancellation.is_cancelled() {
             return Err(model_runtime::DownloadError::Cancelled.into());
         }
-        self.publish_module(model, file)
+        let downloaded = self
+            .model_downloads
+            .download(artifact, cancellation, progress)?;
+        let (bytes, modified_nanos) = external_file_stamp(downloaded.path())?;
+        let verified_stamp = downloaded
+            .modified_at()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| ExternalModelError::Changed)?
+            .as_nanos()
+            .to_string();
+        if bytes != downloaded.byte_size() || modified_nanos != verified_stamp {
+            return Err(ExternalModelError::Changed.into());
+        }
+        if cancellation.is_cancelled() {
+            return Err(model_runtime::DownloadError::Cancelled.into());
+        }
+        self.publish_module(
+            model,
+            ExternalModelFile {
+                artifact_id: artifact.key().id().to_owned(),
+                path: downloaded.path().to_string_lossy().into_owned(),
+                sha256: downloaded.sha256().to_owned(),
+                bytes,
+                modified_nanos,
+                access_bookmark: None,
+            },
+        )
     }
 
     fn module_model(&self, key: &ModelKey) -> Result<&ModelManifest, AppCoreError> {
@@ -165,7 +249,7 @@ impl AppCore {
             .model_catalogue
             .model(key)
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
-        if !self.external_import_supported(key)? {
+        if !self.catalogue_module_setup_supported(key)? {
             return Err(ExternalModelError::Unsupported.into());
         }
         Ok(model)
@@ -216,19 +300,21 @@ impl AppCore {
             verification_failed: false,
             files,
         };
-        self.model_runtime.unload_model()?;
-        self.ollama_shutdown.stop_for_model_change()?;
-        if let Some(store) = &self.ollama_models_directory {
-            if let Some(previous) = &previous {
-                for file in &previous.files {
-                    model_runtime::unlink_external_blob(
-                        store,
-                        Path::new(&file.path),
-                        &file.sha256,
-                    )?;
+        if model.multipart().is_none() {
+            self.model_runtime.unload_model()?;
+            self.ollama_shutdown.stop_for_model_change()?;
+            if let Some(store) = &self.ollama_models_directory {
+                if let Some(previous) = &previous {
+                    for file in &previous.files {
+                        model_runtime::unlink_external_blob(
+                            store,
+                            Path::new(&file.path),
+                            &file.sha256,
+                        )?;
+                    }
                 }
+                model_runtime::unregister_external_model_metadata(store, model)?;
             }
-            model_runtime::unregister_external_model_metadata(store, model)?;
         }
         self.with_storage(|storage| storage.save_external_model(&registration))?;
         if let Some(previous) = previous {
@@ -300,7 +386,7 @@ impl AppCore {
     }
 
     fn is_managed_module(&self, artifact: &ModelArtifact, path: &Path) -> bool {
-        self.model_downloads.is_published(artifact, path)
+        self.model_downloads.owns_artifact_path(artifact, path)
             || self.ollama_models_directory.as_ref().is_some_and(|root| {
                 path == root
                     .join("blobs")

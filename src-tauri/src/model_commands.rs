@@ -28,7 +28,7 @@ fn catalogue_snapshot(core: &AppCore) -> Result<Vec<CatalogueModel>, IpcError> {
     core.model_catalogue()
         .models()
         .iter()
-        .filter(|model| model.is_manageable())
+        .filter(|model| model.is_manageable() || core.multipart_setup_supported(model))
         .map(|model| {
             let installed = core
                 .catalogue_model_installed(model.key())
@@ -37,16 +37,9 @@ fn catalogue_snapshot(core: &AppCore) -> Result<Vec<CatalogueModel>, IpcError> {
                 .ollama_distribution()
                 .and_then(model_runtime::OllamaDistribution::tensor_bundle_bytes)
                 .or_else(|| {
-                    std::iter::once(model.artifact())
-                        .chain(
-                            model
-                                .companions()
-                                .iter()
-                                .map(model_runtime::CompanionArtifact::artifact),
-                        )
-                        .try_fold(0_u64, |total, artifact| {
-                            total.checked_add(artifact.download_bytes())
-                        })
+                    model.artifacts().try_fold(0_u64, |total, artifact| {
+                        total.checked_add(artifact.download_bytes())
+                    })
                 })
                 .ok_or_else(IpcError::internal)?;
             Ok(CatalogueModel {
@@ -67,7 +60,10 @@ fn catalogue_snapshot(core: &AppCore) -> Result<Vec<CatalogueModel>, IpcError> {
                 download_bytes: if model.is_mlx() {
                     bundle_download_bytes
                 } else {
-                    model.artifact().download_bytes()
+                    model
+                        .weight_artifacts()
+                        .map(model_runtime::ModelArtifact::download_bytes)
+                        .sum()
                 },
                 bundle_download_bytes,
                 recommended_memory_bytes: model.recommended_memory_bytes(),
@@ -81,9 +77,10 @@ fn catalogue_snapshot(core: &AppCore) -> Result<Vec<CatalogueModel>, IpcError> {
                     .catalogue_uses_external_files(model.key())
                     .map_err(app_core_error)?,
                 local_import_supported: core
-                    .external_import_supported(model.key())
+                    .catalogue_module_setup_supported(model.key())
                     .map_err(app_core_error)?,
                 chat_selectable: model.is_integrated(),
+                setup_only: core.multipart_setup_supported(model),
                 modules: core
                     .catalogue_modules(model.key())
                     .map_err(app_core_error)?,

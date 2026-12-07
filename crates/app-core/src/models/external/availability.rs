@@ -57,10 +57,7 @@ pub(super) fn external_state(
     registration: &ExternalModelRegistration,
     access: &dyn super::ExternalModelAccess,
 ) -> ModelRegistrationState {
-    if registration.selection.model_id != model.key().id()
-        || registration.selection.model_version != model.key().version()
-        || registration.verification_failed
-    {
+    if !registration_matches(model, registration) {
         return ModelRegistrationState::VerificationFailed;
     }
     let missing_required = model.required_artifacts().any(|artifact| {
@@ -69,27 +66,8 @@ pub(super) fn external_state(
             .iter()
             .any(|file| file.artifact_id == artifact.key().id())
     });
-    let multipart = model.multipart().is_some();
-    let mut next_position = 0;
-    let mut paths = HashSet::new();
     let mut state = ModelRegistrationState::Available;
     for file in &registration.files {
-        let Some((position, artifact)) = model
-            .artifacts()
-            .enumerate()
-            .find(|(_, artifact)| artifact.key().id() == file.artifact_id)
-        else {
-            return ModelRegistrationState::VerificationFailed;
-        };
-        if multipart {
-            if position < next_position || !paths.insert(&file.path) {
-                return ModelRegistrationState::VerificationFailed;
-            }
-            next_position = position + 1;
-        }
-        if artifact.sha256() != file.sha256 || artifact.installed_bytes() != file.bytes {
-            return ModelRegistrationState::VerificationFailed;
-        }
         if super::access::restore_file(access, file).is_err() {
             state = ModelRegistrationState::Unavailable;
             continue;
@@ -109,6 +87,38 @@ pub(super) fn external_state(
     } else {
         state
     }
+}
+
+pub(super) fn registration_matches(
+    model: &ModelManifest,
+    registration: &ExternalModelRegistration,
+) -> bool {
+    if registration.selection.model_id != model.key().id()
+        || registration.selection.model_version != model.key().version()
+        || registration.verification_failed
+    {
+        return false;
+    }
+    let multipart = model.multipart().is_some();
+    let mut next_position = 0;
+    let mut paths = HashSet::new();
+    for file in &registration.files {
+        let Some((position, artifact)) = model
+            .artifacts()
+            .enumerate()
+            .find(|(_, artifact)| artifact.key().id() == file.artifact_id)
+        else {
+            return false;
+        };
+        if multipart && (position < next_position || !paths.insert(&file.path)) {
+            return false;
+        }
+        next_position = position + 1;
+        if artifact.sha256() != file.sha256 || artifact.installed_bytes() != file.bytes {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]

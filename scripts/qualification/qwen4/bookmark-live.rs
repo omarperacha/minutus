@@ -2,11 +2,9 @@
 #[path = "../../../src-tauri/src/workspace_bookmark.rs"]
 mod workspace_bookmark;
 
-use model_runtime::{ModelCatalogue, external_file_stamp, verify_external_file};
+use model_runtime::{bundled_catalogue, external_file_stamp, verify_external_file};
 use serde_json::{Value, json};
 use std::{error::Error, fs, path::Path};
-
-const CATALOGUE: &str = include_str!("../../../crates/model-runtime/catalogue/v5.json");
 
 fn register(pin_path: &Path, destination: &Path, paths: &[String]) -> Result<(), Box<dyn Error>> {
     let pins: Value = serde_json::from_slice(&fs::read(pin_path)?)?;
@@ -17,30 +15,25 @@ fn register(pin_path: &Path, destination: &Path, paths: &[String]) -> Result<(),
         return Err("the development probe requires the four pinned members".into());
     }
 
+    let catalogue = bundled_catalogue()?;
+    let model = catalogue
+        .models()
+        .iter()
+        .find(|model| model.key().id() == "qwen/qwen4-35b-a3b")
+        .ok_or("missing multipart catalogue release")?;
+    let artifacts = model.required_artifacts().collect::<Vec<_>>();
+    if artifacts.len() != pins.len() {
+        return Err("catalogue has a different required membership".into());
+    }
     let mut registrations = Vec::with_capacity(paths.len());
-    for (index, (pin, path)) in pins.iter().zip(paths).enumerate() {
-        let mut catalogue: Value = serde_json::from_str(CATALOGUE)?;
-        let mut record = catalogue["models"][0].take();
-        // The catalogue's single-artifact validator expects this field to
-        // cover the stored size. The probe uses the temporary record for
-        // integrity verification and derives no memory recommendation from it.
-        let installed_bytes = pin["bytes"].as_u64().ok_or("invalid pinned size")?;
-        let fixture_memory = record["recommendedMemoryBytes"]
-            .as_u64()
-            .unwrap_or_default();
-        record["recommendedMemoryBytes"] = json!(fixture_memory.max(installed_bytes));
-        record["artifact"] = json!({
-            "id": format!("qw4-live-probe-{index}"),
-            "fileName": pin["filename"],
-            "format": "gguf",
-            "downloadUrl": pin["url"],
-            "downloadBytes": pin["bytes"],
-            "installedBytes": pin["bytes"],
-            "sha256": pin["sha256"],
-        });
-        catalogue["models"] = json!([record]);
-        let parsed = ModelCatalogue::parse_json(&catalogue.to_string())?;
-        let artifact = parsed.models()[0].artifact();
+    for (index, ((pin, path), artifact)) in pins.iter().zip(paths).zip(artifacts).enumerate() {
+        if pin["filename"].as_str() != Some(artifact.file_name())
+            || pin["url"].as_str() != Some(artifact.download_url().as_str())
+            || pin["bytes"].as_u64() != Some(artifact.installed_bytes())
+            || pin["sha256"].as_str() != Some(artifact.sha256())
+        {
+            return Err("qualification pin differs from the catalogue membership".into());
+        }
         let verified = verify_external_file(artifact, Path::new(path), |_| ())?;
         let canonical = verified.path.canonicalize()?;
         let bookmark = workspace_bookmark::create_read_only(&canonical)

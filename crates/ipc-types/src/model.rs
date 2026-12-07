@@ -162,6 +162,8 @@ pub struct CatalogueModel {
     pub local_import_supported: bool,
     /// Whether this build has both provider and adapter support for active chat.
     pub chat_selectable: bool,
+    /// Development-only file setup before the serving provider is available.
+    pub setup_only: bool,
     /// Required and optional companion artifacts in catalogue order.
     pub companions: Vec<CatalogueCompanion>,
     /// Independently selectable setup modules, primary first.
@@ -286,6 +288,8 @@ pub struct ModelImportReceipt {
 pub struct ExternalModelProgress {
     /// Publisher-qualified model identity.
     pub model_id: String,
+    /// Exact catalogue release whose file is in progress.
+    pub model_version: String,
     /// Exact module whose selection or transfer is in progress.
     pub artifact_id: String,
     /// Download or verification phase for this module.
@@ -293,7 +297,13 @@ pub struct ExternalModelProgress {
     /// Bytes transferred or read and hashed.
     #[ts(type = "number")]
     pub verified_bytes: u64,
-    /// Total bundle bytes to verify.
+    /// Total bytes for this file.
     #[ts(type = "number")]
     pub total_bytes: u64,
+    /// Bytes transferred across all files in the current operation.
+    #[ts(type = "number")]
+    pub aggregate_bytes: u64,
+    /// Total bytes to transfer in the current operation, including retained partials.
+    #[ts(type = "number")]
+    pub aggregate_total_bytes: u64,
 }

@@ -269,7 +269,8 @@ export function App() {
       || left.displayName.localeCompare(right.displayName)),
     [models],
   );
-  const model = models.find((item) => item.id === selectedModelId) ?? models[0];
+  const model = models.find((item) => item.id === selectedModelId && !item.setupOnly)
+    ?? models.find((item) => !item.setupOnly);
   const percentage = useMemo(() => {
     if (!progress || progress.aggregateTotalBytes === 0) return 0;
     return Math.min(100, (progress.aggregateDownloadedBytes / progress.aggregateTotalBytes) * 100);
@@ -476,12 +477,12 @@ export function App() {
                       <p>{candidate.capabilities.join(" · ")}</p>
                       <div className="model-specs">
                         <span>{formatSize(candidate.bundleDownloadBytes)} complete bundle</span>
-                        {!candidate.providerAvailable ? <span className="model-runtime-warning">Local runtime needs attention</span> : null}
+                        {candidate.setupOnly ? <span>Development file setup</span> : !candidate.providerAvailable ? <span className="model-runtime-warning">Local runtime needs attention</span> : null}
                       </div>
                     </div>
                     <Suspense fallback={<p className="phase-note">Loading module options…</p>}>
                     <ModelFileActions settings model={candidate} disabled={downloadState === "downloading" || activeChatResponse !== null} onChanged={refreshModels}>
-                      {!candidate.installed && !candidate.externalFiles ? (
+                      {!candidate.setupOnly && !candidate.installed && !candidate.externalFiles ? (
                         <button className="secondary-action" type="button"
                           disabled={downloadState === "downloading"}
                           onClick={() => void installModel(candidate)}>
@@ -574,7 +575,7 @@ export function App() {
                       setProgress(null);
                     }}
                   >
-                    {orderedModels.map((candidate) => (
+                    {orderedModels.filter((candidate) => !candidate.setupOnly).map((candidate) => (
                       <option key={candidate.id} value={candidate.id}>
                         {candidate.displayName}{candidate.recommended ? " · Recommended" : ""}
                       </option>

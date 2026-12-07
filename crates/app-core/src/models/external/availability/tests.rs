@@ -2,7 +2,10 @@ use std::{error::Error, fs, path::Path};
 
 use app_storage::{ExternalModelFile, ExternalModelRegistration, ModelMetadata};
 use ipc_types::{ModelRegistrationState, ModelSelection};
-use model_runtime::{ModelCatalogue, ModelKey, verify_external_file};
+use model_runtime::{
+    DownloadCancellation, DownloadError, DownloadPhase, ModelCatalogue, ModelKey,
+    verify_external_file,
+};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -193,5 +196,205 @@ fn invalid_multipart_file_records_are_never_ready() -> Result<(), Box<dyn Error>
         app.with_storage(|storage| storage.save_external_model(&duplicate))
             .is_err()
     );
+    Ok(())
+}
+
+#[test]
+fn multipart_setup_reopens_registered_paths_and_only_removes_managed_files()
+-> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (catalogue, key, registration) = bundle_fixture(directory.path())?;
+    let app_dir = directory.path().join("app");
+    let mut app = AppCore::initialize(&app_dir)?;
+    app.model_catalogue = catalogue.clone();
+    let [first, managed, third, projector] = registration.files.as_slice() else {
+        return Err("expected three shards and a projector".into());
+    };
+    assert!(
+        app.register_catalogue_module(&key, &first.artifact_id, Path::new(&first.path), |_, _| {})
+            .is_err()
+    );
+    app.multipart_setup_enabled = true;
+    assert!(!app.catalogue_provider_available(&key)?);
+    app.register_catalogue_module(&key, &first.artifact_id, Path::new(&first.path), |_, _| {})?;
+    assert!(
+        app.register_catalogue_module(&key, &third.artifact_id, Path::new(&first.path), |_, _| {})
+            .is_err()
+    );
+    assert_eq!(
+        app.catalogue_registration_state(&key)?,
+        ModelRegistrationState::Incomplete
+    );
+    let owned_path = app_dir
+        .join("models/installed")
+        .join(format!("{}.gguf", managed.sha256));
+    fs::rename(&managed.path, &owned_path)?;
+    app.download_catalogue_module(
+        &key,
+        &managed.artifact_id,
+        &DownloadCancellation::new(),
+        |_| {},
+    )?;
+    app.register_catalogue_module(&key, &third.artifact_id, Path::new(&third.path), |_, _| {})?;
+    assert!(app.with_multipart_model_files(&key, |_, _| ()).is_err());
+    assert!(!app.catalogue_model_installed(&key)?);
+    app.register_catalogue_module(
+        &key,
+        &projector.artifact_id,
+        Path::new(&projector.path),
+        |_, _| {},
+    )?;
+    drop(app);
+
+    let mut reopened = AppCore::initialize(&app_dir)?;
+    reopened.multipart_setup_enabled = true;
+    reopened.model_catalogue = catalogue;
+    assert_eq!(
+        reopened.catalogue_registration_state(&key)?,
+        ModelRegistrationState::Available
+    );
+    let original_paths = [
+        Path::new(&first.path).canonicalize()?,
+        owned_path.canonicalize()?,
+        Path::new(&third.path).canonicalize()?,
+    ];
+    let decoy = original_paths[0].with_file_name("Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf");
+    fs::write(&decoy, b"unregistered sibling")?;
+    let projector_path = Path::new(&projector.path).canonicalize()?;
+    reopened.with_multipart_model_files(&key, |weights, vision| {
+        assert_eq!(weights, original_paths);
+        assert_eq!(vision, projector_path);
+        assert!(reopened.forget_external_model(&key).is_err());
+    })?;
+    let relocated = directory.path().join("relocated-projector.gguf");
+    fs::rename(&projector.path, &relocated)?;
+    assert_eq!(
+        reopened.catalogue_registration_state(&key)?,
+        ModelRegistrationState::Unavailable
+    );
+    assert!(reopened.catalogue_uses_external_files(&key)?);
+    assert!(
+        reopened
+            .with_multipart_model_files(&key, |_, _| ())
+            .is_err()
+    );
+    reopened.register_catalogue_module(&key, &projector.artifact_id, &relocated, |_, _| {})?;
+    assert!(reopened.catalogue_model_installed(&key)?);
+    reopened.forget_external_model(&key)?;
+    assert!(!owned_path.exists());
+    assert_eq!(fs::read(&first.path)?, b"GGUF header");
+    assert_eq!(fs::read(&third.path)?, b"GGUF ending");
+    assert_eq!(fs::read(relocated)?, b"GGUF vision");
+    assert_eq!(
+        reopened.catalogue_registration_state(&key)?,
+        ModelRegistrationState::NotInstalled
+    );
+    Ok(())
+}
+
+#[test]
+fn interrupted_multipart_import_preserves_the_existing_record() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (catalogue, key, registration) = bundle_fixture(directory.path())?;
+    let mut app = AppCore::initialize(directory.path().join("app"))?;
+    app.model_catalogue = catalogue;
+    app.multipart_setup_enabled = true;
+    let [header, _, _, projector] = registration.files.as_slice() else {
+        return Err("expected three shards and a projector".into());
+    };
+    app.register_catalogue_module(
+        &key,
+        &header.artifact_id,
+        Path::new(&header.path),
+        |_, _| {},
+    )?;
+    let before = app.catalogue_modules(&key)?;
+    let displaced = directory.path().join("displaced-vision.gguf");
+    let mut displaced_during_verification = false;
+    let result = app.register_catalogue_module(
+        &key,
+        &projector.artifact_id,
+        Path::new(&projector.path),
+        |bytes, _| {
+            if bytes == 0 {
+                displaced_during_verification = fs::rename(&projector.path, &displaced).is_ok();
+            }
+        },
+    );
+    assert!(displaced_during_verification && result.is_err());
+    assert_eq!(
+        app.catalogue_registration_state(&key)?,
+        ModelRegistrationState::Incomplete
+    );
+    assert_eq!(app.catalogue_modules(&key)?, before);
+    Ok(())
+}
+
+#[test]
+fn multipart_download_cancellation_keeps_verified_members_for_retry() -> Result<(), Box<dyn Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let (catalogue, key, registration) = bundle_fixture(directory.path())?;
+    let app_dir = directory.path().join("app");
+    let mut app = AppCore::initialize(&app_dir)?;
+    app.model_catalogue = catalogue;
+    app.multipart_setup_enabled = true;
+    let [first, second, third, projector] = registration.files.as_slice() else {
+        return Err("expected three shards and a projector".into());
+    };
+    // Seed private cache files. Full SHA verification still runs via the download manager.
+    for file in &registration.files {
+        let owned = app_dir
+            .join("models/installed")
+            .join(format!("{}.gguf", file.sha256));
+        fs::rename(&file.path, &owned)?;
+    }
+    let cancel = DownloadCancellation::new();
+    let result =
+        app.download_required_multipart_modules(&key, &cancel, |id, step, bytes, total| {
+            assert!(bytes <= total);
+            if id == second.artifact_id && step.phase() == DownloadPhase::Verifying {
+                cancel.cancel();
+            }
+        });
+    assert!(matches!(
+        result,
+        Err(crate::AppCoreError::ModelDownload(DownloadError::Cancelled))
+    ));
+    let modules = app.catalogue_modules(&key)?;
+    assert_eq!(
+        modules[0].registration_state,
+        ModelRegistrationState::Available
+    );
+    assert_eq!(
+        modules[1].registration_state,
+        ModelRegistrationState::NotInstalled
+    );
+    assert!(!app.catalogue_model_installed(&key)?);
+    let mut transferred = Vec::new();
+    app.download_required_multipart_modules(
+        &key,
+        &DownloadCancellation::new(),
+        |id, step, bytes, total| {
+            assert_eq!(total, second.bytes + third.bytes + projector.bytes);
+            assert_ne!(id, first.artifact_id);
+            if step.phase() == DownloadPhase::Installing {
+                transferred.push((id.to_owned(), bytes));
+            }
+        },
+    )?;
+    assert_eq!(
+        transferred,
+        [
+            (second.artifact_id.clone(), second.bytes),
+            (third.artifact_id.clone(), second.bytes + third.bytes),
+            (
+                projector.artifact_id.clone(),
+                second.bytes + third.bytes + projector.bytes
+            ),
+        ]
+    );
+    assert!(app.catalogue_model_installed(&key)?);
+    assert!(!app.catalogue_uses_external_files(&key)?);
     Ok(())
 }

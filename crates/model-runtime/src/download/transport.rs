@@ -2,7 +2,7 @@ use super::{
     ACCEPT_ENCODING, CONTENT_LENGTH, CONTENT_RANGE, COPY_BUFFER_BYTES, Client, Digest,
     DownloadCancellation, DownloadError, DownloadPhase, DownloadProgress, File, ModelArtifact,
     OpenOptions, PROGRESS_INTERVAL_BYTES, Path, RANGE, Read, Seek, SeekFrom, Sha256, StatusCode,
-    Url, VerifiedModelArtifact, Write, fs, io,
+    SystemTime, Url, VerifiedModelArtifact, Write, fs, io,
 };
 
 pub(super) fn transfer_response(
@@ -206,12 +206,10 @@ pub(super) fn verify_file(
         return Err(DownloadError::InstalledArtifactInvalid);
     }
     let mut file = File::open(path).map_err(DownloadError::Storage)?;
-    let length = file.metadata().map_err(DownloadError::Storage)?.len();
-    if length != artifact.download_bytes() {
-        return Err(DownloadError::InstalledArtifactInvalid);
-    }
+    let length = artifact.download_bytes();
+    let modified_at = verification_stamp(&file, length)?;
     let actual = sha256_reader(&mut file, cancellation)?;
-    if actual != artifact.sha256() {
+    if actual != artifact.sha256() || verification_stamp(&file, length)? != modified_at {
         return Err(DownloadError::InstalledArtifactInvalid);
     }
     validate_format(artifact, &mut file)?;
@@ -220,7 +218,16 @@ pub(super) fn verify_file(
         path: path.to_owned(),
         byte_size: length,
         sha256: actual,
+        modified_at,
     })
+}
+
+pub(super) fn verification_stamp(file: &File, bytes: u64) -> Result<SystemTime, DownloadError> {
+    let metadata = file.metadata().map_err(DownloadError::Storage)?;
+    if metadata.len() != bytes {
+        return Err(DownloadError::InstalledArtifactInvalid);
+    }
+    metadata.modified().map_err(DownloadError::Storage)
 }
 
 pub(super) fn sha256_reader(

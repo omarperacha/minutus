@@ -1278,6 +1278,10 @@ export type ExternalModelProgress = {
  */
 modelId: string,
 /**
+ * Exact catalogue release whose file is in progress.
+ */
+modelVersion: string,
+/**
  * Exact module whose selection or transfer is in progress.
  */
 artifactId: string,
@@ -1290,9 +1294,17 @@ phase: ModelDownloadPhase,
  */
 verifiedBytes: number,
 /**
- * Total bundle bytes to verify.
+ * Total bytes for this file.
  */
-totalBytes: number, };
+totalBytes: number,
+/**
+ * Bytes transferred across all files in the current operation.
+ */
+aggregateBytes: number,
+/**
+ * Total bytes to transfer in the current operation, including retained partials.
+ */
+aggregateTotalBytes: number, };
 
 export type ModelModuleSource = "imported" | "downloaded";
 
@@ -1399,6 +1411,10 @@ localImportSupported: boolean,
  * Whether this build has both provider and adapter support for active chat.
  */
 chatSelectable: boolean,
+/**
+ * Development-only file setup before the serving provider is available.
+ */
+setupOnly: boolean,
 /**
  * Required and optional companion artifacts in catalogue order.
  */

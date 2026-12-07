@@ -198,6 +198,20 @@ requires an import-verified or download-verified record for each required file a
 checks its current access and file stamp. Existing schema v4 catalogue documents
 and persisted single-file registrations remain readable with their original keys.
 
+The multipart Settings flow is available on Apple Silicon development builds with
+`ZETA_DEV_QW4_SETUP=1`. The native commands select one explicit file at a time or
+download the required missing members under a shared cancellation handle. The
+download manager checks remaining disk bytes, verifies SHA-256 before publication
+and retains partial data for retry. Each verified file is committed independently
+in catalogue order. Import preserves its original location and read-only bookmark.
+The setup flag leaves chat eligibility and provider dispatch gated.
+
+The host-only `AppCore::with_multipart_model_files` boundary restores registered
+scopes and hands the strict loader its exact ordered weight paths and projector.
+It holds the foreground lease until the loader callback returns. Paths and
+bookmark data stay in the native host. Removal releases scopes and removes private
+download files while retaining externally selected files.
+
 ### Speech model boundary
 
 `model-runtime/catalogue/speech-v1.json` and `SpeechProfile` are an independently

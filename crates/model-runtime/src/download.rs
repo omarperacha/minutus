@@ -10,7 +10,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use reqwest::{
@@ -125,6 +125,7 @@ pub struct VerifiedModelArtifact {
     path: PathBuf,
     byte_size: u64,
     sha256: String,
+    modified_at: SystemTime,
 }
 
 impl VerifiedModelArtifact {
@@ -150,6 +151,12 @@ impl VerifiedModelArtifact {
     #[must_use]
     pub fn sha256(&self) -> &str {
         &self.sha256
+    }
+
+    /// Returns the modification time of the bytes checked by this verification.
+    #[must_use]
+    pub const fn modified_at(&self) -> SystemTime {
+        self.modified_at
     }
 }
 
@@ -245,12 +252,18 @@ impl ModelDownloadManager {
     /// complete digest verification before loading the file.
     #[must_use]
     pub fn is_published(&self, artifact: &ModelArtifact, path: &Path) -> bool {
-        if path != self.installed_path(artifact) {
+        if !self.owns_artifact_path(artifact, path) {
             return false;
         }
         fs::symlink_metadata(path).is_ok_and(|metadata| {
             metadata.file_type().is_file() && metadata.len() == artifact.installed_bytes()
         })
+    }
+
+    /// Reports whether a path is the manager's private slot for this artifact.
+    #[must_use]
+    pub fn owns_artifact_path(&self, artifact: &ModelArtifact, path: &Path) -> bool {
+        path == self.installed_path(artifact)
     }
 
     fn download_with<S, F>(
@@ -414,6 +427,7 @@ impl ModelDownloadManager {
         partial
             .seek(SeekFrom::Start(0))
             .map_err(DownloadError::Storage)?;
+        let modified_at = verification_stamp(&partial, artifact.download_bytes())?;
         let actual = sha256_reader(&mut partial, cancellation)?;
         if actual != artifact.sha256() {
             reset_partial(&mut partial)?;
@@ -427,6 +441,9 @@ impl ModelDownloadManager {
             return Err(error);
         }
         partial.sync_all().map_err(DownloadError::Storage)?;
+        if verification_stamp(&partial, artifact.download_bytes())? != modified_at {
+            return Err(DownloadError::InstalledArtifactInvalid);
+        }
         progress(DownloadProgress {
             downloaded_bytes: artifact.download_bytes(),
             total_bytes: artifact.download_bytes(),
@@ -442,6 +459,7 @@ impl ModelDownloadManager {
             path: installed_path,
             byte_size: artifact.download_bytes(),
             sha256: actual,
+            modified_at,
         })
     }
 
@@ -468,7 +486,11 @@ impl ModelDownloadManager {
         verify_file(artifact, &self.installed_path(artifact), cancellation)
     }
 
-    pub(crate) fn remove_artifact(&self, artifact: &ModelArtifact) -> Result<(), DownloadError> {
+    /// Removes owned installed and partial files for an artifact no longer in use.
+    ///
+    /// # Errors
+    /// Returns a storage or download-manager error if removal fails.
+    pub fn remove_artifact(&self, artifact: &ModelArtifact) -> Result<(), DownloadError> {
         let _operation = self
             .operation
             .lock()
@@ -484,7 +506,7 @@ mod transport;
 use transport::{
     DownloadSource, ReqwestSource, check_cancelled, create_private_directory, ensure_disk_space,
     open_private_partial, remove_partial_if_present, reset_partial, sha256_reader, sync_directory,
-    transfer_response, validate_format, verify_file,
+    transfer_response, validate_format, verification_stamp, verify_file,
 };
 #[cfg(test)]
 use transport::{ResponseKind, SourceResponse, parse_content_range};

@@ -145,10 +145,24 @@ impl AppCore {
             .model_catalogue
             .model(key)
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
-        Ok(self.external_registration(model)?.is_some())
+        let registration = self.external_registration(model)?;
+        if model.multipart().is_none() {
+            return Ok(registration.is_some());
+        }
+        Ok(registration.is_some_and(|record| {
+            record.files.iter().any(|file| {
+                file.access_bookmark.is_some()
+                    || !model.artifacts().any(|artifact| {
+                        artifact.key().id() == file.artifact_id
+                            && self
+                                .model_downloads
+                                .owns_artifact_path(artifact, Path::new(&file.path))
+                    })
+            })
+        }))
     }
 
-    /// Unregisters external files and removes only runtime-owned symlink aliases.
+    /// Removes the registration, private managed multipart files and legacy runtime aliases.
     ///
     /// # Errors
     /// Returns runtime or persistence failures. External targets are never deleted.
@@ -158,6 +172,21 @@ impl AppCore {
             .model_catalogue
             .model(key)
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
+        if model.multipart().is_some() {
+            if !self.multipart_setup_supported(model) {
+                return Err(ExternalModelError::Unsupported.into());
+            }
+            let registration = self.external_registration(model)?;
+            self.remove_multipart_downloads(model, registration.as_ref())?;
+            if let Some(registration) = registration {
+                self.with_storage(|storage| storage.forget_external_model(&registration.model_id))?;
+                for file in &registration.files {
+                    self.external_model_access
+                        .release(Path::new(&file.path), file.access_bookmark.as_deref());
+                }
+            }
+            return Ok(());
+        }
         if let Some(registration) = self.external_registration(model)? {
             self.model_runtime.unload_model()?;
             self.ollama_shutdown.stop_for_model_change()?;
