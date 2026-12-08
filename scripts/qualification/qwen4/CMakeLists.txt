@@ -19,10 +19,12 @@ set(LLAMA_BUILD_MTMD "${QW4_BUILD_LIVE}" CACHE BOOL "" FORCE)
 
 add_subdirectory("${LLAMA_SOURCE_DIR}" llama EXCLUDE_FROM_ALL)
 
-add_executable(qw4_fixture_probe probe.cpp prompt.cpp)
+set(QW4_PROMPT_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../qwen4")
+add_executable(qw4_fixture_probe probe.cpp "${QW4_PROMPT_SOURCE}/prompt.cpp")
 target_include_directories(qw4_fixture_probe SYSTEM PRIVATE
     "${LLAMA_SOURCE_DIR}/vendor"
 )
+target_include_directories(qw4_fixture_probe PRIVATE "${QW4_PROMPT_SOURCE}")
 target_compile_options(qw4_fixture_probe PRIVATE -Wall -Wextra -Werror)
 target_link_libraries(qw4_fixture_probe PRIVATE llama)
 
@@ -30,10 +32,11 @@ add_library(qw4_file_audit SHARED file_audit.cpp)
 target_compile_options(qw4_file_audit PRIVATE -Wall -Wextra -Werror)
 
 if(QW4_BUILD_LIVE)
-    add_executable(qw4_live_probe live.cpp prompt.cpp)
-    add_library(qw4_live_embedded SHARED live.cpp prompt.cpp)
+    add_executable(qw4_live_probe live.cpp "${QW4_PROMPT_SOURCE}/prompt.cpp")
+    add_library(qw4_live_embedded SHARED live.cpp "${QW4_PROMPT_SOURCE}/prompt.cpp")
     target_compile_definitions(qw4_live_embedded PRIVATE QW4_EMBEDDED)
     foreach(probe_target qw4_live_probe qw4_live_embedded)
+        target_include_directories(${probe_target} PRIVATE "${QW4_PROMPT_SOURCE}")
         target_include_directories(${probe_target} SYSTEM PRIVATE "${LLAMA_SOURCE_DIR}/vendor")
         target_compile_options(${probe_target} PRIVATE -Wall -Wextra -Werror)
         target_link_libraries(${probe_target} PRIVATE mtmd)

@@ -13,6 +13,13 @@ native prefill batch. The reference vectors were generated once with the
 publisher’s encoder at `849378c8db0d4537b7c6731738147378729d8920`. This runner
 consumes those pinned vectors as data. Python runs the fixture orchestration.
 
+The worker and fixture probe build the same renderer from `scripts/qwen4`.
+The adapter fixtures add Unicode trimming at assistant-history boundaries,
+reference JSON number formatting, literal image marker spellings, and image
+ordering when tool results are reordered. The publisher's encoder supplied
+the full reference ID vectors, including image placeholders. Real image
+prefill replaces the placeholders with projector chunks from the actual PNG.
+
 The runner generates a small Llama model with synthetic weights and the same
 vocabulary. It loads those weights through the real multipart loader with
 memory mapping enabled and runs native prefill. Strict loading is opt-in and

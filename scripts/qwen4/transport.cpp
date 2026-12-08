@@ -13,7 +13,7 @@
 namespace qw4 {
 namespace {
 
-constexpr std::array<uint8_t, 4> handshake{'Q', 'W', '4', 1};
+constexpr std::array<uint8_t, 4> handshake{'Q', 'W', '4', 2};
 constexpr size_t file_count = 4;
 
 void write_exact(const uint8_t * cursor, size_t length) {

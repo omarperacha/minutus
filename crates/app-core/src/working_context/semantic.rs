@@ -122,24 +122,8 @@ pub(crate) fn semantic_summary(
         &fallback,
         profile.binding().adapter(),
     )?;
-    let prompt_tokens = semantic_prompt_tokens(core, profile, &prompt)?;
-    let policy = ContextAdmissionPolicy::new(
-        u64::from(profile.context_tokens()),
-        SUMMARY_REASONING_TOKENS,
-    )
-    .map_err(|_| agent_core::WorkingContextError::InvalidPolicy)?;
-    let admission = ContextAdmissionController::new(policy);
-    if admission
-        .admit_model_pass(
-            u64::from(profile.context_tokens()),
-            ContextTokenEstimate {
-                conversation_history: prompt_tokens,
-                ..ContextTokenEstimate::default()
-            },
-            SUMMARY_CONTENT_TOKENS,
-        )
-        .is_err()
-    {
+    let prompt = prepare_summary_prompt(profile, prompt)?;
+    if !summary_prompt_fits(core, generation_id, profile, &prompt)? {
         persist(&fallback)?;
         return Ok(SemanticCompactionDisposition::Fallback(fallback));
     }
@@ -162,19 +146,52 @@ pub(crate) fn semantic_summary(
     Ok(SemanticCompactionDisposition::Generated(summary))
 }
 
-fn semantic_prompt_tokens(
+fn summary_prompt_fits(
     core: &AppCore,
+    generation_id: &str,
     profile: &ActiveInferenceProfile,
-    prompt: &model_runtime::PromptRenderRequest,
-) -> Result<u64, AppCoreError> {
-    let prepared = match profile.binding().adapter() {
+    prompt: &crate::PreparedChatPrompt,
+) -> Result<bool, AppCoreError> {
+    let prompt_tokens =
+        match core.exact_prompt_tokens(generation_id, prompt, SUMMARY_GENERATION_TOKENS, profile) {
+            Ok(tokens) => tokens,
+            Err(AppCoreError::ContextAdmission(
+                agent_core::ContextAdmissionError::ContextLimitExceeded { .. },
+            )) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+    let context = u64::from(profile.context_tokens());
+    let policy = ContextAdmissionPolicy::new(context, SUMMARY_REASONING_TOKENS)
+        .map_err(|_| agent_core::WorkingContextError::InvalidPolicy)?;
+    Ok(ContextAdmissionController::new(policy)
+        .admit_model_pass(
+            context,
+            ContextTokenEstimate {
+                conversation_history: prompt_tokens,
+                ..ContextTokenEstimate::default()
+            },
+            SUMMARY_CONTENT_TOKENS,
+        )
+        .is_ok())
+}
+
+fn prepare_summary_prompt(
+    profile: &ActiveInferenceProfile,
+    prompt: model_runtime::PromptRenderRequest,
+) -> Result<crate::PreparedChatPrompt, AppCoreError> {
+    Ok(match profile.binding().adapter() {
         ModelAdapterKind::GlimmerAtem => crate::PreparedChatPrompt::Local {
-            rendered: model_runtime::render_model_prompt(ModelAdapterKind::GlimmerAtem, prompt)?,
+            rendered: model_runtime::render_model_prompt(ModelAdapterKind::GlimmerAtem, &prompt)?,
             tools: prompt.tools.clone(),
         },
-        ModelAdapterKind::QwenNative => crate::PreparedChatPrompt::Qwen(prompt.clone()),
-    };
-    core.exact_prompt_tokens(&prepared, 0, SUMMARY_GENERATION_TOKENS, profile)
+        ModelAdapterKind::QwenNative => crate::PreparedChatPrompt::Qwen(prompt),
+        #[cfg(unix)]
+        ModelAdapterKind::Qwen4Native => {
+            crate::PreparedChatPrompt::Qwen4(crate::Qwen4Prompt::new(prompt))
+        }
+        #[cfg(not(unix))]
+        ModelAdapterKind::Qwen4Native => return Err(AppCoreError::UnsupportedConversationContent),
+    })
 }
 
 pub(crate) fn fresh_ledger_projection(
@@ -199,16 +216,9 @@ pub(crate) fn fresh_ledger(
 fn generate_summary(
     core: &AppCore,
     generation_id: &str,
-    prompt: model_runtime::PromptRenderRequest,
+    prepared: crate::PreparedChatPrompt,
     profile: &ActiveInferenceProfile,
 ) -> Result<String, AppCoreError> {
-    let prepared = match profile.binding().adapter() {
-        ModelAdapterKind::GlimmerAtem => crate::PreparedChatPrompt::Local {
-            rendered: model_runtime::render_model_prompt(ModelAdapterKind::GlimmerAtem, &prompt)?,
-            tools: prompt.tools.clone(),
-        },
-        ModelAdapterKind::QwenNative => crate::PreparedChatPrompt::Qwen(prompt),
-    };
     let mut content = String::new();
     let mut completed = false;
     let mut invalid = false;

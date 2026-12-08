@@ -105,16 +105,27 @@ Json run_fixtures(const llama_model * model, const Json & requests, llama_contex
     Json results = Json::object();
     for (const auto & entry : requests.items()) {
         const auto * vocab = llama_model_get_vocab(model);
-        auto prompt = qw4::prepare_prompt(vocab, entry.value(), context_tokens);
+        auto parts = qw4::render_prompt(entry.value());
+        Json images = Json::array();
+        for (auto & part : parts) {
+            if (part.kind == qw4::PromptPartKind::image) {
+                if (context) {
+                    throw std::runtime_error("image placeholders are for encoding comparison only");
+                }
+                images.push_back(part.image_index);
+                part = {qw4::PromptPartKind::protocol, "<|vision_start|><|image_pad|><|vision_end|>"};
+            }
+        }
+        auto prompt = qw4::tokenize_prompt_parts(vocab, parts, context_tokens);
         if (prompt.tokens.empty()) {
             throw std::runtime_error("empty fixture prompt");
         }
         const size_t admitted = prompt.tokens.size();
-        if (qw4::prepare_prompt(vocab, entry.value(), admitted).tokens != prompt.tokens) {
+        if (qw4::tokenize_prompt_parts(vocab, parts, admitted).tokens != prompt.tokens) {
             throw std::logic_error("exact-limit fixture changed its token IDs");
         }
         try {
-            qw4::prepare_prompt(vocab, entry.value(), admitted - 1);
+            qw4::tokenize_prompt_parts(vocab, parts, admitted - 1);
             throw std::logic_error("over-budget fixture unexpectedly admitted");
         } catch (const std::length_error &) {
             // One token less than the exact observed count must fail admission.
@@ -122,6 +133,7 @@ Json run_fixtures(const llama_model * model, const Json & requests, llama_contex
 
         Json & result = results[entry.key()];
         result["rendered"] = prompt.rendered;
+        result["image_order"] = images;
         result["ids"] = prompt.tokens;
         result["admitted"] = admitted;
         if (context) {

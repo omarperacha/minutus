@@ -1,0 +1,196 @@
+//! Exact conversation admission for the native Qwen4 provider.
+
+use std::sync::OnceLock;
+
+use model_runtime::qwen4::{
+    QWEN4_CONTEXT_TOKENS, Qwen4Admission, Qwen4Chat, Qwen4Effort, Qwen4StreamDecoder,
+    Qwen4WorkerError, Qwen4WorkerEvent,
+};
+
+use super::{
+    AppCore, AppCoreError, AssetId, AtomicBool, ContextAdmissionError, GenerationBinding,
+    GenerationEvent, InferenceError, ModelSelection, PromptPreparationTiming, PromptRenderRequest,
+};
+
+/// The structured prompt and its host-verified native admission.
+pub struct Qwen4Prompt {
+    request: PromptRenderRequest,
+    admitted: OnceLock<Admission>,
+}
+
+impl Qwen4Prompt {
+    pub(crate) fn new(request: PromptRenderRequest) -> Self {
+        Self {
+            request,
+            admitted: OnceLock::new(),
+        }
+    }
+}
+
+#[derive(Clone, Eq, PartialEq)]
+struct Admission {
+    input: [u8; 32],
+    binding: String,
+    output: u32,
+    occupied: Qwen4Admission,
+}
+
+impl AppCore {
+    fn qwen4_model_for_binding(
+        &self,
+        binding: &GenerationBinding,
+        context: u32,
+    ) -> Result<&model_runtime::ModelManifest, AppCoreError> {
+        if context > QWEN4_CONTEXT_TOKENS {
+            return Err(InferenceError::ProfileBindingMismatch.into());
+        }
+        let model = self.validated_chat_selection(&ModelSelection {
+            model_id: binding.model_id().into(),
+            model_version: binding.model_version().into(),
+        })?;
+        if self.qwen4_binding(model, context)? != *binding {
+            return Err(InferenceError::ProfileBindingMismatch.into());
+        }
+        Ok(model)
+    }
+
+    pub(super) fn exact_qwen4_admission(
+        &self,
+        generation_id: &str,
+        prompt: &Qwen4Prompt,
+        asset_ids: &[AssetId],
+        output: u32,
+        profile: &model_runtime::ActiveInferenceProfile,
+        cancellation: Option<&AtomicBool>,
+    ) -> Result<(u64, String, PromptPreparationTiming), AppCoreError> {
+        let model = self.qwen4_model_for_binding(profile.binding(), profile.context_tokens())?;
+        let images = self.read_generation_images(asset_ids)?;
+        let effort = Qwen4Effort::for_strength(prompt.request.reasoning_strength);
+        let request = qwen4_request(model, &prompt.request, effort, &images)?;
+        let occupied = self
+            .count_qwen4_chat(model.key(), generation_id, &request, output, cancellation)
+            .map_err(|error| match error {
+                AppCoreError::Qwen4Worker(Qwen4WorkerError::Cancelled) => {
+                    InferenceError::Cancelled.into()
+                }
+                AppCoreError::Qwen4Worker(Qwen4WorkerError::InvalidAdmission) => {
+                    // The native over-context rejection confirms a lower bound.
+                    context_exceeded(
+                        u64::from(QWEN4_CONTEXT_TOKENS) + 1,
+                        profile.context_tokens(),
+                    )
+                }
+                other => other,
+            })?;
+        let input_tokens = u64::from(occupied.tokens.max(occupied.positions));
+        let required = input_tokens + u64::from(output);
+        if required > u64::from(profile.context_tokens()) {
+            return Err(context_exceeded(required, profile.context_tokens()));
+        }
+        let admission = Admission {
+            input: request.input_digest(),
+            binding: profile.binding().identity_sha256(),
+            output,
+            occupied,
+        };
+        if prompt.admitted.get_or_init(|| admission.clone()) != &admission {
+            return Err(InferenceError::ProfileBindingMismatch.into());
+        }
+        // This provider does not expose or retain a reusable rendered prefix.
+        Ok((
+            input_tokens,
+            String::new(),
+            PromptPreparationTiming::default(),
+        ))
+    }
+
+    pub(super) fn start_qwen4_generation(
+        &self,
+        generation_id: &str,
+        prompt: Qwen4Prompt,
+        limits: (u32, u32),
+        binding: &GenerationBinding,
+        images: &[Vec<u8>],
+        mut emit: impl FnMut(GenerationEvent),
+    ) -> Result<(), AppCoreError> {
+        let (context, output) = limits;
+        let model = self.qwen4_model_for_binding(binding, context)?;
+        let Qwen4Prompt { request, admitted } = prompt;
+        let effort = Qwen4Effort::for_strength(request.reasoning_strength);
+        let chat = qwen4_request(model, &request, effort, images)?;
+        let admission = admitted
+            .into_inner()
+            .ok_or(InferenceError::ProfileBindingMismatch)?;
+        if admission.input != chat.input_digest()
+            || admission.binding != binding.identity_sha256()
+            || admission.output != output
+        {
+            return Err(InferenceError::ProfileBindingMismatch.into());
+        }
+        let mut decoder = Qwen4StreamDecoder::new(generation_id, effort)
+            .map_err(|_| InferenceError::InvalidPrompt)?;
+        let mut generated_tokens = 0;
+        let finish = self.generate_qwen4_chat(
+            model.key(),
+            generation_id,
+            &chat,
+            output,
+            |actual| actual == admission.occupied,
+            |event| {
+                generated_tokens += u64::from(matches!(event, Qwen4WorkerEvent::Token { .. }));
+                decoder.push(event, &mut emit);
+                if decoder.is_terminal() {
+                    let _ = self.qwen4.cancel(Some(generation_id));
+                }
+            },
+        );
+        match finish {
+            Ok(reason) if !decoder.is_terminal() => {
+                emit(GenerationEvent::Metrics {
+                    metrics: model_runtime::GenerationMetrics {
+                        prompt_tokens: Some(u64::from(admission.occupied.tokens)),
+                        generated_tokens: Some(generated_tokens),
+                        ..model_runtime::GenerationMetrics::default()
+                    },
+                });
+                decoder.finish(reason, &mut emit);
+                Ok(())
+            }
+            Ok(_) => Ok(()),
+            Err(AppCoreError::Qwen4Worker(error)) => {
+                let parser_failed = decoder.is_terminal();
+                decoder.transport_failed(error, &mut emit);
+                if error == Qwen4WorkerError::Cancelled && !parser_failed {
+                    Err(InferenceError::Cancelled.into())
+                } else {
+                    Err(error.into())
+                }
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn qwen4_request<'a>(
+    model: &model_runtime::ModelManifest,
+    request: &PromptRenderRequest,
+    effort: Qwen4Effort,
+    images: &'a [Vec<u8>],
+) -> Result<Qwen4Chat<'a>, AppCoreError> {
+    if images.len()
+        > model
+            .multimodal_profile()
+            .map_or(0, |profile| profile.max_images() as usize)
+    {
+        return Err(InferenceError::ImageCountExceeded.into());
+    }
+    Ok(Qwen4Chat::new(request, effort, images)?)
+}
+
+fn context_exceeded(required_tokens: u64, available_tokens: u32) -> AppCoreError {
+    ContextAdmissionError::ContextLimitExceeded {
+        required_tokens,
+        available_tokens: u64::from(available_tokens),
+    }
+    .into()
+}

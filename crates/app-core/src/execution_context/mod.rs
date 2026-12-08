@@ -28,6 +28,9 @@ pub enum PreparedChatPrompt {
     },
     /// Native structured Qwen request rendered only after verified assets are resolved.
     Qwen(PromptRenderRequest),
+    /// Reference Qwen4 request and the exact worker admission receipt.
+    #[cfg(unix)]
+    Qwen4(crate::Qwen4Prompt),
 }
 
 /// Content-free timings for the exact provider prompt admission boundary.
@@ -72,7 +75,8 @@ pub struct PreparedChatGeneration {
     pub context_tokens: u32,
     /// Configured output ceiling for this round.
     pub output_tokens: u32,
-    /// Exact tokenizer-derived admitted prompt tokens, excluding image tokens.
+    /// Exact admitted prompt cost. Qwen4 includes actual image embeddings and
+    /// uses the larger of token count and positional occupancy.
     pub admitted_prompt_tokens: u64,
     /// Content-free diagnostic timings for exact prompt admission.
     pub prompt_preparation_timing: PromptPreparationTiming,

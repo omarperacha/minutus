@@ -15,6 +15,7 @@ enum class PromptPartKind { protocol, data, image };
 struct PromptPart {
     PromptPartKind kind;
     std::string text;
+    size_t image_index = 0;
 };
 
 struct PreparedPrompt {
@@ -24,5 +25,7 @@ struct PreparedPrompt {
 
 std::vector<PromptPart> render_prompt(const Json & request);
 PreparedPrompt prepare_prompt(const llama_vocab * vocab, const Json & request, size_t context_tokens);
+PreparedPrompt tokenize_prompt_parts(const llama_vocab * vocab, const std::vector<PromptPart> & parts,
+                                      size_t context_tokens);
 
 } // namespace qw4

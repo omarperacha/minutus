@@ -9,10 +9,11 @@ use std::{
 };
 
 use model_runtime::{
-    DownloadCancellation, ModelKey,
+    DownloadCancellation, GenerationBinding, ModelKey, ModelManifest,
     qwen4::{
-        PinnedQwen4Worker, QWEN4_LLAMA_CPP_REVISION, QWEN4_STRICT_SPLIT_SHA256, Qwen4Finish,
-        Qwen4WorkerError, Qwen4WorkerEvent, validate_admission,
+        PinnedQwen4Worker, QWEN4_LLAMA_CPP_REVISION, QWEN4_STRICT_SPLIT_SHA256, Qwen4Admission,
+        Qwen4Chat, Qwen4Finish, Qwen4Worker, Qwen4WorkerError, Qwen4WorkerEvent,
+        validate_admission,
     },
 };
 
@@ -94,6 +95,38 @@ impl AppCore {
         self
     }
 
+    pub(crate) fn qwen4_chat_supported(&self, model: &ModelManifest) -> bool {
+        self.multipart_setup_supported(model) && self.qwen4.executable.is_some()
+    }
+
+    pub(crate) fn qwen4_binding(
+        &self,
+        model: &ModelManifest,
+        context: u32,
+    ) -> Result<GenerationBinding, AppCoreError> {
+        let executable = self
+            .qwen4
+            .executable
+            .as_ref()
+            .filter(|_| self.qwen4_chat_supported(model))
+            .ok_or(Qwen4WorkerError::Unavailable)?;
+        GenerationBinding::qwen4_native(model, executable.sha256(), context)
+            .ok_or_else(|| Qwen4WorkerError::Unavailable.into())
+    }
+
+    pub(crate) fn count_qwen4_chat(
+        &self,
+        key: &ModelKey,
+        generation_id: &str,
+        chat: &Qwen4Chat<'_>,
+        output: u32,
+        cancellation: Option<&AtomicBool>,
+    ) -> Result<Qwen4Admission, AppCoreError> {
+        self.with_active_qwen4_worker(key, generation_id, cancellation, |worker, cancel| {
+            worker.count_chat(chat, output, cancel)
+        })
+    }
+
     /// Runs exact, already-admitted Qwen4 token IDs through an isolated native worker.
     ///
     /// This host entry point deliberately exposes raw pieces for the Qwen4 adapter.
@@ -109,6 +142,38 @@ impl AppCore {
         output_tokens: u32,
         emit: impl FnMut(Qwen4WorkerEvent<'_>),
     ) -> Result<Qwen4Finish, AppCoreError> {
+        validate_admission(tokens.len(), output_tokens)?;
+        self.with_active_qwen4_worker(key, generation_id, None, |worker, cancel| {
+            worker.generate(tokens, output_tokens, cancel, emit)
+        })
+    }
+
+    /// Runs a structured Qwen4 request with exact prompt admission and prefill on the same worker.
+    ///
+    /// # Errors
+    /// Rejects unaccepted admissions, unavailable registrations, cancellation and worker failure.
+    pub fn generate_qwen4_chat(
+        &self,
+        key: &ModelKey,
+        generation_id: &str,
+        chat: &Qwen4Chat<'_>,
+        output_tokens: u32,
+        admit: impl FnOnce(Qwen4Admission) -> bool,
+        emit: impl FnMut(Qwen4WorkerEvent<'_>),
+    ) -> Result<Qwen4Finish, AppCoreError> {
+        validate_admission(1, output_tokens)?;
+        self.with_active_qwen4_worker(key, generation_id, None, |worker, cancel| {
+            worker.generate_chat(chat, output_tokens, cancel, admit, emit)
+        })
+    }
+
+    fn with_active_qwen4_worker<T>(
+        &self,
+        key: &ModelKey,
+        generation_id: &str,
+        cancellation: Option<&AtomicBool>,
+        run: impl FnOnce(&mut Qwen4Worker, &DownloadCancellation) -> Result<T, Qwen4WorkerError>,
+    ) -> Result<T, AppCoreError> {
         let _activity = self.foreground_activity.begin_chat()?;
         let _residency = self
             .qwen4
@@ -119,7 +184,6 @@ impl AppCore {
         if generation_id.is_empty() || generation_id.len() > 128 {
             return Err(Qwen4WorkerError::InvalidAdmission.into());
         }
-        validate_admission(tokens.len(), output_tokens)?;
         if !self.ollama_shutdown.owns_runtime_store() {
             return Err(Qwen4WorkerError::Unavailable.into());
         }
@@ -148,7 +212,9 @@ impl AppCore {
                 .active
                 .lock()
                 .map_err(|_| Qwen4WorkerError::WorkerFailed)?;
-            if self.shutdown_started.load(Ordering::Acquire) {
+            if self.shutdown_started.load(Ordering::Acquire)
+                || cancellation.is_some_and(|flag| flag.load(Ordering::Acquire))
+            {
                 return Err(Qwen4WorkerError::Cancelled.into());
             }
             *active = Some(ActiveRequest {
@@ -161,11 +227,11 @@ impl AppCore {
         self.model_runtime.unload_model()?;
         self.ollama_shutdown.stop_for_model_change()?;
         let result = executable.start(&files, &cancel).and_then(|mut worker| {
-            let result = worker.generate(tokens, output_tokens, &cancel, emit);
+            let result = run(&mut worker, &cancel);
             worker.retire()?;
             result
         });
-        if result == Err(Qwen4WorkerError::UnconfirmedRetirement) {
+        if matches!(result, Err(Qwen4WorkerError::UnconfirmedRetirement)) {
             self.qwen4.unconfirmed.store(true, Ordering::Release);
         }
         result.map_err(Into::into)

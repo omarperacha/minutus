@@ -1,6 +1,6 @@
 use super::Qwen4WorkerError as Failure;
 
-pub(super) const HANDSHAKE: [u8; 4] = *b"QW4\x01";
+pub(super) const HANDSHAKE: [u8; 4] = *b"QW4\x02";
 pub(super) const FRAME_HEADER: usize = 9;
 pub(super) const MAX_PIECE: usize = 32 * 1024;
 const MAX_OUTPUT_TOKENS: u32 = 4096;
@@ -10,8 +10,31 @@ const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 /// Exact context capacity used by the first native profile.
 pub const QWEN4_CONTEXT_TOKENS: u32 = 32768;
 
+/// Context occupied by the exact prepared prompt retained in the worker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Qwen4Admission {
+    /// Text tokens and image embeddings in the admitted prompt.
+    pub tokens: u32,
+    /// Native positions consumed by the prompt, including image positions.
+    pub positions: u32,
+}
+
+impl Qwen4Admission {
+    pub(super) fn received(payload: &[u8], output: u32) -> Result<Self, Failure> {
+        let (tokens, positions) = payload
+            .split_at_checked(4)
+            .ok_or(Failure::InvalidResponse)?;
+        let tokens = word(tokens)?;
+        let positions = word(positions)?;
+        for count in [tokens, positions] {
+            validate_admission(count as usize, output).map_err(|_| Failure::InvalidResponse)?;
+        }
+        Ok(Self { tokens, positions })
+    }
+}
+
 /// Raw worker events, before Qwen4 message or reasoning classification.
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Qwen4WorkerEvent<'a> {
     /// Native prompt evaluation has begun.
     PrefillStarted,
@@ -77,9 +100,10 @@ impl Header {
         let length = word(&buffer[5..])? as usize;
         if !match kind {
             1 => id == 0 && length == 4,
-            2 | 3 => id != 0 && length == 0,
+            2 | 3 | 7 => id != 0 && length == 0,
             4 => id != 0 && (4..=MAX_PIECE + 4).contains(&length),
             5 => id != 0 && length == 5,
+            6 => id != 0 && length == 8,
             _ => false,
         } {
             return Err(Failure::InvalidResponse);

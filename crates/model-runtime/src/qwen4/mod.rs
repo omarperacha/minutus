@@ -1,13 +1,19 @@
-//! App-owned Qwen4 transport for already-admitted token IDs.
+//! App-owned Qwen4 prompt admission and generation transport.
 //!
-//! The transport leaves chat formatting and tool classification to the adapter.
+//! Structured input is prepared by the native tokenizer and projector.
 //! It opens no listening ports and accepts no paths over its private channel.
 
+mod chat;
 mod process;
 mod protocol;
+mod stream;
 
+pub use chat::{Qwen4Chat, Qwen4Effort};
 pub use process::{PinnedQwen4Worker, Qwen4Worker, open_registered_file};
-pub use protocol::{QWEN4_CONTEXT_TOKENS, Qwen4Finish, Qwen4WorkerEvent, validate_admission};
+pub use protocol::{
+    QWEN4_CONTEXT_TOKENS, Qwen4Admission, Qwen4Finish, Qwen4WorkerEvent, validate_admission,
+};
+pub use stream::Qwen4StreamDecoder;
 
 /// Exact llama.cpp revision used by this native cohort.
 pub const QWEN4_LLAMA_CPP_REVISION: &str = "74e7f44650e264c311e777cd894e24f9847dc050";

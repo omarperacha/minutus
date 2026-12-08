@@ -40,6 +40,7 @@ for required in \
   "$QWEN4_RUNTIME/runtime.lock.json" \
   "$QWEN4_RUNTIME/worker.signed.sha256" \
   "$QWEN4_RUNTIME/LICENSE.llama.cpp" \
+  "$QWEN4_RUNTIME/LICENSE.nlohmann-json" \
   "$QWEN4_RUNTIME/NOTICE" \
   "$BROKER" \
   "$SERVICE_EXECUTABLE" \

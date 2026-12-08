@@ -85,9 +85,14 @@ impl AppCore {
         selection: &ModelSelection,
         require_multimodal: bool,
     ) -> Result<u32, AppCoreError> {
+        let model = self.validated_chat_selection(selection)?;
+        #[cfg(unix)]
+        if self.qwen4_chat_supported(model) {
+            self.qwen4_binding(model, model.defaults().context_tokens())?;
+            return Ok(product_output_tokens(model));
+        }
         #[cfg(unix)]
         let _legacy = self.qwen4.legacy_admission()?;
-        let model = self.validated_selection(selection)?;
         self.prepare_external_runtime_references(model)?;
         if !model.is_integrated() {
             return Err(AppCoreError::CatalogueModelNotFound);
@@ -125,6 +130,16 @@ impl AppCore {
             })?;
             return Ok(product_output_tokens(model));
         }
+        self.ensure_local_chat_sidecar(executable, selection, model, require_multimodal)
+    }
+
+    fn ensure_local_chat_sidecar(
+        &self,
+        executable: impl AsRef<Path>,
+        selection: &ModelSelection,
+        model: &model_runtime::ModelManifest,
+        require_multimodal: bool,
+    ) -> Result<u32, AppCoreError> {
         let loaded_matches = self
             .model_runtime
             .active_profile()
@@ -286,26 +301,17 @@ impl AppCore {
         asset_ids: &[AssetId],
         emit: impl FnMut(GenerationEvent),
     ) -> Result<(), AppCoreError> {
-        if asset_ids.len() > MAX_GENERATION_IMAGES {
-            return Err(InferenceError::ImageCountExceeded.into());
-        }
-        let asset_operation = self
-            .asset_operations
-            .lock()
-            .map_err(|_| AppCoreError::AssetOperationsUnavailable)?;
-        let images = asset_ids
-            .iter()
-            .map(|asset_id| {
-                let asset = self
-                    .with_storage(|storage| storage.asset(asset_id))?
-                    .ok_or(AppCoreError::AssetNotFound)?;
-                self.asset_files
-                    .read_inference(&asset)
-                    .map_err(AppCoreError::from)
-            })
-            .collect::<Result<Vec<_>, AppCoreError>>()?;
-        drop(asset_operation);
+        let images = self.read_generation_images(asset_ids)?;
         match prompt {
+            #[cfg(unix)]
+            PreparedChatPrompt::Qwen4(prompt) => self.start_qwen4_generation(
+                generation_id,
+                prompt,
+                (context_tokens, output_tokens),
+                binding,
+                &images,
+                emit,
+            ),
             PreparedChatPrompt::Local { rendered, tools } => {
                 let model = self
                     .model_catalogue
@@ -446,5 +452,29 @@ impl AppCore {
                 result
             }
         }
+    }
+
+    pub(super) fn read_generation_images(
+        &self,
+        asset_ids: &[AssetId],
+    ) -> Result<Vec<Vec<u8>>, AppCoreError> {
+        if asset_ids.len() > MAX_GENERATION_IMAGES {
+            return Err(InferenceError::ImageCountExceeded.into());
+        }
+        let _asset_operation = self
+            .asset_operations
+            .lock()
+            .map_err(|_| AppCoreError::AssetOperationsUnavailable)?;
+        asset_ids
+            .iter()
+            .map(|asset_id| {
+                let asset = self
+                    .with_storage(|storage| storage.asset(asset_id))?
+                    .ok_or(AppCoreError::AssetNotFound)?;
+                self.asset_files
+                    .read_inference(&asset)
+                    .map_err(AppCoreError::from)
+            })
+            .collect()
     }
 }

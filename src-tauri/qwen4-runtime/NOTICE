@@ -1,5 +1,7 @@
 The Minutus Qwen4 worker embeds llama.cpp and ggml from ggml-org at
 74e7f44650e264c311e777cd894e24f9847dc050 under the MIT licence.
+The chat worker also embeds the nlohmann JSON library from the pinned
+llama.cpp source archive under the MIT licence. See LICENSE.nlohmann-json.
 The locally applied patches restrict split model loading to the ordered
 descriptors and reset the cursor before reading descriptor-backed GGUF headers.
 See runtime.lock.json for source and patch identities. The worker contains

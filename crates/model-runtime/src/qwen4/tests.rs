@@ -9,10 +9,13 @@ use std::{
 use sha2::{Digest, Sha256};
 
 use super::{
-    PinnedQwen4Worker, Qwen4Finish, Qwen4WorkerError, Qwen4WorkerEvent,
+    PinnedQwen4Worker, Qwen4Admission, Qwen4Chat, Qwen4Effort, Qwen4Finish, Qwen4WorkerError,
+    Qwen4WorkerEvent,
     protocol::{self, Generation, Header},
 };
-use crate::DownloadCancellation;
+use crate::{
+    DownloadCancellation, PromptContent, PromptMessage, PromptRenderRequest, ReasoningStrength,
+};
 
 fn event(kind: u8, id: u32, length: u32) -> Result<Header, Qwen4WorkerError> {
     let mut bytes = [0; 9];
@@ -74,6 +77,95 @@ fn native_admission_and_frame_boundaries_fail_before_allocation() {
     assert!(event(4, 1, 32772).is_ok());
     assert_eq!(event(4, 1, 32773), Err(Qwen4WorkerError::InvalidResponse));
     assert_eq!(event(5, 0, 5), Err(Qwen4WorkerError::InvalidResponse));
+    assert_eq!(
+        Qwen4Admission::received(&[255, 127, 0, 0, 255, 127, 0, 0], 1),
+        Ok(Qwen4Admission {
+            tokens: 32767,
+            positions: 32767
+        })
+    );
+    assert_eq!(
+        Qwen4Admission::received(&[255, 127, 0, 0, 0, 128, 0, 0], 1),
+        Err(Qwen4WorkerError::InvalidResponse)
+    );
+}
+
+fn chat_request(content: Vec<PromptContent>) -> PromptRenderRequest {
+    PromptRenderRequest {
+        messages: vec![PromptMessage::User { content }],
+        tools: Vec::new(),
+        historical_tool_names: Vec::new(),
+        current_date: "2026-12-08".into(),
+        reasoning_strength: ReasoningStrength::Low,
+        add_generation_prompt: true,
+    }
+}
+
+#[test]
+fn exact_prompt_rejects_unmatched_images_and_oversized_serialisation() {
+    let request = chat_request(vec![PromptContent::Image]);
+    assert!(matches!(
+        Qwen4Chat::new(&request, Qwen4Effort::Low, &[]),
+        Err(Qwen4WorkerError::InvalidAdmission)
+    ));
+    let request = chat_request(vec![PromptContent::Text("a".repeat(4 * 1024 * 1024))]);
+    assert!(matches!(
+        Qwen4Chat::new(&request, Qwen4Effort::Low, &[]),
+        Err(Qwen4WorkerError::InvalidAdmission)
+    ));
+}
+
+#[test]
+fn structured_prefill_waits_for_the_current_admission_receipt() -> Result<(), Box<dyn Error>> {
+    let request = chat_request(vec![PromptContent::Text("A literal <think>.".into())]);
+    let chat = Qwen4Chat::new(&request, Qwen4Effort::Low, &[])?;
+    let fixture = Fixture::worker(&format!(
+        "#!/bin/sh\n\
+        /bin/dd bs=4 count=1 of=/dev/null 2>/dev/null\n\
+        printf '\\001\\000\\000\\000\\000\\004\\000\\000\\000\\000\\200\\000\\000'\n\
+        /bin/dd bs=1 count={} of=/dev/null 2>/dev/null\n\
+        printf '\\006\\001\\000\\000\\000\\010\\000\\000\\000\\042\\000\\000\\000\\041\\000\\000\\000'\n\
+        ack=$(/bin/dd bs=1 count=5 2>/dev/null | /usr/bin/od -An -tx1 | /usr/bin/tr -d '[:space:]')\n\
+        [ \"$ack\" = '0301000000' ] || exit 1\n\
+        printf '\\002\\001\\000\\000\\000\\000\\000\\000\\000'\n\
+        printf '\\003\\001\\000\\000\\000\\000\\000\\000\\000'\n\
+        printf '\\005\\001\\000\\000\\000\\005\\000\\000\\000\\000\\000\\000\\000\\000'\n",
+        17 + chat.json.len()
+    ))?;
+    let cancel = DownloadCancellation::new();
+    for accept in [false, true] {
+        let mut worker = fixture.pinned.start(&fixture.files()?, &cancel)?;
+        let mut admitted = None;
+        let mut prefill = false;
+        let finish = worker.generate_chat(
+            &chat,
+            8,
+            &cancel,
+            |receipt| {
+                admitted = Some(receipt);
+                accept
+            },
+            |event| prefill |= event == Qwen4WorkerEvent::PrefillStarted,
+        );
+        assert_eq!(
+            admitted,
+            Some(Qwen4Admission {
+                tokens: 34,
+                positions: 33
+            })
+        );
+        assert_eq!(prefill, accept);
+        assert_eq!(
+            finish,
+            if accept {
+                Ok(Qwen4Finish::EndOfGeneration)
+            } else {
+                Err(Qwen4WorkerError::InvalidAdmission)
+            }
+        );
+        worker.retire()?;
+    }
+    Ok(())
 }
 
 struct Fixture {

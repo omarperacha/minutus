@@ -23,6 +23,10 @@ impl AppCore {
         if decision.work != agent_core::ExecutionWorkKind::FinalResponse {
             return Ok(false);
         }
+        if binding.adapter() == model_runtime::ModelAdapterKind::Qwen4Native {
+            // Native tokenisation is scoped to a worker-owned full prompt.
+            return Ok(false);
+        }
         let selection = self.conversation_model(&conversation.id)?;
         if !selection.is_some_and(|selection| {
             selection.model_id == binding.model_id()

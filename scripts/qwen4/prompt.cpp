@@ -1,7 +1,8 @@
 #include "prompt.h"
 
 #include <algorithm>
-#include <cctype>
+#include <array>
+#include <charconv>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
@@ -23,28 +24,70 @@ void data(Segments & segments, std::string text) {
     }
 }
 
-// The reference serialises JSON with spaces after separators and preserves key
-// order and Unicode. Walk the encoded JSON so punctuation inside strings stays intact.
-std::string reference_json(const Json & value) {
-    std::string output;
-    bool in_string = false;
-    bool escaped = false;
-    for (const char ch : value.dump()) {
-        output.push_back(ch);
-        if (in_string) {
-            if (escaped) {
-                escaped = false;
-            } else if (ch == '\\') {
-                escaped = true;
-            } else if (ch == '"') {
-                in_string = false;
-            }
-        } else if (ch == '"') {
-            in_string = true;
-        } else if (ch == ':' || ch == ',') {
-            output.push_back(' ');
+// Match the reference's shortest round-trip decimal and its fixed-point range.
+void append_reference_float(std::string & output, double value) {
+    std::array<char, 32> bytes{};
+    const auto result = std::to_chars(bytes.data(), bytes.data() + bytes.size(), value,
+                                      std::chars_format::scientific);
+    if (result.ec != std::errc{}) {
+        throw std::runtime_error("cannot serialise prompt number");
+    }
+    const std::string number(bytes.data(), result.ptr);
+    const auto separator = number.find('e');
+    const int exponent = std::stoi(number.substr(separator + 1));
+    if (exponent < -4 || exponent >= 16) {
+        output += number;
+        return;
+    }
+    const bool negative = number.front() == '-';
+    if (negative) {
+        output.push_back('-');
+    }
+    auto digits = number.substr(negative, separator - negative);
+    digits.erase(std::remove(digits.begin(), digits.end(), '.'), digits.end());
+    if (exponent < 0) {
+        output += "0.";
+        output.append(-exponent - 1, '0');
+        output += digits;
+    } else {
+        const size_t point = exponent + 1;
+        if (point >= digits.size()) {
+            output += digits;
+            output.append(point - digits.size(), '0');
+            output += ".0";
+        } else {
+            output.append(digits, 0, point);
+            output.push_back('.');
+            output.append(digits, point);
         }
     }
+}
+
+void append_reference_json(std::string & output, const Json & value) {
+    if (value.is_number_float()) {
+        append_reference_float(output, value.get<double>());
+    } else if (value.is_structured()) {
+        const bool object = value.is_object();
+        output.push_back(object ? '{' : '[');
+        for (auto item = value.begin(); item != value.end(); ++item) {
+            if (item != value.begin()) {
+                output += ", ";
+            }
+            if (object) {
+                output += Json(item.key()).dump();
+                output += ": ";
+            }
+            append_reference_json(output, *item);
+        }
+        output.push_back(object ? '}' : ']');
+    } else {
+        output += value.dump();
+    }
+}
+
+std::string reference_json(const Json & value) {
+    std::string output;
+    append_reference_json(output, value);
     return output;
 }
 
@@ -52,18 +95,66 @@ std::string argument_text(const Json & value) {
     return value.is_string() ? value.get<std::string>() : reference_json(value);
 }
 
-bool is_ascii_space(unsigned char ch) {
-    return std::isspace(ch) != 0;
+// The publisher trims Python Unicode whitespace at historical assistant boundaries.
+bool is_space(uint32_t codepoint) {
+    return (codepoint >= 0x09 && codepoint <= 0x0d)
+        || (codepoint >= 0x1c && codepoint <= 0x20)
+        || codepoint == 0x85 || codepoint == 0xa0 || codepoint == 0x1680
+        || (codepoint >= 0x2000 && codepoint <= 0x200a)
+        || codepoint == 0x2028 || codepoint == 0x2029 || codepoint == 0x202f
+        || codepoint == 0x205f || codepoint == 0x3000;
 }
 
-std::string trim(std::string text) {
-    // Fixture slice: ASCII trim. Unicode trimming parity is a later corpus check.
-    const auto first = std::find_if_not(text.begin(), text.end(), is_ascii_space);
-    const auto last = std::find_if_not(text.rbegin(), text.rend(), is_ascii_space).base();
-    return first < last ? std::string(first, last) : std::string{};
+bool continuation(unsigned char byte) {
+    return (byte & 0xc0) == 0x80;
 }
 
-Segments content_parts(const Json & content, bool allow_images = false) {
+// JSON parsing already validates UTF-8. Decode only the character at a trim boundary.
+bool whitespace(const std::string & text, size_t offset, size_t & next) {
+    const auto lead = static_cast<unsigned char>(text[offset]);
+    const auto mask = lead < 0x80 ? 0x7f : lead < 0xe0 ? 0x1f : lead < 0xf0 ? 0x0f : 0x07;
+    uint32_t codepoint = lead & mask;
+    next = offset + 1;
+    while (next < text.size() && continuation(text[next])) {
+        codepoint = (codepoint << 6) | (text[next++] & 0x3f);
+    }
+    return is_space(codepoint);
+}
+
+void trim_left(std::string & text) {
+    size_t first = 0;
+    size_t next = 0;
+    while (first < text.size() && whitespace(text, first, next)) {
+        first = next;
+    }
+    text.erase(0, first);
+}
+
+void trim_right(std::string & text) {
+    size_t end = text.size();
+    while (end > 0) {
+        size_t first = end - 1;
+        while (first > 0 && continuation(text[first])) {
+            --first;
+        }
+        size_t next = 0;
+        if (!whitespace(text, first, next)) {
+            break;
+        }
+        end = first;
+    }
+    text.resize(end);
+}
+
+bool image_part(const Json & part) {
+    return part.is_object() && (part.value("type", "") == "image" || part.value("type", "") == "image_url");
+}
+
+size_t image_count(const Json & content) {
+    return content.is_array() ? std::count_if(content.begin(), content.end(), image_part) : 0;
+}
+
+Segments content_parts(const Json & content, bool allow_images = false, size_t image_index = 0) {
     Segments parts;
     if (content.is_string()) {
         data(parts, content.get<std::string>());
@@ -71,16 +162,18 @@ Segments content_parts(const Json & content, bool allow_images = false) {
         for (const auto & part : content) {
             if (part.is_string()) {
                 data(parts, part.get<std::string>());
-            } else if (part.is_object() && part.at("type") == "text") {
+            } else if (part.is_object() && part.value("type", "") == "text") {
                 data(parts, part.at("text").get<std::string>());
-            } else if (allow_images && part.is_object() && part.at("type") == "image") {
-                parts.push_back({PromptPartKind::image, {}});
+            } else if (part.is_object() && part.value("type", "") == "json") {
+                data(parts, argument_text(part.at("value")));
+            } else if (allow_images && image_part(part)) {
+                parts.push_back({PromptPartKind::image, {}, image_index++});
             } else {
                 throw std::runtime_error("unsupported prompt part");
             }
         }
     } else if (!content.is_null()) {
-        throw std::runtime_error("invalid message content");
+        data(parts, argument_text(content));
     }
     return parts;
 }
@@ -96,8 +189,7 @@ void trim_assistant_content(Segments & parts) {
         if (part.kind != PromptPartKind::data) {
             break;
         }
-        const auto first = std::find_if_not(part.text.begin(), part.text.end(), is_ascii_space);
-        part.text.erase(part.text.begin(), first);
+        trim_left(part.text);
         if (!part.text.empty()) {
             break;
         }
@@ -106,8 +198,7 @@ void trim_assistant_content(Segments & parts) {
         if (part->kind != PromptPartKind::data) {
             break;
         }
-        const auto last = std::find_if_not(part->text.rbegin(), part->text.rend(), is_ascii_space).base();
-        part->text.erase(last, part->text.end());
+        trim_right(part->text);
         if (!part->text.empty()) {
             break;
         }
@@ -153,7 +244,7 @@ void render_tools(Segments & segments, const Json & tools) {
     protocol(segments, "</tool_call>");
 }
 
-void render_message(Segments & segments, const Json & message) {
+void render_message(Segments & segments, const Json & message, size_t image_index) {
     auto role = message.at("role").get<std::string>();
     if (role == "developer") {
         role = "system";
@@ -162,7 +253,7 @@ void render_message(Segments & segments, const Json & message) {
         throw std::runtime_error("unsupported message role");
     }
     protocol(segments, "<|im_start|>" + role + "\n");
-    auto parts = content_parts(message.value("content", Json{}), true);
+    auto parts = content_parts(message.value("content", Json{}), true, image_index);
     if (role == "assistant") {
         auto reasoning = content_parts(message.value("reasoning_content", message.value("reasoning", Json{})));
         std::string reason;
@@ -170,7 +261,9 @@ void render_message(Segments & segments, const Json & message) {
             reason += part.text;
         }
         protocol(segments, "<think>");
-        data(segments, trim(std::move(reason)));
+        trim_left(reason);
+        trim_right(reason);
+        data(segments, std::move(reason));
         protocol(segments, "</think>");
         trim_assistant_content(parts);
         append(segments, std::move(parts));
@@ -186,14 +279,15 @@ void render_message(Segments & segments, const Json & message) {
 }
 
 void render_tool_results(Segments & segments, const Json & messages, size_t begin, size_t end,
-                         const std::vector<std::string> & call_order) {
+                         const std::vector<std::string> & call_order,
+                         const std::vector<size_t> & image_offsets) {
     std::vector<size_t> ordered;
     for (size_t index = begin; index < end; ++index) {
         ordered.push_back(index);
     }
     const auto rank = [&](size_t index) {
         const auto id = messages[index].value("tool_call_id", "");
-        return std::find(call_order.begin(), call_order.end(), id);
+        return id.empty() ? call_order.end() : std::find(call_order.begin(), call_order.end(), id);
     };
     if (std::all_of(ordered.begin(), ordered.end(), [&](size_t index) {
             return rank(index) != call_order.end();
@@ -203,7 +297,7 @@ void render_tool_results(Segments & segments, const Json & messages, size_t begi
         });
     }
     for (const size_t index : ordered) {
-        render_message(segments, messages[index]);
+        render_message(segments, messages[index], image_offsets[index]);
     }
 }
 
@@ -229,6 +323,13 @@ std::vector<PromptPart> render_prompt(const Json & request) {
     }
     protocol(segments, "<|im_end|>\n");
 
+    // Tool results can be reordered, while their image bytes arrive in host order.
+    std::vector<size_t> image_offsets;
+    size_t next_image = 0;
+    for (const auto & message : messages) {
+        image_offsets.push_back(next_image);
+        next_image += image_count(message.value("content", Json{}));
+    }
     std::vector<std::string> call_order;
     for (size_t index = 0; index < messages.size();) {
         const auto & message = messages[index];
@@ -238,11 +339,11 @@ std::vector<PromptPart> render_prompt(const Json & request) {
             while (end < messages.size() && messages[end].at("role") == "tool") {
                 ++end;
             }
-            render_tool_results(segments, messages, index, end, call_order);
+            render_tool_results(segments, messages, index, end, call_order, image_offsets);
             index = end;
             continue;
         }
-        render_message(segments, message);
+        render_message(segments, message, image_offsets[index]);
         if (role == "assistant") {
             call_order.clear();
             for (const auto & call : message.value("tool_calls", Json::array())) {
@@ -252,17 +353,23 @@ std::vector<PromptPart> render_prompt(const Json & request) {
         ++index;
     }
 
-    protocol(segments, "<|im_start|>assistant\n");
-    protocol(segments, "<think>");
-    if (effort == "off") {
-        protocol(segments, "</think>");
+    if (request.value("add_generation_prompt", true)) {
+        protocol(segments, "<|im_start|>assistant\n");
+        protocol(segments, "<think>");
+        if (effort == "off") {
+            protocol(segments, "</think>");
+        }
     }
     return segments;
 }
 
 PreparedPrompt prepare_prompt(const llama_vocab * vocab, const Json & request, size_t context_tokens) {
+    return tokenize_prompt_parts(vocab, render_prompt(request), context_tokens);
+}
+
+PreparedPrompt tokenize_prompt_parts(const llama_vocab * vocab, const Segments & parts, size_t context_tokens) {
     PreparedPrompt prompt;
-    for (const auto & segment : render_prompt(request)) {
+    for (const auto & segment : parts) {
         if (segment.kind == PromptPartKind::image) {
             throw std::runtime_error("image requires multimodal prompt preparation");
         }

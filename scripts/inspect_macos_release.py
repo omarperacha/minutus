@@ -96,7 +96,7 @@ def inspect(application, verify_unsigned=False):
             raise ValueError(f'Incorrect application metadata: {key}')
     if digest(contents / 'Resources/_up_/LICENSE') != digest(ROOT / 'LICENSE'):
         raise ValueError('Bundled application license differs from repository')
-    for name in ('runtime.lock.json', 'NOTICE', 'LICENSE.llama.cpp'):
+    for name in ('runtime.lock.json', 'NOTICE', 'LICENSE.llama.cpp', 'LICENSE.nlohmann-json'):
         if digest(contents / 'Resources/qwen4-runtime' / name) != digest(
                 ROOT / 'src-tauri/qwen4-runtime' / name):
             raise ValueError(f'Bundled Qwen4 runtime input differs from repository: {name}')

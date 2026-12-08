@@ -295,6 +295,21 @@ impl AppCore {
         &self,
         selection: &ModelSelection,
     ) -> Result<&model_runtime::ModelManifest, AppCoreError> {
+        self.validate_model_selection(selection, false)
+    }
+
+    pub(crate) fn validated_chat_selection(
+        &self,
+        selection: &ModelSelection,
+    ) -> Result<&model_runtime::ModelManifest, AppCoreError> {
+        self.validate_model_selection(selection, cfg!(unix))
+    }
+
+    fn validate_model_selection(
+        &self,
+        selection: &ModelSelection,
+        allow_multipart_chat: bool,
+    ) -> Result<&model_runtime::ModelManifest, AppCoreError> {
         let model = self
             .model_catalogue
             .models()
@@ -305,6 +320,16 @@ impl AppCore {
             })
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
         if model.multipart().is_some() {
+            if allow_multipart_chat {
+                #[cfg(unix)]
+                if self.qwen4_chat_supported(model) {
+                    return if self.catalogue_model_installed(model.key())? {
+                        Ok(model)
+                    } else {
+                        Err(AppCoreError::InstalledModelNotFound)
+                    };
+                }
+            }
             return Err(AppCoreError::UnsupportedConversationContent);
         }
         // Preserve actionable external-file failures if a path disappears between
@@ -466,7 +491,7 @@ impl AppCore {
         conversation_id: &ConversationId,
         selection: &ModelSelection,
     ) -> Result<bool, AppCoreError> {
-        self.validated_selection(selection)?;
+        self.validated_chat_selection(selection)?;
         self.with_storage(|storage| storage.set_conversation_model(conversation_id, selection))
     }
 

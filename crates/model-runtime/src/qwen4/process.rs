@@ -20,8 +20,9 @@ use rustix::{
 use sha2::{Digest, Sha256};
 
 use super::{
-    QWEN4_CONTEXT_TOKENS, Qwen4Finish, Qwen4WorkerError as Failure, Qwen4WorkerEvent,
-    protocol::{FRAME_HEADER, Generation, HANDSHAKE, Header, request, word},
+    QWEN4_CONTEXT_TOKENS, Qwen4Admission, Qwen4Chat, Qwen4Finish, Qwen4WorkerError as Failure,
+    Qwen4WorkerEvent,
+    protocol::{FRAME_HEADER, Generation, HANDSHAKE, Header, request, validate_admission, word},
 };
 use crate::DownloadCancellation;
 
@@ -75,6 +76,12 @@ pub struct PinnedQwen4Worker {
 }
 
 impl PinnedQwen4Worker {
+    /// Digest of the trusted executable associated with this fixed worker slot.
+    #[must_use]
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
     /// Binds the bundle-owned worker slot and its trusted executable digest.
     ///
     /// # Errors
@@ -241,20 +248,103 @@ impl Qwen4Worker {
         let id = self.next_id;
         let payload = request(id, tokens, output)?;
         self.next_id = id.checked_add(1).ok_or(Failure::Unavailable)?;
-        let result = self.drive(id, output, &payload, cancel, emit);
+        let result = self
+            .write(&payload, cancel, Instant::now() + WRITE_DEADLINE)
+            .and_then(|()| self.receive_generation(id, output, cancel, emit));
         self.cleanup_failure(result)
     }
 
-    fn drive(
+    /// Prepares and counts a structured prompt, then evaluates the same worker-owned chunks
+    /// only if the host accepts that admission receipt.
+    ///
+    /// # Errors
+    /// Rejects over-budget or unaccepted admissions and retires on worker or protocol failure.
+    pub fn generate_chat(
+        &mut self,
+        chat: &Qwen4Chat<'_>,
+        output: u32,
+        cancel: &DownloadCancellation,
+        admit: impl FnOnce(Qwen4Admission) -> bool,
+        emit: impl FnMut(Qwen4WorkerEvent<'_>),
+    ) -> Result<Qwen4Finish, Failure> {
+        if !self.ready {
+            return Err(Failure::Unavailable);
+        }
+        validate_admission(1, output)?;
+        let id = self.next_id;
+        self.next_id = id.checked_add(1).ok_or(Failure::Unavailable)?;
+        let result = self
+            .prepare_chat(id, chat, output, cancel)
+            .and_then(|receipt| {
+                if !admit(receipt) {
+                    return Err(Failure::InvalidAdmission);
+                }
+                let mut acceptance = [3; 5];
+                acceptance[1..].copy_from_slice(&id.to_le_bytes());
+                self.write(&acceptance, cancel, Instant::now() + WRITE_DEADLINE)?;
+                self.receive_generation(id, output, cancel, emit)
+            });
+        self.cleanup_failure(result)
+    }
+
+    /// Performs exact preparation for host context admission and retires without prefill.
+    ///
+    /// # Errors
+    /// Rejects invalid or rejected admissions, cancellation and worker failures.
+    pub fn count_chat(
+        &mut self,
+        chat: &Qwen4Chat<'_>,
+        output: u32,
+        cancel: &DownloadCancellation,
+    ) -> Result<Qwen4Admission, Failure> {
+        if !self.ready {
+            return Err(Failure::Unavailable);
+        }
+        validate_admission(1, output)?;
+        let result = self.prepare_chat(self.next_id, chat, output, cancel);
+        self.retire()?;
+        result
+    }
+
+    fn prepare_chat(
         &mut self,
         id: u32,
+        chat: &Qwen4Chat<'_>,
         output: u32,
-        payload: &[u8],
         cancel: &DownloadCancellation,
-        mut emit: impl FnMut(Qwen4WorkerEvent<'_>),
-    ) -> Result<Qwen4Finish, Failure> {
-        let mut remaining = payload;
+    ) -> Result<Qwen4Admission, Failure> {
+        let word_length = |size| {
+            u32::try_from(size)
+                .map(u32::to_le_bytes)
+                .map_err(|_| Failure::InvalidAdmission)
+        };
+        let mut command = [2; 17];
+        command[1..5].copy_from_slice(&id.to_le_bytes());
+        command[5..9].copy_from_slice(&output.to_le_bytes());
+        command[9..13].copy_from_slice(&word_length(chat.json.len())?);
+        command[13..].copy_from_slice(&word_length(chat.images.len())?);
         let deadline = Instant::now() + WRITE_DEADLINE;
+        self.write(&command, cancel, deadline)?;
+        self.write(&chat.json, cancel, deadline)?;
+        for image in chat.images {
+            self.write(&word_length(image.len())?, cancel, deadline)?;
+            self.write(image, cancel, deadline)?;
+        }
+        let (header, payload) = self.frame(cancel, STREAM_IDLE)?;
+        check(cancel)?;
+        match (header.id == id, header.kind) {
+            (true, 6) => Qwen4Admission::received(&payload, output),
+            (true, 7) => Err(Failure::InvalidAdmission),
+            _ => Err(Failure::InvalidResponse),
+        }
+    }
+
+    fn write(
+        &mut self,
+        mut remaining: &[u8],
+        cancel: &DownloadCancellation,
+        deadline: Instant,
+    ) -> Result<(), Failure> {
         while !remaining.is_empty() {
             check_deadline(cancel, deadline)?;
             match self.channel.write(remaining) {
@@ -263,6 +353,16 @@ impl Qwen4Worker {
                 Err(error) => await_io(&error)?,
             }
         }
+        Ok(())
+    }
+
+    fn receive_generation(
+        &mut self,
+        id: u32,
+        output: u32,
+        cancel: &DownloadCancellation,
+        mut emit: impl FnMut(Qwen4WorkerEvent<'_>),
+    ) -> Result<Qwen4Finish, Failure> {
         let mut generation = Generation::new(id, output);
         loop {
             let (header, payload) = self.frame(cancel, STREAM_IDLE)?;

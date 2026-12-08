@@ -109,6 +109,17 @@ def run_suite(binary, auditor, original, work):
     suite.validate_ids(encoded)
     print("published vocabulary: all five complete ID vectors matched")
 
+    adapted, _ = suite.run("adapter-vocabulary", ["encode", header, HERE / "adapter-requests.json"])
+    actual = json.loads(adapted.read_text())
+    reference = json.loads((HERE / "adapter-reference-ids.json").read_text())
+    assert actual.keys() == reference.keys()
+    for name, expected in reference.items():
+        row = actual[name]
+        assert row["ids"] == expected["ids"], (name, "adapter token IDs differ")
+        assert row["admitted"] == len(expected["ids"]), (name, "adapter count differs")
+        assert row["image_order"] == expected["image_order"], (name, "image order differs")
+    print("adapter corpus: all three complete ID vectors and image orders matched")
+
     colocated = make_split(suite, header, work / "colocated", [
         f"model-{i:05}-of-00003.gguf" for i in range(1, 4)
     ])

@@ -15,6 +15,8 @@ pub enum ModelAdapterKind {
     GlimmerAtem,
     /// Qwen's native Ollama messages, tools, images and separated thinking.
     QwenNative,
+    /// Qwen4's typed reference chat and native token-ID output.
+    Qwen4Native,
 }
 
 impl ModelAdapterKind {
@@ -24,6 +26,7 @@ impl ModelAdapterKind {
         match self {
             Self::GlimmerAtem => "glimmer_atem",
             Self::QwenNative => "qwen_native",
+            Self::Qwen4Native => "qwen4_native",
         }
     }
 }
@@ -37,6 +40,8 @@ pub enum ModelTokenizerKind {
     VocabularyOnly,
     /// Pinned Qwen 3.5/3.8 GPT-2 BPE admission policy.
     Qwen35Bpe,
+    /// Pinned Qwen4 vocabulary and image processor in the native worker.
+    Qwen4Native,
 }
 
 /// Closed local inference providers supported by this build.
@@ -46,6 +51,8 @@ pub enum InferenceProviderKind {
     LlamaCpp,
     /// Application-managed, pinned Ollama sidecar.
     Ollama,
+    /// Application-managed Qwen4 worker over its private descriptor channel.
+    Qwen4Worker,
 }
 
 impl InferenceProviderKind {
@@ -55,6 +62,7 @@ impl InferenceProviderKind {
         match self {
             Self::LlamaCpp => "llama_cpp",
             Self::Ollama => "ollama",
+            Self::Qwen4Worker => "qwen4_worker",
         }
     }
 }
@@ -147,6 +155,41 @@ impl GenerationBinding {
             capabilities,
             runtime_profile: None,
         }
+    }
+
+    /// Binds the complete Qwen4 bundle, publisher encoding and exact worker build
+    /// to the host's configured context window.
+    #[must_use]
+    pub fn qwen4_native(
+        model: &crate::ModelManifest,
+        worker_sha256: &str,
+        context: u32,
+    ) -> Option<Self> {
+        let bundle = model.multipart()?;
+        let (adapter, encoder) = bundle.adapter();
+        let (tokenizer, config) = bundle.tokenizer_digests();
+        let mut artifacts = Sha256::new();
+        for artifact in model.required_artifacts() {
+            artifacts.update(artifact.sha256().as_bytes());
+        }
+        Some(Self {
+            model_id: model.key().id().into(),
+            model_version: model.key().version().into(),
+            model_sha256: model.artifact().sha256().into(),
+            adapter: ModelAdapterKind::Qwen4Native,
+            adapter_version: format!("{adapter}:{encoder}:history-v1"),
+            tokenizer: ModelTokenizerKind::Qwen4Native,
+            tokenizer_version: format!("{tokenizer}:{config}:{}", bundle.source().1),
+            provider: InferenceProviderKind::Qwen4Worker,
+            provider_version: format!(
+                "{}:{}:{worker_sha256}:{context}:{:x}",
+                model.backend_compatibility_version(),
+                bundle.runtime_patch_sha256(),
+                artifacts.finalize(),
+            ),
+            capabilities: model.capabilities().clone(),
+            runtime_profile: None,
+        })
     }
 
     /// Binds the selected Qwen runner settings to prepared requests and derived caches.
@@ -442,9 +485,9 @@ pub fn render_model_prompt(
 ) -> Result<String, PromptAdapterError> {
     match adapter {
         ModelAdapterKind::GlimmerAtem => GlimmerAdapter.render(request),
-        ModelAdapterKind::QwenNative => Err(PromptAdapterError::new(
-            PromptAdapterFailureKind::InvalidContent,
-        )),
+        ModelAdapterKind::QwenNative | ModelAdapterKind::Qwen4Native => Err(
+            PromptAdapterError::new(PromptAdapterFailureKind::InvalidContent),
+        ),
     }
 }
 
@@ -464,7 +507,9 @@ impl ActiveModelDecoder {
     ) -> Result<Self, ModelOutputFailureKind> {
         match adapter {
             ModelAdapterKind::GlimmerAtem => GlimmerAdapter.decoder(generation_id).map(Self),
-            ModelAdapterKind::QwenNative => Err(ModelOutputFailureKind::InvalidProtocol),
+            ModelAdapterKind::QwenNative | ModelAdapterKind::Qwen4Native => {
+                Err(ModelOutputFailureKind::InvalidProtocol)
+            }
         }
     }
 }
