@@ -1,5 +1,7 @@
 //! Generation-round measurements, traces, and terminal mutation reporting.
 
+use model_runtime::ModelAdapterKind;
+
 #[cfg(debug_assertions)]
 use super::*;
 #[cfg(not(debug_assertions))]

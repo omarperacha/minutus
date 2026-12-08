@@ -71,6 +71,13 @@ if [ "$SPEECH_PATH" != "MacOS/zeta-whisper-helper" ] || \
   exit 1
 fi
 
+for input in "$REPOSITORY_ROOT"/src-tauri/qwen4-runtime/*; do
+  if ! cmp -s "$input" "$QWEN4_RUNTIME/${input##*/}"; then
+    echo "A signed Qwen4 runtime notice or pin differs from the source input: ${input##*/}" >&2
+    exit 1
+  fi
+done
+
 read -r QWEN4_DIGEST QWEN4_PATH < "$QWEN4_RUNTIME/worker.signed.sha256"
 if [ "$QWEN4_PATH" != "MacOS/minutus-qwen4-worker" ] || \
   [ "$QWEN4_DIGEST" != "$(shasum -a 256 "$QWEN4_WORKER" | awk '{print $1}')" ]; then

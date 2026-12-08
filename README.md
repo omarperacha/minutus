@@ -101,7 +101,7 @@ for every task or context size. Weights are installed separately from the app.
 | Model/profile | Status | Supported role | Download / recommended unified memory |
 | --- | --- | --- | --- |
 | **Qwen3.8 27B · GGUF (Q4_K_M + MTP)** | Recommended chat profile | Text, reasoning, image understanding and native tool calls for workspace, computation and web workflows | About 16.5 GiB complete bundle; 30 GiB memory recommended |
-| **Qwen4 35B-A3B · GGUF** | Apple Silicon alternative | Text, separate reasoning, static image understanding and native structured tools | About 31.2 GiB for the three Q4_K_M shards and matching projector; tested on an M1 Pro with 32 GiB |
+| **Qwen4 35B-A3B · GGUF (Q4_K_M)** | Apple Silicon beta alternative | Streaming text, separate reasoning, one static image per message and native structured tools | 31.21 GiB for three shards and the required Q8_0 projector. Use 32 GiB unified memory as the starting recommendation. |
 | **Muse Glimmer 30B · GGUF (Q4_K_M)** | Integrated alternative | Text, reasoning, image understanding with its projector, and structured tool calls for the same app workflows | About 18.4 GiB complete bundle; 24 GiB memory recommended |
 | **Whisper large-v3-turbo Q5_0** | Separate optional dictation model | Speech-to-text input for chat | About 547 MiB; installed independently |
 
@@ -111,12 +111,19 @@ Configured output ceilings are 4,096 tokens for Glimmer and Qwen4 and 8,192 for
 Qwen3.8. Reasoning, text and tool calls share those allowances. Execution
 profiles can use less.
 
+The Qwen4 recommendation is based on native Metal testing on an M1 Pro with
+32 GiB of unified memory and macOS 26.7.3. Use [the exact catalogue
+bundle](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/tree/06c1bf24df22f0045948928730f4ac8169a81f30).
+Speculative decoding with the Qwen4 MTP draft is deferred. See
+[model requirements](docs/usage.md#qwen4-on-apple-silicon) for setup details.
+
 Already have the weights? **Import from local files** verifies the exact catalogue
 revision and quantisation and uses the files in place. It never copies, moves or
 deletes external weights. SHA-256 is checked on import and when locating files
-again. Later checks use file access, size and modification time; weights are not
-rehashed on startup or before each response. If files move, expand the import
-controls in Settings and use **Locate local files**.
+again. Qwen4 also checks the identity and change time of each opened file.
+On first use, older Qwen4 registrations acquire that receipt through a fresh
+verification. If files move, expand the import controls in Settings and use
+**Locate local files**.
 See [model setup and troubleshooting](docs/usage.md#models).
 
 This is not a general loader for arbitrary GGUFs, Safetensors files or Ollama

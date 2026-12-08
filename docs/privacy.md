@@ -8,6 +8,8 @@ host-enforced permissions. A local model does not make every app feature offline
 Network access occurs for distinct features:
 
 - Model installation fetches catalogue-pinned artefacts from the named model host.
+  The Qwen4 bundle is available from Hugging Face without a model-host account
+  or access token. Importing verified local files needs no model-host connection.
 - Web search uses a configured Brave Search credential; retrieval contacts the
   requested public website. Queries, URLs and requested content reach those services.
   Native retrieval review displays the complete URL, including its path and query;
@@ -50,7 +52,10 @@ The application bundle contains native runtimes, not model weights. Chat and
 speech models are separate installations. The catalogue supplies sizes, hashes,
 requirements and licence references. Cancellation and integrity validation are
 part of the download manager; incomplete downloads are not admitted as installed
-models. Model removal is an explicit operation.
+models. The app-managed Qwen4 worker receives inference requests and read-only
+file descriptors through private local channels. The worker opens no network
+listener and inherits the app sandbox. Network tools use the host permissions
+described above. Model removal is an explicit operation.
 
 Supported chat weights can also be registered from local files. This action
 reads and hashes the selected files without downloading, copying or moving them.
@@ -60,9 +65,10 @@ in the expanded import controls to re-register them. **Remove from Minutus** for
 app-owned runtime references; it does not delete external weights. Local paths
 are not supplied to the chat model or returned through the file-selection IPC.
 SHA-256 is checked when importing or locating files again. Later availability
-checks use access, file size and modification time; Minutus does not repeatedly
-hash weights on startup or before responses. These checks do not guarantee
-detection of deliberate local edits that preserve those attributes.
+checks use access, file size and modification time. Qwen4 also compares the
+device, inode and change time recorded during verification against the file
+descriptor handed to the worker. Older Qwen4 receipts are upgraded on first
+use by verifying the bundle again. Subsequent requests use the saved receipts.
 
 Operational audit records use bounded, content-free values. The README's default
 source-running path uses a release build, which omits raw debug tool tracing.

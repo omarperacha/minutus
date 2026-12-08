@@ -1,0 +1,14 @@
+[
+  {"name": "llama.cpp", "source": "src", "license_id": "MIT", "notice": "LICENSE.llama.cpp"},
+  {"name": "ggml", "source": "ggml", "license_id": "MIT", "notice": "LICENSE.llama.cpp"},
+  {"name": "mtmd", "source": "tools/mtmd", "license_id": "MIT", "notice": "LICENSE.llama.cpp"},
+  {"name": "nlohmann JSON", "version": "3.12.0", "source": "vendor/nlohmann/json.hpp", "license_id": "MIT", "notice": "LICENSE.nlohmann-json"},
+  {"name": "Hedley in nlohmann JSON", "version": "15", "source": "vendor/nlohmann/json.hpp", "license_id": "MIT", "notice": "NOTICE"},
+  {"name": "stb_image", "version": "2.34", "source": "vendor/stb/stb_image.h", "license_id": "MIT", "notice": "LICENSE.stb-image"},
+  {"name": "miniaudio", "version": "0.11.26", "source": "vendor/miniaudio/miniaudio.h", "license_id": "MIT-0", "notice": "LICENSE.miniaudio"},
+  {"name": "dr_wav", "version": "0.14.6", "source": "vendor/miniaudio/miniaudio.h", "license_id": "MIT-0", "notice": "LICENSE.miniaudio"},
+  {"name": "dr_flac", "version": "0.13.4", "source": "vendor/miniaudio/miniaudio.h", "license_id": "MIT-0", "notice": "LICENSE.miniaudio"},
+  {"name": "dr_mp3", "version": "0.7.4", "source": "vendor/miniaudio/miniaudio.h", "license_id": "MIT-0", "notice": "LICENSE.miniaudio"},
+  {"name": "Igor Pavlov SHA-256", "version": "2010-06-11", "source": "vendor/hash/sha256", "license_name": "Public domain dedication", "notice": "NOTICE.sha256"},
+  {"name": "rotate-bits", "source": "vendor/hash/rotate-bits", "license_id": "MIT", "notice": "LICENSE.rotate-bits"}
+]

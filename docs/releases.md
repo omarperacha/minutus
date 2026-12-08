@@ -4,8 +4,8 @@
 
 The first beta is source-only on GitHub. Follow the [build instructions](build.md)
 for a local ad hoc signed app. This is separate from the future notarised DMG and
-website launch. Source users update their checkout and rebuild. Current package
-metadata is `0.1.0-beta.1`; use `v0.1.0-beta.1` for its Git tag.
+website launch. Source users update their checkout and rebuild. Use the version
+in the reviewed source release's `package.json` for its Git tag.
 
 ## Official DMG distribution
 
@@ -25,14 +25,22 @@ offline private keys stay outside source control. The release scripts verify
 nested signatures, hardened runtime and identity before notarisation. Successful
 notarisation and clean-Mac Gatekeeper acceptance must be recorded separately.
 
+`pnpm release:build` verifies a local app package and writes
+`package-inspection.json` and `qwen4-native.cdx.json` beside the `macos/` bundle
+directory. The CycloneDX supplement records the signed arm64 Qwen4 worker hash,
+archive and protocol pins, and the statically linked libraries with their
+bundled licences. Include those entries in the full release SBOM alongside the
+other native runtimes and the locked Rust and JavaScript dependencies.
+
 The repository contains the public Minisign verification key. Choosing
 **Check for updates** uses the manual
 `https://minutus.ai/releases/latest.json` feed. The signature covers the installer
 and its signed version. The app saves only a verified installer, preserving
 quarantine; the user quits Minutus and installs through Finder. Unsigned artefacts
 are rejected. The enrolled public key is in `src-tauri/release-updater.pub`;
-empty or invalid keys disable update networking. The current updater accepts
-newer stable versions only, not beta/prerelease versions.
+empty or invalid keys disable update networking. Offer beta DMGs as manual
+downloads from the release page. Reserve the updater feed for newer stable
+versions.
 
 Maintainer commands, after preparing the ignored signing configuration and the
 reviewed runtime payload:
@@ -45,8 +53,10 @@ pnpm release:notarize
 ```
 
 Notarisation writes the DMG and reports beneath
-`target/aarch64-apple-darwin/release/bundle/distribution/`. These commands do not
-publish a release, create its offline update signature, or generate its SBOM.
+`target/aarch64-apple-darwin/release/bundle/distribution/`. The release tool mounts
+the image read-only before DMG submission, checks the installer layout and
+verifies that the enclosed app matches the inspected application byte-for-byte.
+Distribution metadata and offline update signing have their own release steps.
 
 ## Update feed contract
 

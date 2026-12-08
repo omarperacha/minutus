@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import plistlib
 import subprocess
+import tempfile
 from stage_worker_brokers import ROLES as WORKER_ROLES, verify_bundle as verify_worker_brokers
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -23,6 +24,7 @@ REQUIRED_ARM64 = (
     'Resources/ollama-runtime/qwen-accel/ollama',
     'Resources/ollama-runtime/qwen-accel/llama-server',
 )
+QWEN4_WORKER = 'MacOS/minutus-qwen4-worker'
 
 
 def capture(*command):
@@ -77,6 +79,89 @@ def verify_manifest(directory, manifest):
         raise ValueError('Bundled runtime manifest differs from repository')
 
 
+def qwen4_sbom(contents, version, source_commit, verify_unsigned):
+    source = ROOT / 'src-tauri/qwen4-runtime'
+    bundled = contents / 'Resources/qwen4-runtime'
+    records = json.loads((source / 'components.json').read_text())
+    notices = {record['notice'] for record in records}
+    for name in sorted(notices | {'components.json', 'runtime.lock.json', 'NOTICE'}):
+        if digest(bundled / name) != digest(source / name):
+            raise ValueError(f'Bundled Qwen4 runtime input differs from repository: {name}')
+
+    lock = json.loads((bundled / 'runtime.lock.json').read_text())
+    worker_hash = digest(contents / QWEN4_WORKER)
+    if not verify_unsigned and (bundled / 'worker.signed.sha256').read_text() != (
+            f'{worker_hash}  {QWEN4_WORKER}\n'):
+        raise ValueError('Bundled Qwen4 worker differs from its sealed digest')
+
+    upstream = f"https://github.com/ggml-org/llama.cpp/blob/{lock['commit']}"
+    worker_ref = 'minutus-qwen4-worker'
+    libraries = []
+    for record in records:
+        name = record['name']
+        licence = ({'id': record['license_id']} if 'license_id' in record
+                   else {'name': record['license_name']})
+        libraries.append({
+            'type': 'library', 'bom-ref': f'{worker_ref}:{name}', 'name': name,
+            'version': record.get('version', lock['commit']),
+            'licenses': [{'license': licence}],
+            'externalReferences': [{'type': 'vcs', 'url': f"{upstream}/{record['source']}"}],
+            'properties': [{'name': 'minutus:bundle:licence-notice',
+                            'value': f"Resources/qwen4-runtime/{record['notice']}"}],
+        })
+    worker = {
+        'type': 'application', 'bom-ref': worker_ref, 'name': worker_ref, 'version': version,
+        'hashes': [{'alg': 'SHA-256', 'content': worker_hash}],
+        'licenses': [{'license': {'id': 'Apache-2.0'}}],
+        'externalReferences': [{'type': 'distribution', 'url': lock['archive_url'],
+                                'hashes': [{'alg': 'SHA-256', 'content': lock['archive_sha256']}]}],
+        'properties': [
+            {'name': 'minutus:source:commit', 'value': source_commit},
+            {'name': 'minutus:bundle:path', 'value': QWEN4_WORKER},
+            {'name': 'minutus:qwen4:protocol', 'value': str(lock['protocol'])},
+            {'name': 'minutus:qwen4:runtime-lock-sha256', 'value': digest(bundled / 'runtime.lock.json')},
+        ],
+    }
+    return {
+        '$schema': 'https://cyclonedx.org/schema/bom-1.6.schema.json',
+        'bomFormat': 'CycloneDX', 'specVersion': '1.6', 'version': 1,
+        'metadata': {'component': worker}, 'components': libraries,
+        'dependencies': [{'ref': worker_ref, 'dependsOn': [row['bom-ref'] for row in libraries]}],
+    }
+
+
+def verify_dmg_volume(volume, application):
+    """Check the installer layout and byte identity against the inspected app."""
+    entries = {path.name for path in volume.iterdir()}
+    image_app = volume / application.name
+    shortcut = volume / 'Applications'
+    if (entries != {application.name, 'Applications'} or image_app.is_symlink()
+            or not image_app.is_dir() or not shortcut.is_symlink()
+            or shortcut.readlink() != Path('/Applications')):
+        raise ValueError('Unexpected content or shortcuts in Minutus disk image')
+
+    def inventory(bundle):
+        bundle = bundle.resolve()
+        return {path.relative_to(bundle): digest(path) for path, _ in safe_files(bundle)}
+
+    if inventory(image_app) != inventory(application):
+        raise ValueError('Disk image app differs from the inspected application')
+
+
+def verify_dmg_payload(dmg, application):
+    with tempfile.TemporaryDirectory(prefix='minutus-inspect-image-') as directory:
+        mount = Path(directory) / 'volume'
+        mount.mkdir()
+        subprocess.run(['hdiutil', 'attach', '-readonly', '-nobrowse', '-noautoopen',
+                        '-mountpoint', str(mount), str(dmg)], check=True)
+        try:
+            verify_dmg_volume(mount, application)
+            subprocess.run(['codesign', '--verify', '--deep', '--strict',
+                            str(mount / application.name)], check=True)
+        finally:
+            subprocess.run(['hdiutil', 'detach', str(mount)], check=True)
+
+
 def inspect(application, verify_unsigned=False):
     verify_worker_brokers(application, unsigned=verify_unsigned)
     contents = application.resolve() / 'Contents'
@@ -96,10 +181,8 @@ def inspect(application, verify_unsigned=False):
             raise ValueError(f'Incorrect application metadata: {key}')
     if digest(contents / 'Resources/_up_/LICENSE') != digest(ROOT / 'LICENSE'):
         raise ValueError('Bundled application license differs from repository')
-    for name in ('runtime.lock.json', 'NOTICE', 'LICENSE.llama.cpp', 'LICENSE.nlohmann-json'):
-        if digest(contents / 'Resources/qwen4-runtime' / name) != digest(
-                ROOT / 'src-tauri/qwen4-runtime' / name):
-            raise ValueError(f'Bundled Qwen4 runtime input differs from repository: {name}')
+    source_commit = capture('git', '-C', str(ROOT), 'rev-parse', 'HEAD')
+    worker_sbom = qwen4_sbom(contents, package['version'], source_commit, verify_unsigned)
     if verify_unsigned:
         verify_manifest(contents / 'Resources/ollama-runtime',
                         ROOT / 'src-tauri/ollama-runtime/payload.sha256')
@@ -157,15 +240,19 @@ def inspect(application, verify_unsigned=False):
             raise ValueError(f'Required executable lacks arm64: {name}')
     if by_path['MacOS/zeta-desktop']['architectures'] != ['arm64']:
         raise ValueError('Main application must be arm64-only')
+    qwen4 = by_path[QWEN4_WORKER]
+    if qwen4['architectures'] != ['arm64'] or qwen4['bundled_dependencies']:
+        raise ValueError('Qwen4 worker must be arm64-only with system dynamic libraries')
     if not verify_unsigned and (contents / 'MacOS/zeta-computation-runner').exists():
         raise ValueError('Raw computation runner remains beside the main app')
     return dict(schema='minutus-macos-package-v1', version=package['version'],
                 bundle_identifier=info['CFBundleIdentifier'],
-                source_commit=capture('git', '-C', str(ROOT), 'rev-parse', 'HEAD'),
+                source_commit=source_commit,
                 working_tree=capture('git', '-C', str(ROOT), 'status', '--short'),
                 target='aarch64-apple-darwin', model_weights_included=False,
                 unsigned_payload_digests_verified=verify_unsigned,
                 distribution_signed=False, notarized=False, native_files=native,
+                qwen4_native_sbom=worker_sbom,
                 file_count=len(files), bytes=sum(path.stat().st_size for path, _ in files),
                 files={str(path.relative_to(contents)): digest(path) for path, _ in files})
 
@@ -175,8 +262,12 @@ def main():
     parser.add_argument('application', type=Path)
     parser.add_argument('--verify-unsigned', action='store_true')
     parser.add_argument('--report', type=Path, required=True)
+    parser.add_argument('--dmg', type=Path)
     args = parser.parse_args()
     report = inspect(args.application, args.verify_unsigned)
+    if args.dmg:
+        verify_dmg_payload(args.dmg, args.application)
+        report['inspected_dmg_sha256'] = digest(args.dmg)
     args.report.write_text(json.dumps(report, indent=2) + '\n')
     print(f"Verified {report['file_count']} files; {len(report['native_files'])} native files; no model weights.")
 

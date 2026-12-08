@@ -78,6 +78,8 @@ def main():
         packaged['local_ad_hoc_seal_verified'] = distribution is None
         packaged['distribution_signed'] = distribution is not None
         (OUTPUT / 'package-inspection.json').write_text(json.dumps(packaged, indent=2) + '\n')
+        (OUTPUT / 'qwen4-native.cdx.json').write_text(
+            json.dumps(packaged['qwen4_native_sbom'], indent=2) + '\n')
     print(f'Apple Silicon package prepared: {APPLICATION}')
     print('Developer ID signatures verified; notarization remains required.' if distribution
           else 'Local ad-hoc seal verified; wallet functionality needs no Apple developer credentials. Public distribution signing/notarization is a separate step.')

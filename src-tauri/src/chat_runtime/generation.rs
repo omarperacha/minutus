@@ -23,11 +23,13 @@ use ipc_types::{
     IpcErrorCode, MAX_CHAT_ASSETS, MessagePart, MessageRole, RequestId, TaskActivity,
     TaskActivityKind, TaskActivityStatus, ToolOutcome,
 };
+#[cfg(all(test, debug_assertions))]
+use model_runtime::ModelAdapterKind;
 #[cfg(any(debug_assertions, test))]
 use model_runtime::PromptAdapterFailureKind;
 use model_runtime::{
     GenerationCompletion, GenerationEvent as ModelGenerationEvent, GenerationMetrics,
-    InferenceError, ModelAdapterKind, ModelOutputFailureKind, ParsedToolCall, PromptToolDefinition,
+    InferenceError, ModelOutputFailureKind, ParsedToolCall, PromptToolDefinition,
 };
 use sha2::{Digest as _, Sha256};
 use time::OffsetDateTime;
