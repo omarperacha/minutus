@@ -5,10 +5,7 @@ use std::time::Duration;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::Instant,
 };
 
@@ -17,7 +14,7 @@ use agent_core::{
     ExecutionRisk, ExecutionWorkKind,
 };
 use app_core::{
-    AppCore, AppCoreError, GenerationFailureCategory, PreparedChatGeneration,
+    AppCore, AppCoreError, ChatActivityLease, GenerationFailureCategory, PreparedChatGeneration,
     RichInputPresentationPolicy, ToolExecutionState, ToolOperationBudget, ToolOrchestrationContext,
     ToolOrchestrationPhase, ToolPhaseScope,
 };
@@ -152,7 +149,7 @@ pub(super) fn run_chat_generation(
     executable: PathBuf,
     request_id: RequestId,
     conversation: Conversation,
-    cancellation_requested: Arc<AtomicBool>,
+    chat_activity: Arc<ChatActivityLease>,
     settings: ChatGenerationSettings,
 ) {
     let conversation_id = conversation.id.clone();
@@ -171,7 +168,7 @@ pub(super) fn run_chat_generation(
         &executable,
         &request_id,
         &conversation,
-        &cancellation_requested,
+        &chat_activity,
         &mut sequence,
         &mut model_passes,
         settings,
@@ -325,7 +322,7 @@ pub(super) fn execute_chat_generation(
     executable: &Path,
     request_id: &RequestId,
     conversation: &Conversation,
-    cancellation_requested: &Arc<AtomicBool>,
+    chat_activity: &Arc<ChatActivityLease>,
     sequence: &mut u32,
     model_passes: &mut Vec<TaskActivity>,
     settings: ChatGenerationSettings,
@@ -341,7 +338,7 @@ pub(super) fn execute_chat_generation(
         executable,
         request_id,
         conversation,
-        cancellation_requested,
+        chat_activity,
         sequence,
         model_passes,
         &mut telemetry,
@@ -361,7 +358,7 @@ fn execute_chat_generation_inner(
     executable: &Path,
     request_id: &RequestId,
     conversation: &Conversation,
-    cancellation_requested: &Arc<AtomicBool>,
+    chat_activity: &Arc<ChatActivityLease>,
     sequence: &mut u32,
     model_passes: &mut Vec<TaskActivity>,
     telemetry: &mut RequestExecutionTelemetry,
@@ -384,7 +381,7 @@ fn execute_chat_generation_inner(
     let mut conversation = conversation.clone();
     let mut provider_prefix = ProviderPromptPrefixTracker::default();
     for round in 0..=MAX_CHAT_TOOL_ROUNDS {
-        if cancellation_requested.load(Ordering::Acquire) {
+        if chat_activity.is_cancelled() {
             return ChatTerminal::Cancelled;
         }
         if let Err(terminal) = workspace_access::require_planned_write_access(
@@ -424,7 +421,7 @@ fn execute_chat_generation_inner(
                 provisional_profile,
             )
         {
-            if cancellation_requested.load(Ordering::Acquire) {
+            if chat_activity.is_cancelled() {
                 return ChatTerminal::Cancelled;
             }
             #[cfg(debug_assertions)]
@@ -508,7 +505,7 @@ fn execute_chat_generation_inner(
             &conversation,
             tools.clone(),
             &presentation,
-            cancellation_requested,
+            chat_activity,
             sequence,
             model_passes,
             round,
@@ -607,7 +604,7 @@ fn execute_chat_generation_inner(
             tool_state,
             &mut generated,
             round,
-            cancellation_requested,
+            chat_activity,
         ) {
             Ok(true) => {
                 telemetry.finish_round_post(
@@ -711,7 +708,7 @@ fn execute_chat_generation_inner(
                 &terminal,
                 execution_profile,
             ) {
-                if cancellation_requested.load(Ordering::Acquire) {
+                if chat_activity.is_cancelled() {
                     return ChatTerminal::Cancelled;
                 }
                 terminal = report;
@@ -760,7 +757,7 @@ fn execute_chat_generation_inner(
             tool_state,
             &mut generated,
             round,
-            cancellation_requested,
+            chat_activity,
         ) {
             Ok(true) => {
                 telemetry.finish_round_post(
@@ -827,7 +824,7 @@ fn execute_chat_generation_inner(
                 telemetry,
                 generated,
                 round,
-                cancellation_requested,
+                chat_activity,
             );
             telemetry.finish_round_post(
                 core,
@@ -884,7 +881,7 @@ fn execute_chat_generation_inner(
                 telemetry,
                 generated,
                 round,
-                cancellation_requested,
+                chat_activity,
             );
             let recovered = tool_state.argument_corrections > corrections_before;
             telemetry.set_plan_revision(tool_state.plan_policy.revision());
@@ -916,7 +913,7 @@ fn execute_chat_generation_inner(
                 telemetry,
                 generated,
                 round,
-                cancellation_requested,
+                chat_activity,
             );
             let recovered = tool_state.argument_corrections > corrections_before;
             telemetry.finish_round_post(
@@ -944,7 +941,7 @@ fn execute_chat_generation_inner(
             telemetry,
             generated,
             round,
-            cancellation_requested,
+            chat_activity,
         );
         telemetry.finish_round_post(
             core,
@@ -974,7 +971,7 @@ pub(super) fn prepare_chat_generation(
     conversation: &Conversation,
     tools: Vec<PromptToolDefinition>,
     presentation: &RichInputPresentationPolicy,
-    cancellation_requested: &AtomicBool,
+    chat_activity: &Arc<ChatActivityLease>,
     round: usize,
     orchestration: ToolOrchestrationContext,
     execution_profile: ExecutionProfileDecision,
@@ -982,7 +979,7 @@ pub(super) fn prepare_chat_generation(
     settings: ChatGenerationSettings,
     continuation: &app_core::ChatPromptContinuation,
 ) -> Result<(PreparedChatGeneration, u128), ChatTerminal> {
-    if cancellation_requested.load(Ordering::Acquire) {
+    if chat_activity.is_cancelled() {
         return Err(ChatTerminal::Cancelled);
     }
     let model_admission_started = Instant::now();
@@ -1019,12 +1016,12 @@ pub(super) fn prepare_chat_generation(
         sequence,
         ChatGenerationPhase::PreparingConversationContext,
     );
-    if cancellation_requested.load(Ordering::Acquire) {
+    if chat_activity.is_cancelled() {
         return Err(ChatTerminal::Cancelled);
     }
     let duplicate_tool_definition = has_duplicate_tool_names(&tools);
     let prepared = core
-        .prepare_chat_prompt_with_continuation(
+        .prepare_chat_prompt_for_activity(
             &request_id.0,
             conversation,
             &OffsetDateTime::now_utc().date().to_string(),
@@ -1033,7 +1030,7 @@ pub(super) fn prepare_chat_generation(
             orchestration,
             execution_profile,
             presentation,
-            Some(cancellation_requested),
+            chat_activity,
             settings.context_tokens,
             Some(continuation),
         )
@@ -1060,7 +1057,7 @@ pub(super) fn prepare_chat_generation(
                 )
             }
         })?;
-    if cancellation_requested.load(Ordering::Acquire) {
+    if chat_activity.is_cancelled() {
         return Err(ChatTerminal::Cancelled);
     }
     Ok((prepared, model_admission_ms))

@@ -17,7 +17,7 @@ use model_runtime::{
     },
 };
 
-use crate::{AppCore, AppCoreError};
+use crate::{AppCore, AppCoreError, ChatActivityLease};
 
 struct ActiveRequest {
     id: String,
@@ -120,11 +120,16 @@ impl AppCore {
         generation_id: &str,
         chat: &Qwen4Chat<'_>,
         output: u32,
+        activity: Option<&ChatActivityLease>,
         cancellation: Option<&AtomicBool>,
     ) -> Result<Qwen4Admission, AppCoreError> {
-        self.with_active_qwen4_worker(key, generation_id, cancellation, |worker, cancel| {
-            worker.count_chat(chat, output, cancel)
-        })
+        self.with_active_qwen4_worker(
+            key,
+            generation_id,
+            activity,
+            cancellation,
+            |worker, cancel| worker.count_chat(chat, output, cancel),
+        )
     }
 
     /// Runs exact, already-admitted Qwen4 token IDs through an isolated native worker.
@@ -143,7 +148,7 @@ impl AppCore {
         emit: impl FnMut(Qwen4WorkerEvent<'_>),
     ) -> Result<Qwen4Finish, AppCoreError> {
         validate_admission(tokens.len(), output_tokens)?;
-        self.with_active_qwen4_worker(key, generation_id, None, |worker, cancel| {
+        self.with_active_qwen4_worker(key, generation_id, None, None, |worker, cancel| {
             worker.generate(tokens, output_tokens, cancel, emit)
         })
     }
@@ -161,8 +166,27 @@ impl AppCore {
         admit: impl FnOnce(Qwen4Admission) -> bool,
         emit: impl FnMut(Qwen4WorkerEvent<'_>),
     ) -> Result<Qwen4Finish, AppCoreError> {
+        self.generate_qwen4_chat_for_activity(
+            key,
+            (generation_id, None),
+            chat,
+            output_tokens,
+            admit,
+            emit,
+        )
+    }
+
+    pub(crate) fn generate_qwen4_chat_for_activity(
+        &self,
+        key: &ModelKey,
+        request: (&str, Option<&ChatActivityLease>),
+        chat: &Qwen4Chat<'_>,
+        output_tokens: u32,
+        admit: impl FnOnce(Qwen4Admission) -> bool,
+        emit: impl FnMut(Qwen4WorkerEvent<'_>),
+    ) -> Result<Qwen4Finish, AppCoreError> {
         validate_admission(1, output_tokens)?;
-        self.with_active_qwen4_worker(key, generation_id, None, |worker, cancel| {
+        self.with_active_qwen4_worker(key, request.0, request.1, None, |worker, cancel| {
             worker.generate_chat(chat, output_tokens, cancel, admit, emit)
         })
     }
@@ -171,10 +195,23 @@ impl AppCore {
         &self,
         key: &ModelKey,
         generation_id: &str,
+        activity: Option<&ChatActivityLease>,
         cancellation: Option<&AtomicBool>,
         run: impl FnOnce(&mut Qwen4Worker, &DownloadCancellation) -> Result<T, Qwen4WorkerError>,
     ) -> Result<T, AppCoreError> {
-        let _activity = self.foreground_activity.begin_chat()?;
+        let _local_activity = if let Some(activity) = activity {
+            self.foreground_activity.validate_chat(activity)?;
+            None
+        } else {
+            Some(self.foreground_activity.begin_chat()?)
+        };
+        let cancel = activity.map_or_else(
+            DownloadCancellation::new,
+            ChatActivityLease::worker_cancellation,
+        );
+        if cancel.is_cancelled() || cancellation.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+            return Err(Qwen4WorkerError::Cancelled.into());
+        }
         let _residency = self
             .qwen4
             .residency
@@ -205,7 +242,6 @@ impl AppCore {
             return Err(Qwen4WorkerError::Unavailable.into());
         }
         executable.verify()?;
-        let cancel = DownloadCancellation::new();
         {
             let mut active = self
                 .qwen4
@@ -213,6 +249,7 @@ impl AppCore {
                 .lock()
                 .map_err(|_| Qwen4WorkerError::WorkerFailed)?;
             if self.shutdown_started.load(Ordering::Acquire)
+                || cancel.is_cancelled()
                 || cancellation.is_some_and(|flag| flag.load(Ordering::Acquire))
             {
                 return Err(Qwen4WorkerError::Cancelled.into());

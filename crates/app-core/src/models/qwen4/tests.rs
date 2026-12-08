@@ -97,3 +97,55 @@ fn exclusive_residency_and_generation_specific_cancellation_are_enforced()
     ));
     Ok(())
 }
+
+#[test]
+fn native_passes_reuse_the_desktop_lease_and_observe_stop_between_workers()
+-> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let app = AppCore::initialize(directory.path().join("app"))?;
+    let other = AppCore::initialize(directory.path().join("other"))?;
+    let key = app
+        .model_catalogue()
+        .models()
+        .iter()
+        .find(|model| model.multipart().is_some())
+        .ok_or("Qwen4 profile not present")?
+        .key()
+        .clone();
+    let activity = app.begin_chat_activity()?;
+    let foreign = other.begin_chat_activity()?;
+    let tokens = [1];
+    let execute = |activity| {
+        app.with_active_qwen4_worker(&key, "request", activity, None, |worker, cancel| {
+            worker.generate(&tokens, 1, cancel, |_| {})
+        })
+    };
+    // With no configured executable, reaching Unavailable proves that the
+    // existing desktop admission passed the foreground gate.
+    assert!(matches!(
+        execute(Some(&activity)),
+        Err(AppCoreError::Qwen4Worker(Qwen4WorkerError::Unavailable))
+    ));
+    assert!(matches!(
+        execute(None),
+        Err(AppCoreError::ForegroundActivityBusy)
+    ));
+    assert!(matches!(
+        execute(Some(&foreign)),
+        Err(AppCoreError::ForegroundActivityBusy)
+    ));
+
+    let local_stop = activity.worker_cancellation();
+    local_stop.cancel();
+    assert!(!activity.is_cancelled());
+    let next_worker = activity.worker_cancellation();
+    assert!(!app.qwen4.cancel(Some("request"))?);
+    activity.cancel();
+    assert!(next_worker.is_cancelled());
+    assert!(matches!(
+        execute(Some(&activity)),
+        Err(AppCoreError::Qwen4Worker(Qwen4WorkerError::Cancelled))
+    ));
+    assert!(app.begin_chat_activity().is_err());
+    Ok(())
+}

@@ -210,7 +210,14 @@ fn persisted_incomplete_narrative_reuses_without_a_provider_or_live_source_ident
     let fallback = working.fallback_summary().ok_or("missing fallback")?;
     checkpoint::save_narrative(&core, &conversation, 2, &"f".repeat(64), &profile, fallback)?;
     for _ in 0..3 {
-        let disposition = semantic_summary(&core, "generation", &conversation, &working, &profile)?;
+        let disposition = semantic_summary(
+            &core,
+            "generation",
+            &conversation,
+            &working,
+            &profile,
+            ChatPromptScope::default(),
+        )?;
         assert_eq!(disposition.diagnostic_name(), "reused");
         assert!(
             disposition

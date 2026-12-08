@@ -268,6 +268,11 @@ fn worker_eof_during_prefill_cannot_complete_a_generation() -> Result<(), Box<dy
 
 #[test]
 fn cancelling_a_silent_worker_reaps_without_a_new_frame() -> Result<(), Box<dyn Error>> {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
     let fixture = Fixture::worker(
         "#!/bin/sh\n\
         /bin/dd bs=4 count=1 of=/dev/null 2>/dev/null\n\
@@ -278,11 +283,11 @@ fn cancelling_a_silent_worker_reaps_without_a_new_frame() -> Result<(), Box<dyn 
     let mut worker = fixture
         .pinned
         .start(&fixture.files()?, &DownloadCancellation::new())?;
-    let cancel = DownloadCancellation::new();
-    let signal = cancel.clone();
+    let signal = Arc::new(AtomicBool::new(false));
+    let cancel = DownloadCancellation::for_request(Arc::clone(&signal));
     let observed = thread::spawn(move || {
         thread::sleep(Duration::from_millis(50));
-        signal.cancel();
+        signal.store(true, Ordering::Release);
     });
     let start = Instant::now();
     assert_eq!(

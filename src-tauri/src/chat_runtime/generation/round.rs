@@ -15,7 +15,7 @@ pub(super) fn execute_chat_generation_round(
     conversation: &Conversation,
     tools: Vec<PromptToolDefinition>,
     presentation: &RichInputPresentationPolicy,
-    cancellation_requested: &AtomicBool,
+    chat_activity: &Arc<ChatActivityLease>,
     sequence: &mut u32,
     model_passes: &mut Vec<TaskActivity>,
     round: usize,
@@ -67,7 +67,7 @@ pub(super) fn execute_chat_generation_round(
         conversation,
         tools,
         presentation,
-        cancellation_requested,
+        chat_activity,
         round,
         orchestration,
         execution_profile,
@@ -344,7 +344,7 @@ pub(super) fn execute_chat_generation_round(
             .rich_input_presentations
             .request_recovery_images(&asset_ids);
     }
-    if cancellation_requested.load(Ordering::Acquire)
+    if chat_activity.is_cancelled()
         || matches!(
             &result,
             Err(AppCoreError::Inference(InferenceError::Cancelled))

@@ -6,10 +6,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 use app_core::{AppCore, AppCoreError, CatalogueInstallProgress, MAX_IMAGE_IMPORT_BYTES};

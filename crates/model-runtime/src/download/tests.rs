@@ -300,12 +300,48 @@ fn aggregate_preflight_deducts_published_and_partial_artifacts() -> Result<(), B
     fs::write(manager.partial_path(&companion), b"retained")?;
     let expected = companion.download_bytes() - 8;
     assert_eq!(
-        manager.ensure_disk_space_for_with(&[&primary, &companion], |_| Ok(expected))?,
+        manager.ensure_disk_space_for_with(&[&primary, &companion], &[], |_| Ok(expected))?,
         expected
     );
     assert!(matches!(
-        manager.ensure_disk_space_for_with(&[&primary, &companion], |_| Ok(expected - 1)),
+        manager.ensure_disk_space_for_with(&[&primary, &companion], &[], |_| Ok(expected - 1)),
         Err(DownloadError::InsufficientDiskSpace { .. })
+    ));
+    Ok(())
+}
+
+#[test]
+fn repair_preflight_credits_stale_but_valid_slots_when_space_is_tight() -> Result<(), Box<dyn Error>>
+{
+    let valid_bytes = b"still valid";
+    let valid = artifact(valid_bytes)?;
+    let damaged = artifact(b"expected contents")?;
+    let directory = TempDir::new()?;
+    let manager = ModelDownloadManager::initialize(directory.path().join("models"))?;
+    fs::write(manager.installed_path(&valid), valid_bytes)?;
+    fs::write(manager.installed_path(&damaged), b"damaged contents!")?;
+    let repairs = [&valid, &damaged];
+    let required = damaged.download_bytes();
+    let cancellation = DownloadCancellation::new();
+    assert_eq!(
+        manager.ensure_disk_space_for_repairs_with(&repairs, &repairs, &cancellation, |_| {
+            Ok(required)
+        })?,
+        required
+    );
+    assert!(matches!(
+        manager.ensure_disk_space_for_repairs_with(&repairs, &repairs, &cancellation, |_| {
+            Ok(required - 1)
+        }),
+        Err(DownloadError::InsufficientDiskSpace {
+            required: bytes,
+            available,
+        }) if bytes == required && available == required - 1
+    ));
+    cancellation.cancel();
+    assert!(matches!(
+        manager.ensure_disk_space_for_repairs_with(&repairs, &repairs, &cancellation, |_| Ok(0)),
+        Err(DownloadError::Cancelled)
     ));
     Ok(())
 }
@@ -334,6 +370,88 @@ fn checksum_failure_is_rejected_and_cleared_for_retry() -> Result<(), Box<dyn Er
     ));
     assert_eq!(fs::metadata(manager.partial_path(&artifact))?.len(), 0);
     assert!(!manager.installed_path(&artifact).exists());
+    Ok(())
+}
+
+#[test]
+fn repair_resumes_only_the_damaged_slot_and_replaces_it_after_verification()
+-> Result<(), Box<dyn Error>> {
+    let expected = b"expected artifact";
+    let damaged = b"damaged artifact!";
+    assert_eq!(expected.len(), damaged.len());
+    let artifact = artifact(expected)?;
+    let directory = TempDir::new()?;
+    let manager = ModelDownloadManager::initialize(directory.path().join("models"))?;
+    let installed = manager.installed_path(&artifact);
+    let partial = manager.partial_path(&artifact);
+    fs::write(&installed, damaged)?;
+    fs::write(&partial, &expected[..4])?;
+    assert_eq!(
+        manager.ensure_disk_space_for_with(&[&artifact], &[&artifact], |_| Ok(u64::MAX))?,
+        u64::try_from(expected.len() - 4)?,
+    );
+    let source = FakeSource::new(vec![partial_response(
+        expected[4..].to_vec(),
+        4,
+        u64::try_from(expected.len())?,
+    )]);
+    let cancel = DownloadCancellation::new();
+    let result = manager.download_from(
+        &artifact,
+        &cancel,
+        |progress| {
+            if progress.phase() == DownloadPhase::Installing {
+                cancel.cancel();
+            }
+        },
+        (&source, |_: &Path| Ok(u64::MAX)),
+        true,
+    );
+    assert!(matches!(result, Err(DownloadError::Cancelled)));
+    assert_eq!(source.offsets()?, vec![4]);
+    assert_eq!(fs::read(&installed)?, damaged);
+    assert_eq!(fs::read(&partial)?, expected);
+
+    let next = FakeSource::new(Vec::new());
+    let verified = manager.download_from(
+        &artifact,
+        &DownloadCancellation::new(),
+        |_| {},
+        (&next, |_: &Path| Ok(u64::MAX)),
+        true,
+    )?;
+    assert_eq!(verified.path(), installed);
+    assert_eq!(fs::read(installed)?, expected);
+    assert!(next.offsets()?.is_empty());
+    Ok(())
+}
+
+#[test]
+#[cfg(unix)]
+fn repair_rejects_a_symlinked_managed_slot_without_opening_the_transfer()
+-> Result<(), Box<dyn Error>> {
+    let directory = TempDir::new()?;
+    let manager = ModelDownloadManager::initialize(directory.path().join("models"))?;
+    let artifact = artifact(b"expected artifact")?;
+    let original = directory.path().join("external");
+    fs::write(&original, b"external data")?;
+    let installed = manager.installed_path(&artifact);
+    std::os::unix::fs::symlink(&original, &installed)?;
+    let source = FakeSource::new(Vec::new());
+    let result = manager.download_from(
+        &artifact,
+        &DownloadCancellation::new(),
+        |_| {},
+        (&source, |_: &Path| Ok(u64::MAX)),
+        true,
+    );
+    assert!(matches!(
+        result,
+        Err(DownloadError::InstalledArtifactInvalid)
+    ));
+    assert!(source.offsets()?.is_empty());
+    assert_eq!(fs::read_link(installed)?, original);
+    assert_eq!(fs::read(original)?, b"external data");
     Ok(())
 }
 

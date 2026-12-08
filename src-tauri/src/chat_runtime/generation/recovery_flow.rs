@@ -7,7 +7,7 @@ pub(crate) use stage_pair::qualify_stage_argument_recovery;
 use super::*;
 #[cfg(not(debug_assertions))]
 use super::{
-    AppCore, AtomicBool, ChatGenerationRound, ChatTerminal, ChatToolExchange, Conversation,
+    AppCore, ChatActivityLease, ChatGenerationRound, ChatTerminal, ChatToolExchange, Conversation,
     GenerationCompletion, GenerationFailureCategory, GenerationToolState, IpcError, IpcErrorCode,
     MAX_ARGUMENT_CORRECTIONS, MAX_CHAT_ASSETS, MAX_RECOVERY_ATTEMPTS, ParsedToolCall, PlanPolicy,
     PromptToolDefinition, RecoveryKind, RequestId, ToolOutcome, calls_available_in_phase,
@@ -80,7 +80,7 @@ pub(super) fn validate_or_recover_phase_calls(
     tool_state: &mut GenerationToolState,
     generated: &mut ChatGenerationRound,
     round: usize,
-    cancellation_requested: &std::sync::Arc<AtomicBool>,
+    chat_activity: &std::sync::Arc<ChatActivityLease>,
 ) -> Result<bool, ChatTerminal> {
     if super::plan_pending::defer_preplan_calls(
         app,
@@ -91,7 +91,7 @@ pub(super) fn validate_or_recover_phase_calls(
         tool_state,
         generated,
         round,
-        cancellation_requested,
+        chat_activity,
     )? {
         return Ok(true);
     }
@@ -189,7 +189,7 @@ pub(super) fn validate_or_recover_phase_calls(
         tool_state,
         generated,
         round,
-        cancellation_requested,
+        chat_activity,
     )? {
         return Ok(recovered);
     }
@@ -430,7 +430,7 @@ pub(super) fn recover_invalid_tool_arguments(
     tool_state: &mut GenerationToolState,
     generated: &mut ChatGenerationRound,
     round: usize,
-    cancellation_requested: &std::sync::Arc<AtomicBool>,
+    chat_activity: &std::sync::Arc<ChatActivityLease>,
 ) -> Result<Option<bool>, ChatTerminal> {
     let invalid = match tool_state
         .path_references
@@ -550,7 +550,7 @@ pub(super) fn recover_invalid_tool_arguments(
             &tool_state.operation_ledger,
             &mut tool_state.path_references,
             &mut remaining_image_slots,
-            cancellation_requested,
+            chat_activity.cancellation_flag(),
         )
         .into_iter();
         let mut correction = reject_invalid_tool_batch(

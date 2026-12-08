@@ -1,6 +1,6 @@
 //! Exact conversation admission for the native Qwen4 provider.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use model_runtime::qwen4::{
     QWEN4_CONTEXT_TOKENS, Qwen4Admission, Qwen4Chat, Qwen4Effort, Qwen4StreamDecoder,
@@ -8,21 +8,27 @@ use model_runtime::qwen4::{
 };
 
 use super::{
-    AppCore, AppCoreError, AssetId, AtomicBool, ContextAdmissionError, GenerationBinding,
-    GenerationEvent, InferenceError, ModelSelection, PromptPreparationTiming, PromptRenderRequest,
+    AppCore, AppCoreError, AssetId, AtomicBool, ChatActivityLease, ContextAdmissionError,
+    GenerationBinding, GenerationEvent, InferenceError, ModelSelection, PromptPreparationTiming,
+    PromptRenderRequest,
 };
 
 /// The structured prompt and its host-verified native admission.
 pub struct Qwen4Prompt {
     request: PromptRenderRequest,
     admitted: OnceLock<Admission>,
+    activity: Option<Arc<ChatActivityLease>>,
 }
 
 impl Qwen4Prompt {
-    pub(crate) fn new(request: PromptRenderRequest) -> Self {
+    pub(crate) fn new(
+        request: PromptRenderRequest,
+        activity: Option<&Arc<ChatActivityLease>>,
+    ) -> Self {
         Self {
             request,
             admitted: OnceLock::new(),
+            activity: activity.cloned(),
         }
     }
 }
@@ -68,7 +74,14 @@ impl AppCore {
         let effort = Qwen4Effort::for_strength(prompt.request.reasoning_strength);
         let request = qwen4_request(model, &prompt.request, effort, &images)?;
         let occupied = self
-            .count_qwen4_chat(model.key(), generation_id, &request, output, cancellation)
+            .count_qwen4_chat(
+                model.key(),
+                generation_id,
+                &request,
+                output,
+                prompt.activity.as_deref(),
+                cancellation,
+            )
             .map_err(|error| match error {
                 AppCoreError::Qwen4Worker(Qwen4WorkerError::Cancelled) => {
                     InferenceError::Cancelled.into()
@@ -115,7 +128,11 @@ impl AppCore {
     ) -> Result<(), AppCoreError> {
         let (context, output) = limits;
         let model = self.qwen4_model_for_binding(binding, context)?;
-        let Qwen4Prompt { request, admitted } = prompt;
+        let Qwen4Prompt {
+            request,
+            admitted,
+            activity,
+        } = prompt;
         let effort = Qwen4Effort::for_strength(request.reasoning_strength);
         let chat = qwen4_request(model, &request, effort, images)?;
         let admission = admitted
@@ -130,9 +147,9 @@ impl AppCore {
         let mut decoder = Qwen4StreamDecoder::new(generation_id, effort)
             .map_err(|_| InferenceError::InvalidPrompt)?;
         let mut generated_tokens = 0;
-        let finish = self.generate_qwen4_chat(
+        let finish = self.generate_qwen4_chat_for_activity(
             model.key(),
-            generation_id,
+            (generation_id, activity.as_deref()),
             &chat,
             output,
             |actual| actual == admission.occupied,

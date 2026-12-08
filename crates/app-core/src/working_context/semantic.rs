@@ -21,7 +21,7 @@ use input::semantic_prompt;
 use input::semantic_prompt_request;
 
 use super::WorkingConversation;
-use crate::{AppCore, AppCoreError};
+use crate::{AppCore, AppCoreError, chat_generation::ChatPromptScope};
 
 pub(super) const SUMMARY_POLICY_VERSION: u16 = 3;
 const SUMMARY_REASONING_TOKENS: u64 = 256;
@@ -61,6 +61,7 @@ pub(crate) fn semantic_summary(
     conversation: &Conversation,
     working: &WorkingConversation,
     profile: &ActiveInferenceProfile,
+    scope: ChatPromptScope<'_>,
 ) -> Result<SemanticCompactionDisposition, AppCoreError> {
     let Some(compacted_range) = working.compacted_message_range() else {
         return Ok(SemanticCompactionDisposition::NotNeeded);
@@ -122,8 +123,8 @@ pub(crate) fn semantic_summary(
         &fallback,
         profile.binding().adapter(),
     )?;
-    let prompt = prepare_summary_prompt(profile, prompt)?;
-    if !summary_prompt_fits(core, generation_id, profile, &prompt)? {
+    let prompt = prepare_summary_prompt(profile, prompt, scope)?;
+    if !summary_prompt_fits(core, generation_id, profile, &prompt, scope)? {
         persist(&fallback)?;
         return Ok(SemanticCompactionDisposition::Fallback(fallback));
     }
@@ -151,15 +152,21 @@ fn summary_prompt_fits(
     generation_id: &str,
     profile: &ActiveInferenceProfile,
     prompt: &crate::PreparedChatPrompt,
+    scope: ChatPromptScope<'_>,
 ) -> Result<bool, AppCoreError> {
-    let prompt_tokens =
-        match core.exact_prompt_tokens(generation_id, prompt, SUMMARY_GENERATION_TOKENS, profile) {
-            Ok(tokens) => tokens,
-            Err(AppCoreError::ContextAdmission(
-                agent_core::ContextAdmissionError::ContextLimitExceeded { .. },
-            )) => return Ok(false),
-            Err(error) => return Err(error),
-        };
+    let prompt_tokens = match core.exact_prompt_tokens(
+        generation_id,
+        prompt,
+        SUMMARY_GENERATION_TOKENS,
+        profile,
+        scope.cancellation,
+    ) {
+        Ok(tokens) => tokens,
+        Err(AppCoreError::ContextAdmission(
+            agent_core::ContextAdmissionError::ContextLimitExceeded { .. },
+        )) => return Ok(false),
+        Err(error) => return Err(error),
+    };
     let context = u64::from(profile.context_tokens());
     let policy = ContextAdmissionPolicy::new(context, SUMMARY_REASONING_TOKENS)
         .map_err(|_| agent_core::WorkingContextError::InvalidPolicy)?;
@@ -178,6 +185,7 @@ fn summary_prompt_fits(
 fn prepare_summary_prompt(
     profile: &ActiveInferenceProfile,
     prompt: model_runtime::PromptRenderRequest,
+    #[cfg_attr(not(unix), allow(unused_variables))] scope: ChatPromptScope<'_>,
 ) -> Result<crate::PreparedChatPrompt, AppCoreError> {
     Ok(match profile.binding().adapter() {
         ModelAdapterKind::GlimmerAtem => crate::PreparedChatPrompt::Local {
@@ -187,7 +195,7 @@ fn prepare_summary_prompt(
         ModelAdapterKind::QwenNative => crate::PreparedChatPrompt::Qwen(prompt),
         #[cfg(unix)]
         ModelAdapterKind::Qwen4Native => {
-            crate::PreparedChatPrompt::Qwen4(crate::Qwen4Prompt::new(prompt))
+            crate::PreparedChatPrompt::Qwen4(crate::Qwen4Prompt::new(prompt, scope.activity))
         }
         #[cfg(not(unix))]
         ModelAdapterKind::Qwen4Native => return Err(AppCoreError::UnsupportedConversationContent),

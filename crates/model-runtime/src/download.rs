@@ -97,6 +97,7 @@ impl DownloadProgress {
 #[derive(Clone, Debug, Default)]
 pub struct DownloadCancellation {
     cancelled: Arc<AtomicBool>,
+    request_cancelled: Option<Arc<AtomicBool>>,
 }
 
 impl DownloadCancellation {
@@ -104,6 +105,15 @@ impl DownloadCancellation {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Observes a request's cancellation while retaining an independent local stop.
+    #[must_use]
+    pub fn for_request(request_cancelled: Arc<AtomicBool>) -> Self {
+        Self {
+            request_cancelled: Some(request_cancelled),
+            ..Self::default()
+        }
     }
 
     /// Requests cancellation. Already downloaded bytes remain resumable.
@@ -115,6 +125,10 @@ impl DownloadCancellation {
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Acquire)
+            || self
+                .request_cancelled
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Acquire))
     }
 }
 
@@ -230,6 +244,31 @@ impl ModelDownloadManager {
         })
     }
 
+    /// Downloads a missing artifact or replaces an invalid regular file in its managed slot.
+    ///
+    /// The old slot is retained until a complete replacement passes verification.
+    ///
+    /// # Errors
+    /// Returns the ordinary transfer and verification failures, including insufficient space
+    /// to stage the replacement. Unexpected file types are rejected.
+    pub fn download_or_repair(
+        &self,
+        artifact: &ModelArtifact,
+        cancellation: &DownloadCancellation,
+        progress: impl FnMut(DownloadProgress),
+    ) -> Result<VerifiedModelArtifact, DownloadError> {
+        let source = ReqwestSource {
+            client: &self.client,
+        };
+        self.download_from(
+            artifact,
+            cancellation,
+            progress,
+            (&source, |path: &Path| fs2::available_space(path)),
+            true,
+        )
+    }
+
     /// Checks disk space for the aggregate missing bytes of a selected profile.
     ///
     /// Existing published artifacts and retained partial lengths are deducted;
@@ -243,7 +282,23 @@ impl ModelDownloadManager {
         &self,
         artifacts: &[&ModelArtifact],
     ) -> Result<u64, DownloadError> {
-        self.ensure_disk_space_for_with(artifacts, |path| fs2::available_space(path))
+        self.ensure_disk_space_for_with(artifacts, &[], |path| fs2::available_space(path))
+    }
+
+    /// Checks aggregate disk space for repairs. If staging would exceed available
+    /// space, verifies slots whose receipts may be stale before charging for a replacement.
+    ///
+    /// # Errors
+    /// Returns disk-space, storage, verification or cancellation failures.
+    pub fn ensure_disk_space_for_repairs(
+        &self,
+        artifacts: &[&ModelArtifact],
+        repairs: &[&ModelArtifact],
+        cancellation: &DownloadCancellation,
+    ) -> Result<u64, DownloadError> {
+        self.ensure_disk_space_for_repairs_with(artifacts, repairs, cancellation, |path| {
+            fs2::available_space(path)
+        })
     }
 
     /// Reports whether metadata points to this manager's published artifact.
@@ -270,7 +325,7 @@ impl ModelDownloadManager {
         &self,
         artifact: &ModelArtifact,
         cancellation: &DownloadCancellation,
-        mut progress: impl FnMut(DownloadProgress),
+        progress: impl FnMut(DownloadProgress),
         source: &S,
         available_space: F,
     ) -> Result<VerifiedModelArtifact, DownloadError>
@@ -278,6 +333,28 @@ impl ModelDownloadManager {
         S: DownloadSource,
         F: Fn(&Path) -> io::Result<u64>,
     {
+        self.download_from(
+            artifact,
+            cancellation,
+            progress,
+            (source, available_space),
+            false,
+        )
+    }
+
+    fn download_from<S, F>(
+        &self,
+        artifact: &ModelArtifact,
+        cancellation: &DownloadCancellation,
+        mut progress: impl FnMut(DownloadProgress),
+        transfer: (&S, F),
+        repair_invalid: bool,
+    ) -> Result<VerifiedModelArtifact, DownloadError>
+    where
+        S: DownloadSource,
+        F: Fn(&Path) -> io::Result<u64>,
+    {
+        let (source, available_space) = transfer;
         let _operation = self
             .operation
             .lock()
@@ -288,7 +365,13 @@ impl ModelDownloadManager {
         let partial_path = self.partial_path(artifact);
         let installed_path = self.installed_path(artifact);
 
-        if installed_path.exists() {
+        let has_installed_file = match fs::symlink_metadata(&installed_path) {
+            Ok(metadata) if metadata.is_file() => true,
+            Ok(_) => return Err(DownloadError::InstalledArtifactInvalid),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(DownloadError::Storage(error)),
+        };
+        if has_installed_file {
             progress(DownloadProgress {
                 downloaded_bytes: artifact.download_bytes(),
                 total_bytes: artifact.download_bytes(),
@@ -296,15 +379,20 @@ impl ModelDownloadManager {
                 phase: DownloadPhase::Verifying,
             });
             check_cancelled(cancellation)?;
-            let installed = verify_file(artifact, &installed_path, cancellation)?;
-            remove_partial_if_present(&partial_path)?;
-            progress(DownloadProgress {
-                downloaded_bytes: artifact.download_bytes(),
-                total_bytes: artifact.download_bytes(),
-                resumed: false,
-                phase: DownloadPhase::Installing,
-            });
-            return Ok(installed);
+            match verify_file(artifact, &installed_path, cancellation) {
+                Ok(installed) => {
+                    remove_partial_if_present(&partial_path)?;
+                    progress(DownloadProgress {
+                        downloaded_bytes: artifact.download_bytes(),
+                        total_bytes: artifact.download_bytes(),
+                        resumed: false,
+                        phase: DownloadPhase::Installing,
+                    });
+                    return Ok(installed);
+                }
+                Err(DownloadError::InstalledArtifactInvalid) if repair_invalid => {}
+                Err(error) => return Err(error),
+            }
         }
 
         let mut partial = open_private_partial(&partial_path)?;
@@ -366,9 +454,42 @@ impl ModelDownloadManager {
         )
     }
 
+    fn ensure_disk_space_for_repairs_with<F>(
+        &self,
+        artifacts: &[&ModelArtifact],
+        repairs: &[&ModelArtifact],
+        cancellation: &DownloadCancellation,
+        available_space: F,
+    ) -> Result<u64, DownloadError>
+    where
+        F: Fn(&Path) -> io::Result<u64>,
+    {
+        check_cancelled(cancellation)?;
+        match self.ensure_disk_space_for_with(artifacts, repairs, &available_space) {
+            Err(DownloadError::InsufficientDiskSpace { .. }) if !repairs.is_empty() => {}
+            result => return result,
+        }
+
+        let mut replacements = Vec::new();
+        for &artifact in repairs {
+            let path = self.installed_path(artifact);
+            if self.is_published(artifact, &path) {
+                match self.verify_installed(artifact, cancellation) {
+                    Ok(_) => continue,
+                    Err(DownloadError::InstalledArtifactInvalid) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            replacements.push(artifact);
+        }
+        check_cancelled(cancellation)?;
+        self.ensure_disk_space_for_with(artifacts, &replacements, available_space)
+    }
+
     fn ensure_disk_space_for_with<F>(
         &self,
         artifacts: &[&ModelArtifact],
+        repairs: &[&ModelArtifact],
         available_space: F,
     ) -> Result<u64, DownloadError>
     where
@@ -377,9 +498,11 @@ impl ModelDownloadManager {
         let mut required = 0_u64;
         for artifact in artifacts {
             let installed = self.installed_path(artifact);
-            if fs::symlink_metadata(&installed).is_ok_and(|metadata| {
-                metadata.file_type().is_file() && metadata.len() == artifact.installed_bytes()
-            }) {
+            if !repairs.contains(artifact)
+                && fs::symlink_metadata(&installed).is_ok_and(|metadata| {
+                    metadata.file_type().is_file() && metadata.len() == artifact.installed_bytes()
+                })
+            {
                 continue;
             }
             let retained = fs::symlink_metadata(self.partial_path(artifact))

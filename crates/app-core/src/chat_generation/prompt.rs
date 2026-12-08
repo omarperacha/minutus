@@ -18,6 +18,12 @@ mod final_answer_tests;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ChatPromptScope<'a> {
+    pub(crate) activity: Option<&'a Arc<ChatActivityLease>>,
+    pub(crate) cancellation: Option<&'a AtomicBool>,
+}
+
 struct WorkingPromptContext<'a> {
     working: &'a working_context::WorkingConversation,
     summary: Option<&'a agent_core::UntrustedWorkingContextSummary>,
@@ -93,6 +99,7 @@ fn prepare_provider_prompt(
     binding: &GenerationBinding,
     continuation: Option<&crate::ChatPromptContinuation>,
     request_scope: (&str, &Conversation),
+    #[cfg_attr(not(unix), allow(unused_variables))] activity: Option<&Arc<ChatActivityLease>>,
 ) -> Result<(PreparedChatPrompt, Option<crate::ChatPromptContinuation>), AppCoreError> {
     match binding.adapter() {
         ModelAdapterKind::GlimmerAtem => Ok((
@@ -118,7 +125,7 @@ fn prepare_provider_prompt(
             #[cfg(unix)]
             if binding.adapter() == ModelAdapterKind::Qwen4Native {
                 return Ok((
-                    PreparedChatPrompt::Qwen4(crate::Qwen4Prompt::new(request)),
+                    PreparedChatPrompt::Qwen4(crate::Qwen4Prompt::new(request, activity)),
                     Some(continuation),
                 ));
             }
@@ -372,6 +379,89 @@ impl AppCore {
         context_tokens_override: Option<u32>,
         continuation: Option<&crate::ChatPromptContinuation>,
     ) -> Result<PreparedChatGeneration, AppCoreError> {
+        self.prepare_chat_prompt_scoped(
+            generation_id,
+            conversation,
+            current_date,
+            tools,
+            maximum_output_tokens,
+            orchestration,
+            execution_profile,
+            presentation,
+            ChatPromptScope {
+                cancellation,
+                activity: None,
+            },
+            context_tokens_override,
+            continuation,
+        )
+    }
+
+    /// Prepares a chat round under the existing foreground request lease.
+    ///
+    /// # Errors
+    /// Rejects a foreign or cancelled lease and the same admission failures as ordinary assembly.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the desktop passes its existing request lease alongside trusted prompt inputs"
+    )]
+    pub fn prepare_chat_prompt_for_activity(
+        &self,
+        generation_id: &str,
+        conversation: &Conversation,
+        current_date: &str,
+        tools: Vec<PromptToolDefinition>,
+        maximum_output_tokens: u32,
+        orchestration: ToolOrchestrationContext,
+        execution_profile: ExecutionProfileDecision,
+        presentation: &RichInputPresentationPolicy,
+        activity: &Arc<ChatActivityLease>,
+        context_tokens_override: Option<u32>,
+        continuation: Option<&crate::ChatPromptContinuation>,
+    ) -> Result<PreparedChatGeneration, AppCoreError> {
+        self.foreground_activity.validate_chat(activity)?;
+        self.prepare_chat_prompt_scoped(
+            generation_id,
+            conversation,
+            current_date,
+            tools,
+            maximum_output_tokens,
+            orchestration,
+            execution_profile,
+            presentation,
+            ChatPromptScope {
+                activity: Some(activity),
+                cancellation: Some(activity.cancellation_flag()),
+            },
+            context_tokens_override,
+            continuation,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "both preparation entry points share the same trusted admission inputs"
+    )]
+    fn prepare_chat_prompt_scoped(
+        &self,
+        generation_id: &str,
+        conversation: &Conversation,
+        current_date: &str,
+        tools: Vec<PromptToolDefinition>,
+        maximum_output_tokens: u32,
+        orchestration: ToolOrchestrationContext,
+        execution_profile: ExecutionProfileDecision,
+        presentation: &RichInputPresentationPolicy,
+        scope: ChatPromptScope<'_>,
+        context_tokens_override: Option<u32>,
+        continuation: Option<&crate::ChatPromptContinuation>,
+    ) -> Result<PreparedChatGeneration, AppCoreError> {
+        if scope
+            .cancellation
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            return Err(InferenceError::Cancelled.into());
+        }
         let continuation = continuation.filter(|value| value.has_history());
         let selection = self
             .conversation_model(&conversation.id)?
@@ -393,7 +483,7 @@ impl AppCore {
                 &profile,
                 working,
                 compact_completed_exchanges,
-                cancellation,
+                scope,
                 continuation,
             )
         };
@@ -440,7 +530,7 @@ impl AppCore {
                         &profile,
                         &candidate,
                         compact_completed_exchanges,
-                        cancellation,
+                        scope,
                         None,
                     )
                     .map_err(|error| match error {
@@ -479,7 +569,7 @@ impl AppCore {
         profile: &model_runtime::ActiveInferenceProfile,
         working: &working_context::WorkingConversation,
         compact_completed_exchanges: bool,
-        cancellation: Option<&AtomicBool>,
+        scope: ChatPromptScope<'_>,
         continuation: Option<&crate::ChatPromptContinuation>,
     ) -> Result<PreparedChatGeneration, AppCoreError> {
         let semantic = working_context::semantic::semantic_summary(
@@ -488,6 +578,7 @@ impl AppCore {
             conversation,
             working,
             profile,
+            scope,
         )?;
         let ledger = working_context::semantic::fresh_ledger(self, conversation)?;
         let reasoning_strength =
@@ -542,6 +633,7 @@ impl AppCore {
             profile.binding(),
             continuation,
             (generation_id, conversation),
+            scope.activity,
         )?;
         let (admitted_prompt_tokens, rendered_provider_prompt, prompt_preparation_timing) = self
             .admit_chat_prompt(
@@ -552,7 +644,7 @@ impl AppCore {
                 ledger.as_ref().map(ExecutionLedger::budgets),
                 budget.reasoning_reserve_tokens,
                 default_final_response,
-                cancellation,
+                scope.cancellation,
             )?;
         Ok(PreparedChatGeneration {
             prompt_continuation,
@@ -844,9 +936,16 @@ impl AppCore {
         prompt: &PreparedChatPrompt,
         output_tokens: u32,
         profile: &model_runtime::ActiveInferenceProfile,
+        cancellation: Option<&AtomicBool>,
     ) -> Result<u64, AppCoreError> {
-        self.rendered_prompt_admission(prompt, (generation_id, &[]), output_tokens, profile, None)
-            .map(|(tokens, _, _)| tokens)
+        self.rendered_prompt_admission(
+            prompt,
+            (generation_id, &[]),
+            output_tokens,
+            profile,
+            cancellation,
+        )
+        .map(|(tokens, _, _)| tokens)
     }
 
     fn rendered_prompt_admission(

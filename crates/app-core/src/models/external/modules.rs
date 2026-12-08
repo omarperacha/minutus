@@ -189,7 +189,19 @@ impl AppCore {
             .iter()
             .map(|artifact| artifact.download_bytes())
             .sum::<u64>();
-        self.model_downloads.ensure_disk_space_for(&pending)?;
+        let repairs = pending
+            .iter()
+            .copied()
+            .filter(|artifact| {
+                modules.iter().any(|module| {
+                    module.artifact_id == artifact.key().id()
+                        && module.source == Some(ModelModuleSource::Downloaded)
+                        && module.registration_state == ModelRegistrationState::VerificationFailed
+                })
+            })
+            .collect::<Vec<_>>();
+        self.model_downloads
+            .ensure_disk_space_for_repairs(&pending, &repairs, cancellation)?;
         let mut completed = 0;
         for artifact in pending {
             self.download_module(model, artifact, cancellation, |step| {
@@ -215,9 +227,27 @@ impl AppCore {
         if cancellation.is_cancelled() {
             return Err(model_runtime::DownloadError::Cancelled.into());
         }
-        let downloaded = self
-            .model_downloads
-            .download(artifact, cancellation, progress)?;
+        let downloaded = if model.multipart().is_some() {
+            // An explicitly imported file remains external even inside the private store.
+            if self
+                .external_registration(model)?
+                .is_some_and(|registration| {
+                    registration.files.iter().any(|file| {
+                        file.access_bookmark.is_some()
+                            && self
+                                .model_downloads
+                                .owns_artifact_path(artifact, Path::new(&file.path))
+                    })
+                })
+            {
+                return Err(ExternalModelError::Registered.into());
+            }
+            self.model_downloads
+                .download_or_repair(artifact, cancellation, progress)?
+        } else {
+            self.model_downloads
+                .download(artifact, cancellation, progress)?
+        };
         let (bytes, modified_nanos) = external_file_stamp(downloaded.path())?;
         let verified_stamp = downloaded
             .modified_at()

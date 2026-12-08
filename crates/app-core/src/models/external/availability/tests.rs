@@ -3,8 +3,8 @@ use std::{error::Error, fs, path::Path};
 use app_storage::{ExternalModelFile, ExternalModelRegistration, ModelMetadata};
 use ipc_types::{ModelRegistrationState, ModelSelection};
 use model_runtime::{
-    DownloadCancellation, DownloadError, DownloadPhase, ModelCatalogue, ModelKey,
-    verify_external_file,
+    DownloadCancellation, DownloadError, DownloadPhase, ExternalModelError, ModelCatalogue,
+    ModelKey, verify_external_file,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -396,5 +396,111 @@ fn multipart_download_cancellation_keeps_verified_members_for_retry() -> Result<
     );
     assert!(app.catalogue_model_installed(&key)?);
     assert!(!app.catalogue_uses_external_files(&key)?);
+    Ok(())
+}
+
+#[test]
+fn multipart_retry_repairs_only_the_damaged_managed_shard() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (catalogue, key, registration) = bundle_fixture(directory.path())?;
+    let app_dir = directory.path().join("app");
+    let mut app = AppCore::initialize(&app_dir)?;
+    app.model_catalogue = catalogue;
+    app.multipart_setup_enabled = true;
+    let [first, second, third, projector] = registration.files.as_slice() else {
+        return Err("expected three shards and a projector".into());
+    };
+    for external in [first, third, projector] {
+        app.register_catalogue_module(
+            &key,
+            &external.artifact_id,
+            Path::new(&external.path),
+            |_, _| {},
+        )?;
+    }
+    let expected = fs::read(&second.path)?;
+    let owned = app_dir
+        .join("models/installed")
+        .join(format!("{}.gguf", second.sha256));
+    fs::rename(&second.path, &owned)?;
+    app.download_catalogue_module(
+        &key,
+        &second.artifact_id,
+        &DownloadCancellation::new(),
+        |_| {},
+    )?;
+    assert!(app.catalogue_model_installed(&key)?);
+    fs::write(&owned, b"GGUF")?;
+    assert_eq!(
+        app.catalogue_registration_state(&key)?,
+        ModelRegistrationState::VerificationFailed
+    );
+
+    // Simulate a complete retained transfer so repair can publish without networking.
+    let partial = app_dir
+        .join("models/partial")
+        .join(format!("{}.part", second.sha256));
+    fs::write(&partial, &expected)?;
+    let before = app.catalogue_modules(&key)?;
+    let mut repaired = Vec::new();
+    app.download_required_multipart_modules(
+        &key,
+        &DownloadCancellation::new(),
+        |id, step, _, _| {
+            if step.phase() == DownloadPhase::Installing {
+                repaired.push(id.to_owned());
+            }
+        },
+    )?;
+    assert_eq!(repaired, std::slice::from_ref(&second.artifact_id));
+    assert_eq!(fs::read(owned)?, expected);
+    assert!(app.catalogue_model_installed(&key)?);
+    let after = app.catalogue_modules(&key)?;
+    for index in [0, 2, 3] {
+        assert_eq!(after[index], before[index]);
+    }
+    assert_eq!(fs::read(&first.path)?, b"GGUF header");
+    assert_eq!(fs::read(&third.path)?, b"GGUF ending");
+    assert_eq!(fs::read(&projector.path)?, b"GGUF vision");
+    Ok(())
+}
+
+#[test]
+fn multipart_repair_preserves_a_bookmarked_import_in_the_managed_slot() -> Result<(), Box<dyn Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let (catalogue, key, registration) = bundle_fixture(directory.path())?;
+    let app_dir = directory.path().join("app");
+    let mut app = AppCore::initialize(&app_dir)?;
+    app.model_catalogue = catalogue;
+    app.multipart_setup_enabled = true;
+    let first = &registration.files[0];
+    let owned = app_dir
+        .join("models/installed")
+        .join(format!("{}.gguf", first.sha256));
+    fs::rename(&first.path, &owned)?;
+    app.register_catalogue_module_with_access(
+        &key,
+        &first.artifact_id,
+        &owned,
+        Some(vec![1]),
+        |_, _| {},
+    )?;
+    fs::write(&owned, b"GGUF")?;
+    let before = app.catalogue_modules(&key)?;
+    let attempt = app.download_catalogue_module(
+        &key,
+        &first.artifact_id,
+        &DownloadCancellation::new(),
+        |_| {},
+    );
+    assert!(matches!(
+        attempt,
+        Err(crate::AppCoreError::ExternalModel(
+            ExternalModelError::Registered
+        ))
+    ));
+    assert_eq!(fs::read(&owned)?, b"GGUF");
+    assert_eq!(app.catalogue_modules(&key)?, before);
     Ok(())
 }

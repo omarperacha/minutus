@@ -11,7 +11,7 @@ pub(in crate::chat_runtime::generation) fn execute_advisory_task_segment(
     tool_state: &mut GenerationToolState,
     calls: &[ParsedToolCall],
     remaining_image_slots: &mut usize,
-    cancellation_requested: &std::sync::Arc<AtomicBool>,
+    chat_activity: &std::sync::Arc<ChatActivityLease>,
 ) -> Vec<Result<ChatToolExchange, IpcError>> {
     if calls.is_empty() {
         return Vec::new();
@@ -38,7 +38,7 @@ pub(in crate::chat_runtime::generation) fn execute_advisory_task_segment(
         &tool_state.operation_ledger,
         &mut tool_state.path_references,
         remaining_image_slots,
-        cancellation_requested,
+        chat_activity.cancellation_flag(),
     )
 }
 
@@ -171,7 +171,7 @@ pub(in crate::chat_runtime::generation) fn recover_rejected_plan_admission(
     tool_state: &mut GenerationToolState,
     telemetry: &mut RequestExecutionTelemetry,
     round: usize,
-    cancellation_requested: &std::sync::Arc<AtomicBool>,
+    chat_activity: &std::sync::Arc<ChatActivityLease>,
     error: &IpcError,
     generated: ChatGenerationRound,
 ) -> Option<ChatTerminal> {
@@ -184,7 +184,7 @@ pub(in crate::chat_runtime::generation) fn recover_rejected_plan_admission(
         workspaces,
         tool_state,
         &generated.calls,
-        cancellation_requested,
+        chat_activity,
         error,
     ) {
         trace_tool_rejection(
@@ -231,7 +231,7 @@ pub(in crate::chat_runtime::generation) fn execute_current_reads_beside_rejected
     workspaces: &[crate::chat_tools::ChatToolWorkspace],
     tool_state: &mut GenerationToolState,
     calls: &[ParsedToolCall],
-    cancellation_requested: &std::sync::Arc<AtomicBool>,
+    chat_activity: &std::sync::Arc<ChatActivityLease>,
     plan_error: &IpcError,
 ) -> Option<Vec<Result<ChatToolExchange, IpcError>>> {
     let [plan, operations @ ..] = calls else {
@@ -265,7 +265,7 @@ pub(in crate::chat_runtime::generation) fn execute_current_reads_beside_rejected
         &tool_state.operation_ledger,
         &mut tool_state.path_references,
         &mut remaining_image_slots,
-        cancellation_requested,
+        chat_activity.cancellation_flag(),
     ));
     Some(exchanges)
 }

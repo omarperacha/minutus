@@ -26,6 +26,7 @@ export function ModelFileActions({ model, disabled, onChanged, children, setting
   const [progress, setProgress] = useState<ExternalModelProgress | null>(null);
   const [completedDownloads, setCompletedDownloads] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [bundleSubmitted, setBundleSubmitted] = useState(false);
   const [cancelRequested, setCancelRequested] = useState(false);
   const busy = operation !== null || removing;
   const readiness = moduleSetupReadiness(model.modules);
@@ -62,7 +63,9 @@ export function ModelFileActions({ model, disabled, onChanged, children, setting
         setProgress(payload);
       });
       if (bundle) {
-        await invoke("download_model_module", { selection, artifactId: null });
+        const download = invoke("download_model_module", { selection, artifactId: null });
+        setBundleSubmitted(true);
+        await download;
       } else for (const module of pending) {
         activeId = module.artifactId;
         setOperation({ artifactId: activeId, kind, bundle });
@@ -80,6 +83,7 @@ export function ModelFileActions({ model, disabled, onChanged, children, setting
       setError(cancelled ? "Download paused. Retry to resume from retained files." : `${module ? `${module.displayName} — ` : ""}${modelFileErrorMessage(failure)}`);
     } finally {
       unlisten?.();
+      setBundleSubmitted(false);
       await onChanged().catch(() => setError("Could not refresh module availability. Reopen Settings to retry."));
       setOperation(null);
       setProgress(null);
@@ -151,7 +155,7 @@ export function ModelFileActions({ model, disabled, onChanged, children, setting
           <progress aria-label="Bundle download" value={progress.aggregateBytes} max={progress.aggregateTotalBytes} />
         </> : <span>Preparing bundle download…</span>}
       </div> : null}
-      {operation?.kind === "download" ? <button className="secondary-action" type="button" disabled={cancelRequested || !progress} onClick={() => void cancelDownload()}>{cancelRequested ? "Pausing…" : "Cancel and keep progress"}</button> : null}
+      {operation?.kind === "download" ? <button className="secondary-action" type="button" disabled={cancelRequested || !(progress || bundleSubmitted)} onClick={() => void cancelDownload()}>{cancelRequested ? "Pausing…" : "Cancel and keep progress"}</button> : null}
       <p className="phase-note">{model.setupOnly ? "Choose each of the three weight shards and the matching image projector, or download any missing files. Imported files stay in place." : "Every Required module must be verified to finish setup. Optional modules can be added later in Settings. Imported files stay in place and are never copied, moved or deleted."}</p>
     </div> : null}
     <div className="model-file-action-buttons">
