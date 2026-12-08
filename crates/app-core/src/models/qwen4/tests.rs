@@ -149,3 +149,30 @@ fn native_passes_reuse_the_desktop_lease_and_observe_stop_between_workers()
     assert!(app.begin_chat_activity().is_err());
     Ok(())
 }
+
+#[test]
+fn successful_terminal_observes_cancellation_after_worker_retirement() {
+    let cancel = DownloadCancellation::new();
+    let stop = AtomicBool::new(false);
+    let terminal = Ok(Qwen4Finish::EndOfGeneration);
+    assert_eq!(
+        complete_retired_request(terminal, &cancel, Some(&stop)),
+        terminal
+    );
+
+    stop.store(true, Ordering::Release);
+    assert_eq!(
+        complete_retired_request(terminal, &cancel, Some(&stop)),
+        Err(Qwen4WorkerError::Cancelled)
+    );
+    cancel.cancel();
+    assert_eq!(
+        complete_retired_request(terminal, &cancel, None),
+        Err(Qwen4WorkerError::Cancelled)
+    );
+    let parser_error = Err::<Qwen4Finish, _>(Qwen4WorkerError::InvalidResponse);
+    assert_eq!(
+        complete_retired_request(parser_error, &cancel, None),
+        parser_error
+    );
+}

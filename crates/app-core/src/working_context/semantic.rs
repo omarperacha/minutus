@@ -1,5 +1,7 @@
 //! Tools-disabled semantic summarization and checkpoint reuse.
 
+use std::sync::atomic::Ordering;
+
 use agent_core::{
     ContextAdmissionController, ContextAdmissionPolicy, ContextTokenEstimate, ExecutionLedger,
     ModelLedgerProjection, SemanticCompactionCheckpoint, UntrustedWorkingContextSummary,
@@ -78,6 +80,16 @@ pub(crate) fn semantic_summary(
         .map_err(|_| agent_core::WorkingContextError::InvalidCheckpoint)?;
 
     let persist = |summary: &UntrustedWorkingContextSummary| {
+        if profile.binding().adapter() == ModelAdapterKind::Qwen4Native
+            && (scope
+                .activity
+                .is_some_and(|activity| activity.is_cancelled())
+                || scope
+                    .cancellation
+                    .is_some_and(|cancel| cancel.load(Ordering::Acquire)))
+        {
+            return Err(InferenceError::Cancelled.into());
+        }
         checkpoint::save_narrative(
             core,
             conversation,

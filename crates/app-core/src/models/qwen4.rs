@@ -281,13 +281,25 @@ impl AppCore {
         let result = executable.start(&files, &cancel).and_then(|mut worker| {
             let result = run(&mut worker, &cancel);
             worker.retire()?;
-            result
+            complete_retired_request(result, &cancel, cancellation)
         });
         if matches!(result, Err(Qwen4WorkerError::UnconfirmedRetirement)) {
             self.qwen4.unconfirmed.store(true, Ordering::Release);
         }
         result.map_err(Into::into)
     }
+}
+
+fn complete_retired_request<T>(
+    result: Result<T, Qwen4WorkerError>,
+    cancel: &DownloadCancellation,
+    cancellation: Option<&AtomicBool>,
+) -> Result<T, Qwen4WorkerError> {
+    let value = result?;
+    if cancel.is_cancelled() || cancellation.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+        return Err(Qwen4WorkerError::Cancelled);
+    }
+    Ok(value)
 }
 
 #[cfg(test)]

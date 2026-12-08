@@ -33,9 +33,13 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(hashlib.sha256(manifest.read_bytes()).hexdigest(), notices.MANIFEST_SHA256)
         profile = json.loads((notices.ROOT / "crates/chain-evm/profiles/erc20-oz-5.7.0/manifest.json").read_bytes())
         self.assertEqual(profile["filesSha256"]["OpenZeppelin-MIT.txt"], notices.NOTICES[0][2])
-        for name in ("tauri.conf.json", "tauri.evm-workers.conf.json"):
+        runtime_resources = ["ollama-runtime", "computation-service", "speech-runtime"]
+        for name, prefix in (
+            ("tauri.conf.json", [*runtime_resources, "../LICENSE"]),
+            ("tauri.evm-workers.conf.json", [*runtime_resources, "qwen4-runtime", "../LICENSE"]),
+        ):
             resources = json.loads((notices.ROOT / "src-tauri" / name).read_bytes())["bundle"]["resources"]
-            self.assertEqual(resources[:4], ["ollama-runtime", "computation-service", "speech-runtime", "../LICENSE"])
+            self.assertEqual(resources[:len(prefix)], prefix)
             self.assertEqual(resources.count(notices.RESOURCE_NAME), 1)
 
     def test_direct_family_attribution_matches_exact_registry_archive_versions(self):

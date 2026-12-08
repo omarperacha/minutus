@@ -959,9 +959,6 @@ impl AppCore {
             ),
             PreparedChatPrompt::Local { rendered, tools } => {
                 let model = self.model_for_binding(profile.binding())?;
-                let primary = self
-                    .with_storage(|storage| storage.model(&model.artifact().key().to_string()))?
-                    .ok_or(AppCoreError::InstalledModelNotFound)?;
                 let prompt = glimmer_ollama_image_markers(rendered.clone(), image_count)?;
                 let verified = self.ensure_glimmer_ollama_model(model)?;
                 let placeholder_images =
@@ -983,9 +980,7 @@ impl AppCore {
                 })?;
                 let provider_prompt_render_ms = elapsed_millis(render_started);
                 let tokenization_started = Instant::now();
-                let tokens = self
-                    .exact_tokenizer
-                    .count(Path::new(&primary.local_path), &rendered)?;
+                let tokens = self.count_model_text_tokens(model, &rendered)?;
                 let exact_tokenization_ms = elapsed_millis(tokenization_started);
                 Ok((
                     tokens,

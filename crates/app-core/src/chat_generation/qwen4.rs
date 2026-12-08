@@ -170,6 +170,10 @@ impl AppCore {
                         ..model_runtime::GenerationMetrics::default()
                     },
                 });
+                if activity.as_ref().is_some_and(|lease| lease.is_cancelled()) {
+                    decoder.transport_failed(Qwen4WorkerError::Cancelled, &mut emit);
+                    return Err(InferenceError::Cancelled.into());
+                }
                 decoder.finish(reason, &mut emit);
                 Ok(())
             }
