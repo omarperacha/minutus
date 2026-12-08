@@ -110,3 +110,37 @@ The worker reads `text`, `red` and `blue` as newline-delimited fixture
 requests from stdin. The signed host retains the scopes until native
 inference finishes. Scope transfer into a separately packaged inference
 worker remains a separate boundary.
+
+## Live desktop tool qualification
+
+The debug-only desktop evaluator uses the normal generation loop, tool
+catalogue, workspace permissions and conversation persistence. It registers
+the four local fixtures through the catalogue's SHA-256 verifier. The
+synthetic inventory suite copies its workspace into an exclusive new run
+directory. It downgrades that workspace to read-only before the final turn.
+A second synthetic suite discovers a directory and reuses its issued path
+reference after the permission downgrade.
+The evaluator's additional tool restrictions keep network and native
+approval actions outside this run.
+
+From the Minutus checkout, run a debug desktop executable in a bundle layout
+with its bundled resources and exact pinned native worker available. Use the
+development setup gate and pass the four canonical local paths in catalogue
+order. For a source development host, the existing `ZETA_DEV_QW4_WORKER` and
+`ZETA_DEV_QW4_WORKER_SHA256` overrides can select the pinned development worker.
+
+```sh
+qw4_fixture="$PWD/scripts/qualification/qwen4/agent-fixture"
+for qw4_case in suite references; do
+  ZETA_DEV_QW4_SETUP=1 "$minutus_debug_executable" --qwen-efficiency-eval \
+    "$qw4_fixture/$qw4_case.json" "$qw4_runs/$qw4_case" \
+    "$qw4_shard_one" "$qw4_shard_two" "$qw4_shard_three" "$qw4_projector" || break
+done
+python3 "$qw4_fixture/verify.py" "$qw4_runs/suite" "$qw4_runs/references"
+```
+
+Use a fresh existing parent directory for `qw4_runs`. The verifier checks
+the CSV against the image's known cells and the filesystem receipt. It also
+checks that the read-only turn reports the permission boundary and that the
+directory follow-up uses the reference from the first turn to obtain a fresh
+broker listing.

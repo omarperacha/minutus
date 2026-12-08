@@ -1,17 +1,48 @@
 //! Evaluator composition for an external experiment or the actual packaged provider.
 
-use std::{ffi::OsStr, fs, path::Path, process::Command};
+use std::{
+    ffi::{OsStr, OsString},
+    fs,
+    path::Path,
+    process::Command,
+};
 
 use app_core::AppCore;
+use ipc_types::ModelSelection;
 use model_runtime::OllamaProviderConfig;
 
 use super::EvalResult;
 
 pub(super) fn initialize(
     directory: &Path,
+    application: &Path,
     tokenizer: &Path,
-    models: &OsStr,
-) -> EvalResult<AppCore> {
+    files: &[OsString],
+) -> EvalResult<(AppCore, Option<ModelSelection>)> {
+    if !files.is_empty() {
+        let (core, selection) = initialize_qwen4(directory, application, tokenizer, files)?;
+        return Ok((core, Some(selection)));
+    }
+    let models = std::env::var_os("ZETA_DEV_OLLAMA_MODELS")
+        .ok_or("ZETA_DEV_OLLAMA_MODELS must name an isolated Qwen store")?;
+    let core = initialize_ollama(directory, tokenizer, &models)?;
+    let model = core
+        .model_catalogue()
+        .models()
+        .iter()
+        .find(|model| model.key().id() == "qwen/qwen3.8-27b")
+        .ok_or("pinned Qwen catalogue entry missing")?;
+    core.set_default_model(
+        &ModelSelection {
+            model_id: model.key().id().to_owned(),
+            model_version: model.key().version().to_owned(),
+        },
+        &super::trials::timestamp()?,
+    )?;
+    Ok((core, None))
+}
+
+fn initialize_ollama(directory: &Path, tokenizer: &Path, models: &OsStr) -> EvalResult<AppCore> {
     match std::env::var("ZETA_DEV_OLLAMA_ADDRESS") {
         Ok(address) => Ok(AppCore::initialize_with_development_ollama(
             directory.join("app-data"),
@@ -47,4 +78,52 @@ pub(super) fn initialize(
         }
         Err(error) => Err(error.into()),
     }
+}
+
+fn initialize_qwen4(
+    directory: &Path,
+    application: &Path,
+    tokenizer: &Path,
+    files: &[OsString],
+) -> EvalResult<(AppCore, ModelSelection)> {
+    let runtime = application
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("evaluator has no Contents directory")?
+        .join("Resources/ollama-runtime/ollama");
+    let core = AppCore::initialize_with_guarded_bundled_ollama(
+        directory.join("app-data"),
+        runtime,
+        tokenizer,
+        application,
+    )?;
+    let core = crate::model_file_access::configure(core, application)?;
+    let model = core
+        .model_catalogue()
+        .models()
+        .iter()
+        .find(|model| model.key().id() == "qwen/qwen4-35b-a3b")
+        .ok_or("pinned Qwen4 catalogue entry missing")?;
+    let artifacts = model.required_artifacts().collect::<Vec<_>>();
+    if artifacts.len() != files.len() {
+        return Err("Qwen4 fixture does not match the pinned catalogue".into());
+    }
+    for (artifact, file) in artifacts.into_iter().zip(files) {
+        let path = fs::canonicalize(file)?;
+        let bookmark =
+            crate::model_file_access::bookmark_for_import(&path).map_err(|error| error.message)?;
+        eprintln!("Verifying Qwen4 fixture {}", artifact.key().id());
+        core.register_catalogue_module_with_access(
+            model.key(),
+            artifact.key().id(),
+            &path,
+            bookmark,
+            |_, _| {},
+        )?;
+    }
+    let selection = ModelSelection {
+        model_id: model.key().id().to_owned(),
+        model_version: model.key().version().to_owned(),
+    };
+    Ok((core, selection))
 }

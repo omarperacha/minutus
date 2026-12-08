@@ -1,0 +1,15 @@
+{
+  "schema_version": 1,
+  "fixture_only": true,
+  "warmup": false,
+  "repeats": 1,
+  "timeout_seconds": 420,
+  "cases": [
+    {
+      "id": "persisted-directory-reference",
+      "workspace_fixture": "workspace",
+      "prompt": "Find the workspace directory named evidence and tell me its relative path and its reusable path reference exactly as returned by the workspace. Do not list its contents yet.",
+      "read_only_followup": "Now list that directory's immediate contents using the exact path reference from your previous discovery as the path. I need a fresh listing, not a guess from the folder name. Tell me the two filenames from that listing."
+    }
+  ]
+}

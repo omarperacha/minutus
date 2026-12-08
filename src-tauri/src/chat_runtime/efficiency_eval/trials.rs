@@ -9,7 +9,7 @@ use std::{
 };
 
 use app_core::AppCore;
-use ipc_types::{ChatRequest, ConversationId, RequestId, ValidateIpc};
+use ipc_types::{ChatRequest, ConversationId, ModelSelection, RequestId, ValidateIpc};
 use serde_json::{Value, json};
 use tauri::Listener;
 
@@ -53,10 +53,18 @@ impl Suite {
             if case["id"].as_str().is_none() || case["prompt"].as_str().is_none() {
                 return Err("case needs id and prompt".into());
             }
-            for field in ["workspace_fixture", "image", "followup"] {
+            for field in [
+                "workspace_fixture",
+                "image",
+                "followup",
+                "read_only_followup",
+            ] {
                 if case.get(field).is_some_and(|value| !value.is_string()) {
                     return Err(format!("{field} must be text").into());
                 }
+            }
+            if case.get("read_only_followup").is_some() && case.get("workspace_fixture").is_none() {
+                return Err("a read-only follow-up requires an isolated workspace fixture".into());
             }
             if case.get("followups").is_some_and(|value| {
                 value.as_array().is_none_or(|items| {
@@ -87,6 +95,7 @@ pub(super) fn run(
     executable: &Path,
     directory: &Path,
     suite: &Suite,
+    selection: Option<&ModelSelection>,
 ) -> EvalResult<()> {
     let mut output = OpenOptions::new()
         .write(true)
@@ -103,6 +112,9 @@ pub(super) fn run(
                 &suite.fixture_directory,
                 &directory.join(format!("workspace-{block}-{offset}")),
             )?;
+            if let Some(model) = selection {
+                core.set_conversation_model(&conversation.id, model)?;
+            }
             let asset_ids = match case["image"].as_str() {
                 Some(path) => vec![
                     core.import_image(
@@ -113,19 +125,10 @@ pub(super) fn run(
                 ],
                 None => Vec::new(),
             };
-            let mut prompts = vec![("initial", case["prompt"].as_str().ok_or("prompt missing")?)];
-            if let Some(followup) = case["followup"].as_str() {
-                prompts.push(("continuation", followup));
-            }
-            if let Some(followups) = case["followups"].as_array() {
-                for followup in followups {
-                    prompts.push((
-                        "continuation",
-                        followup.as_str().ok_or("followup must be text")?,
-                    ));
+            for (phase, prompt) in case_prompts(case)? {
+                if phase == "read_only_continuation" {
+                    super::workspace::downgrade_to_read_only(core, &conversation.project_id)?;
                 }
-            }
-            for (phase, prompt) in prompts {
                 let started_at = timestamp()?;
                 ChatRequest {
                     project_id: conversation.project_id.clone(),
@@ -174,6 +177,25 @@ pub(super) fn run(
         }
     }
     Ok(())
+}
+
+fn case_prompts(case: &Value) -> EvalResult<Vec<(&'static str, &str)>> {
+    let mut prompts = vec![("initial", case["prompt"].as_str().ok_or("prompt missing")?)];
+    if let Some(followup) = case["followup"].as_str() {
+        prompts.push(("continuation", followup));
+    }
+    if let Some(followups) = case["followups"].as_array() {
+        for followup in followups {
+            prompts.push((
+                "continuation",
+                followup.as_str().ok_or("followup must be text")?,
+            ));
+        }
+    }
+    if let Some(followup) = case["read_only_followup"].as_str() {
+        prompts.push(("read_only_continuation", followup));
+    }
+    Ok(prompts)
 }
 
 fn conversation_for_case(

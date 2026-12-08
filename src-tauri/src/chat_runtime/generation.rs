@@ -38,6 +38,8 @@ mod contract_report;
 mod direct_transfer_tests;
 mod dispatch;
 mod images;
+#[cfg(test)]
+mod native_tool_admission_tests;
 mod plan_pending;
 mod recall_scope;
 mod recovery_flow;
