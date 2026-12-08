@@ -71,12 +71,7 @@ fn start_chat_generation_blocking(
             }
         },
     };
-    if let Some(selection) = &request.model_selection
-        && let Err(error) = core.set_conversation_model(&conversation_id, selection)
-    {
-        control.finish(&request_id);
-        return Err(app_core_error(error));
-    }
+    let selection = request.model_selection;
     let settings = ChatGenerationSettings {
         context_tokens: request.context_tokens,
         effort: request.effort,
@@ -110,6 +105,7 @@ fn start_chat_generation_blocking(
                 request_id,
                 conversation,
                 chat_activity,
+                selection,
                 settings,
             );
         })

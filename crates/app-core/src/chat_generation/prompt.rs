@@ -773,13 +773,10 @@ impl AppCore {
         let mut asset_ids = Vec::new();
         let mut focused_call_ids = history_focus(conversation, orchestration.as_ref());
         presentation.extend_focus(conversation, &mut focused_call_ids);
-        let instructions = build_agent_system_instructions(
-            current_date,
-            latest_user_selection_text(conversation),
-        )?;
         let mut host_tail = Vec::new();
         let mut messages = Vec::with_capacity(working.message_range().len().saturating_add(1));
-        let mut system_content = vec![PromptContent::Text(instructions.content().to_owned())];
+        let system_content =
+            working_system_content(conversation, current_date, adapter, orchestration.as_ref())?;
         if let Some(ledger) = ledger {
             let encoded = serde_json::to_string(ledger)
                 .map_err(|_| WorkingContextError::InvalidCheckpoint)?;
@@ -788,13 +785,6 @@ impl AppCore {
             ));
         }
         if let Some(orchestration) = orchestration {
-            system_content.push(PromptContent::Text(format!(
-                "\n{}",
-                orchestration.stable_policy()
-            )));
-            if let Some(category_index) = orchestration.stable_catalogue_index() {
-                system_content.push(PromptContent::Text(format!("\n{category_index}")));
-            }
             let tail = orchestration.render_tail();
             if !tail.is_empty() {
                 host_tail.push(format!("\n{tail}"));
@@ -1053,6 +1043,32 @@ const fn provider_reasoning_strength(
         (ModelAdapterKind::Qwen4Native, ReasoningStrength::Disabled) => ReasoningStrength::Low,
         (_, strength) => strength,
     }
+}
+
+fn working_system_content(
+    conversation: &Conversation,
+    current_date: &str,
+    adapter: ModelAdapterKind,
+    orchestration: Option<&ToolOrchestrationContext>,
+) -> Result<Vec<PromptContent>, AppCoreError> {
+    let instructions =
+        build_agent_system_instructions(current_date, latest_user_selection_text(conversation))?;
+    let mut content = vec![PromptContent::Text(instructions.content().to_owned())];
+    if adapter == ModelAdapterKind::Qwen4Native {
+        content.push(PromptContent::Text(
+            "\n<active_model trust=\"host\">Minutus is running Qwen4 35B-A3B in its local GGUF profile. This profile supports text, static image understanding and structured tool calls, with separate reasoning and a maximum 32,768-token context. Audio and video are outside the chat model's input types.</active_model>".to_owned(),
+        ));
+    }
+    if let Some(orchestration) = orchestration {
+        content.push(PromptContent::Text(format!(
+            "\n{}",
+            orchestration.stable_policy()
+        )));
+        if let Some(category_index) = orchestration.stable_catalogue_index() {
+            content.push(PromptContent::Text(format!("\n{category_index}")));
+        }
+    }
+    Ok(content)
 }
 
 fn elapsed_millis(started: Instant) -> u64 {

@@ -70,9 +70,10 @@ pub(crate) use admission::{
 };
 pub(crate) use artifact_transform::normalize_arguments as normalize_artifact_arguments;
 pub(crate) use catalog::{
-    ToolActionClass, ToolCategory, chat_tool_definitions, chat_tool_workspaces,
-    project_tool_definitions, terminal_result_completes_stage, tool_action_class, tool_category,
-    tool_category_index, tool_category_name, tool_companions, tool_has_bulk_arguments,
+    ToolActionClass, ToolCategory, chat_tool_definitions, chat_tool_definitions_for_vision,
+    chat_tool_workspaces, project_tool_definitions, terminal_result_completes_stage,
+    tool_action_class, tool_category, tool_category_index, tool_category_name, tool_companions,
+    tool_has_bulk_arguments,
 };
 pub(crate) use contracts::{HostContractReport, contract_host_report};
 #[cfg(test)]

@@ -47,8 +47,9 @@ import {
 import type { GenerationPhase, StreamOutput } from "./chat/streamOutput";
 import type { ActiveChatResponse } from "./chat/generationActivity";
 import { DictationButton, DictationStatus } from "./chat/ComposerDictation";
-import { ComposerSettings, EXTRA_LARGE_CONTEXT_TOKENS, capacityForModel } from "./chat/ComposerSettings";
-import type { CapacityChoice } from "./chat/ComposerSettings";
+import { ComposerSettings } from "./chat/ComposerSettings";
+import { contextTokensForModel, EXTRA_LARGE_CONTEXT_TOKENS } from "./models/availability";
+import type { CapacityChoice } from "./models/availability";
 import { shouldSubmitComposerKey } from "./chat/dictation";
 import { useDictation } from "./chat/useDictation";
 
@@ -151,7 +152,6 @@ function collectWriteReviews(messages: Message[]): Map<string, WriteReview[]> {
   return byMessage;
 }
 
-const MAX_ATTACHMENTS = 4;
 const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 
 function errorMessage(error: unknown): string {
@@ -368,7 +368,10 @@ export function ChatWorkspace({
   const [draggingImages, setDraggingImages] = useState(false);
   const [generation, setGeneration] = useState<GenerationState | null>(null);
   const [selectedModel, setSelectedModel] = useState<ModelSelection | null>(null);
-  const selectedModelAvailable = models.some((candidate) => candidate.installed && candidate.chatSelectable && candidate.id === selectedModel?.modelId && candidate.version === selectedModel.modelVersion);
+  const selectedCatalogue = models.find((candidate) => candidate.id === selectedModel?.modelId && candidate.version === selectedModel.modelVersion);
+  const selectedModelAvailable = selectedCatalogue?.installed && selectedCatalogue.chatSelectable;
+  const maxAttachments = selectedCatalogue?.maxImages ?? 0;
+  const attachmentLimitExceeded = attachments.length > maxAttachments;
   const [modelLoading, setModelLoading] = useState(true);
   const [modelError, setModelError] = useState<string | null>(null);
   const [capacity, setCapacity] = useState<CapacityChoice>("default");
@@ -711,12 +714,11 @@ export function ChatWorkspace({
   async function sendMessage() {
     const text = draft.trim();
     if (text.length === 0 || generating || importingAttachments || dictation.active || modelLoading || selectedModel === null) return;
-    const selectedCatalogue = models.find((candidate) => candidate.id === selectedModel.modelId
-      && candidate.version === selectedModel.modelVersion);
-    if (!selectedCatalogue?.installed) {
+    if (!selectedCatalogue || !selectedModelAvailable) {
       setModelError("The chosen model is no longer available. Choose an installed model to continue.");
       return;
     }
+    if (attachmentLimitExceeded) return;
     const sendStarted = recordSendStart();
     historyRefreshEpoch.current += 1;
     const request: ChatRequest = {
@@ -725,9 +727,7 @@ export function ChatWorkspace({
       text,
       assetIds: attachments.map(({ receipt }) => receipt.assetId),
       modelSelection: selectedModel,
-      contextTokens: capacity === "small" ? 16_384 : capacity === "large" ? 65_536
-        : capacityForModel(capacity, selectedCatalogue.contextLimitTokens) === "extraLarge"
-          ? EXTRA_LARGE_CONTEXT_TOKENS : capacity === "max" ? selectedCatalogue.contextLimitTokens : null,
+      contextTokens: contextTokensForModel(capacity, selectedCatalogue.contextLimitTokens),
       effort,
     };
     updateDraft("");
@@ -791,9 +791,9 @@ export function ChatWorkspace({
 
   async function addFiles(files: File[]) {
     if (generating || importingAttachments || dictation.active || files.length === 0) return;
-    const remaining = MAX_ATTACHMENTS - attachments.length;
+    const remaining = maxAttachments - attachments.length;
     if (remaining <= 0 || files.length > remaining) {
-      setAttachmentError(`You can attach up to ${MAX_ATTACHMENTS} images.`);
+      setAttachmentError(maxAttachments === 0 ? "Image attachments require an available model with vision." : `You can attach up to ${maxAttachments} ${maxAttachments === 1 ? "image" : "images"}.`);
       return;
     }
     const images = files.filter((file) => file.type.startsWith("image/"));
@@ -831,9 +831,9 @@ export function ChatWorkspace({
 
   async function pickImages() {
     if (generating || importingAttachments || dictation.active) return;
-    const remaining = MAX_ATTACHMENTS - attachments.length;
+    const remaining = maxAttachments - attachments.length;
     if (remaining <= 0) {
-      setAttachmentError(`You can attach up to ${MAX_ATTACHMENTS} images.`);
+      setAttachmentError(maxAttachments === 0 ? "Image attachments require an available model with vision." : `You can attach up to ${maxAttachments} ${maxAttachments === 1 ? "image" : "images"}.`);
       return;
     }
     setImportingAttachments(true);
@@ -881,7 +881,7 @@ export function ChatWorkspace({
     event.preventDefault();
     if (!event.dataTransfer.types.includes("Files")) return;
     dragDepth.current += 1;
-    if (!generating && !dictation.active) setDraggingImages(true);
+    if (!generating && !dictation.active && maxAttachments > attachments.length) setDraggingImages(true);
   }
 
   function handleDragLeave(event: DragEvent<HTMLElement>) {
@@ -1082,7 +1082,7 @@ export function ChatWorkspace({
             className="attach-action"
             type="button"
             onClick={pickImages}
-            disabled={generating || dictation.active || importingAttachments || attachments.length >= MAX_ATTACHMENTS}
+            disabled={generating || dictation.active || importingAttachments || attachments.length >= maxAttachments}
             aria-label="Attach images"
             title="Attach images"
           >
@@ -1123,7 +1123,7 @@ export function ChatWorkspace({
               className="send-action"
               type="button"
               onClick={sendMessage}
-              disabled={draft.trim().length === 0 || importingAttachments || dictation.active || modelLoading || !selectedModelAvailable}
+              disabled={draft.trim().length === 0 || importingAttachments || dictation.active || modelLoading || !selectedModelAvailable || attachmentLimitExceeded}
               aria-label="Send message"
             >
               ↑
@@ -1153,6 +1153,7 @@ export function ChatWorkspace({
           </div>
         ) : null}
         {modelError ? <p className="composer-setting-error" role="alert">{modelError}</p> : null}
+        {attachmentLimitExceeded ? <p className="composer-setting-error" role="alert">Remove extra images or choose a model that supports these attachments.</p> : null}
         <p className="composer-hint">
           {importingAttachments
             ? "Preparing images…"

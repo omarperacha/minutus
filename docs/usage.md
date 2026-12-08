@@ -20,14 +20,19 @@ projector, for example. The module list shows **Imported · Verified** or
 **Downloaded · Verified** after each successful operation. Verification of a
 large local file can take time without a download.
 
-Both Qwen and Glimmer require their main GGUF and image projector.
+Qwen3.8 and Glimmer require their main GGUF and image projector. On Apple
+Silicon, Qwen4 requires all three weight shards and its matching projector.
+Its complete bundle is about 31.2 GiB. Native Qwen4 text, tools and vision
+were qualified on an M1 Pro with 32 GiB unified memory and macOS 26.7.3.
 Glimmer’s faster generation draft is optional. **Download required modules**
 downloads any missing required files; **Download all modules** includes optional
 files too. Already verified files are retained. The main button becomes
 **Finish setup** once every required module is verified; optional modules can be
 added later in Settings: choose **Manage modules** on the installed model
 card to open the module list. Setup completes automatically
-when every module is ready. Image projectors remain unloaded until image understanding needs them.
+when every module is ready. The Qwen4 worker loads the matching projector
+with the native bundle. Qwen4 accepts one image in a message and supports up
+to 32,768 context tokens in Minutus.
 
 External files remain yours: Minutus does not copy, move or delete them.
 **Remove from Minutus** in Settings forgets their registration and app-owned runtime references.

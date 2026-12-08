@@ -137,8 +137,10 @@ pub struct CatalogueModel {
     pub provider_available: bool,
     /// Short, stable user-facing capability labels.
     pub capabilities: Vec<String>,
-    /// Advertised maximum context window in tokens for this release.
+    /// Supported Minutus context window in tokens for this release.
     pub context_limit_tokens: u32,
+    /// Images accepted in one request with the current verified installation.
+    pub max_images: u32,
     /// Expected download size in bytes.
     #[ts(type = "number")]
     pub download_bytes: u64,
@@ -162,6 +164,8 @@ pub struct CatalogueModel {
     pub local_import_supported: bool,
     /// Whether this build has both provider and adapter support for active chat.
     pub chat_selectable: bool,
+    /// Whether the complete model uses independently verified weight shards.
+    pub multipart: bool,
     /// Development-only file setup before the serving provider is available.
     pub setup_only: bool,
     /// Required and optional companion artifacts in catalogue order.

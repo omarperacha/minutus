@@ -20,6 +20,7 @@ pub(super) struct GenerationToolState {
     pub(super) operation_ledger: OperationLedger,
     pub(super) path_references: PathReferenceLedger,
     pub(super) rich_input_presentations: RichInputPresentationLedger,
+    pub(super) image_retention_limit: usize,
     pub(super) stable_execution_prefix: Option<StableExecutionPrefix>,
     pub(super) prompt_continuation: app_core::ChatPromptContinuation,
     pub(super) outcome_recovery_used: bool,
@@ -84,6 +85,11 @@ pub(super) fn longest_common_rendered_prefix(previous: &str, current: &str) -> O
 }
 
 impl GenerationToolState {
+    pub(super) fn available_image_slots(&self, conversation: &Conversation) -> usize {
+        self.image_retention_limit
+            .saturating_sub(conversation_image_count(conversation))
+    }
+
     pub(super) fn provider_prefix_boundary(&self) -> ProviderPromptPrefixBoundary {
         ProviderPromptPrefixBoundary {
             plan_revision: self.plan_policy.revision(),

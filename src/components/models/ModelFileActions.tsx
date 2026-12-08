@@ -31,6 +31,7 @@ export function ModelFileActions({ model, disabled, onChanged, children, setting
   const busy = operation !== null || removing;
   const readiness = moduleSetupReadiness(model.modules);
   const missingModules = model.modules.filter((module) => module.registrationState !== "available");
+  const missingRequired = missingModules.filter((module) => module.required);
   const selection = { modelId: model.id, modelVersion: model.version };
 
   useEffect(() => {
@@ -119,7 +120,7 @@ export function ModelFileActions({ model, disabled, onChanged, children, setting
   }
 
   if (!model.localImportSupported) return children ? <div className="model-import">{children}</div> : null;
-  if (settings && !model.setupOnly && model.installed && readiness.allReady && !model.externalFiles && !expanded) return null;
+  if (settings && !model.multipart && model.installed && readiness.allReady && !model.externalFiles && !expanded) return null;
   return <div className="model-import model-file-actions">
     {expanded ? <div className="model-module-list" aria-label="Model setup modules">
       {model.modules.map((module) => {
@@ -156,18 +157,22 @@ export function ModelFileActions({ model, disabled, onChanged, children, setting
         </> : <span>Preparing bundle download…</span>}
       </div> : null}
       {operation?.kind === "download" ? <button className="secondary-action" type="button" disabled={cancelRequested || !(progress || bundleSubmitted)} onClick={() => void cancelDownload()}>{cancelRequested ? "Pausing…" : "Cancel and keep progress"}</button> : null}
-      <p className="phase-note">{model.setupOnly ? "Choose each of the three weight shards and the matching image projector, or download any missing files. Imported files stay in place." : "Every Required module must be verified to finish setup. Optional modules can be added later in Settings. Imported files stay in place and are never copied, moved or deleted."}</p>
+      <p className="phase-note">{model.multipart ? "Setup requires all three weight shards and the matching image projector. Imported files stay in place." : "Every Required module must be verified to finish setup. Optional modules can be added later in Settings. Imported files stay in place and are never copied, moved or deleted."}</p>
     </div> : null}
     <div className="model-file-action-buttons">
       {!busy && !expanded ? children : null}
-      {!expanded && (model.setupOnly || !settings || !model.installed || !readiness.allReady) ? <button className="secondary-action" type="button" disabled={disabled || busy} onClick={() => { onSetupStarted?.(); setExpanded(true); }}>{model.setupOnly || model.installed ? "Manage modules" : "Import local files"}</button> : null}
+      {!expanded && model.multipart && !readiness.requiredReady && model.providerAvailable ? (
+        <button className={settings ? "secondary-action" : "primary-action"} type="button" disabled={disabled || busy}
+          onClick={() => { setExpanded(true); void run(missingRequired, "download", true); }}>Download</button>
+      ) : null}
+      {!expanded && (model.multipart || !settings || !model.installed || !readiness.allReady) ? <button className="secondary-action" type="button" disabled={disabled || busy} onClick={() => { onSetupStarted?.(); setExpanded(true); }}>{model.installed ? "Manage modules" : "Import local files"}</button> : null}
       {settings && expanded ? <button className="secondary-action" type="button" disabled={disabled || busy} onClick={() => setExpanded(false)}>Done</button> : null}
-      {expanded && model.setupOnly && !readiness.requiredReady ? <button className="primary-action" type="button" disabled={disabled || busy} onClick={() => void run(missingModules.filter((module) => module.required), "download", true)}>Download required files</button> : null}
+      {expanded && model.multipart && !readiness.requiredReady ? <button className="primary-action" type="button" disabled={disabled || busy} onClick={() => void run(missingRequired, "download", true)}>Download required files</button> : null}
       {expanded && onSetupFinished ? <>
         {missingModules.some((module) => !module.required) ? <button className="primary-action" type="button" disabled={disabled || busy} onClick={() => void run(missingModules, "download")}>Download all modules</button> : null}
-        <button className="primary-action" type="button" disabled={disabled || busy} onClick={() => readiness.requiredReady ? onSetupFinished() : void run(missingModules.filter((module) => module.required), "download")}>{readiness.requiredReady ? "Finish setup" : "Download required modules"}</button>
+        {(!model.multipart || readiness.requiredReady) ? <button className="primary-action" type="button" disabled={disabled || busy} onClick={() => readiness.requiredReady ? onSetupFinished() : void run(missingRequired, "download")}>{readiness.requiredReady ? "Finish setup" : "Download required modules"}</button> : null}
       </> : null}
-      {settings && (model.setupOnly ? expanded : model.externalFiles) ? <button className="secondary-action" type="button" disabled={disabled || busy} onClick={() => void remove()}>Remove from Minutus</button> : null}
+      {settings && (model.multipart ? expanded && model.registrationState !== "notInstalled" : model.externalFiles) ? <button className="secondary-action" type="button" disabled={disabled || busy} onClick={() => void remove()}>Remove from Minutus</button> : null}
     </div>
     {error ? <p className="download-error" role="alert">{error}</p> : null}
   </div>;

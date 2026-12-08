@@ -89,18 +89,22 @@ use crate::{
     app_state::{ChatGenerationControl, MAX_CHAT_TOOL_CALLS, MAX_CHAT_TOOL_ROUNDS},
     chat_tools::{
         ChatToolExchange, OperationLedger, PathReferenceLedger, SEARCH_TOOLS_TOOL, ToolActionClass,
-        applied_changes_verified, applied_paths, chat_tool_definitions, chat_tool_workspaces,
-        complete_control_call, conversation_image_count, exact_argument_repair_error,
-        execute_chat_tool_batch, inactive_tool_batch_repairable, invalid_tool_batch_repairable,
-        mixed_read_only_invalid_batch_repairable, normalize_artifact_arguments,
-        persist_tool_exchanges, plan_prefixed_invalid_operation_batch_repairable,
-        reject_final_response_tool_batch, reject_inactive_tool_batch, reject_invalid_tool_batch,
-        reject_plan_deviation_batch, reject_unknown_tool_batch, search_tool_definitions,
-        tool_action_class, tool_batch_completed, tool_category_index,
-        unknown_tool_batch_repairable, validated_chat_tool_request,
+        applied_changes_verified, applied_paths, chat_tool_definitions_for_vision,
+        chat_tool_workspaces, complete_control_call, conversation_image_count,
+        exact_argument_repair_error, execute_chat_tool_batch, inactive_tool_batch_repairable,
+        invalid_tool_batch_repairable, mixed_read_only_invalid_batch_repairable,
+        normalize_artifact_arguments, persist_tool_exchanges,
+        plan_prefixed_invalid_operation_batch_repairable, reject_final_response_tool_batch,
+        reject_inactive_tool_batch, reject_invalid_tool_batch, reject_plan_deviation_batch,
+        reject_unknown_tool_batch, search_tool_definitions, tool_action_class,
+        tool_batch_completed, tool_category_index, unknown_tool_batch_repairable,
+        validated_chat_tool_request,
     },
     error_mapping::{current_timestamp, generation_error, stream_error},
 };
+
+#[cfg(test)]
+use crate::chat_tools::chat_tool_definitions;
 
 #[cfg(debug_assertions)]
 use super::plan::ForecastDiagnosticMatch;
@@ -152,6 +156,7 @@ pub(super) fn run_chat_generation(
     request_id: RequestId,
     conversation: Conversation,
     chat_activity: Arc<ChatActivityLease>,
+    selection: Option<ipc_types::ModelSelection>,
     settings: ChatGenerationSettings,
 ) {
     let conversation_id = conversation.id.clone();
@@ -173,6 +178,7 @@ pub(super) fn run_chat_generation(
         &chat_activity,
         &mut sequence,
         &mut model_passes,
+        selection.as_ref(),
         settings,
     );
     let event = match terminal {
@@ -318,7 +324,7 @@ pub(super) fn latest_user_text(conversation: &Conversation) -> Option<&str> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn execute_chat_generation(
+fn execute_chat_generation(
     app: &tauri::AppHandle,
     core: &AppCore,
     executable: &Path,
@@ -327,8 +333,27 @@ pub(super) fn execute_chat_generation(
     chat_activity: &Arc<ChatActivityLease>,
     sequence: &mut u32,
     model_passes: &mut Vec<TaskActivity>,
+    selection: Option<&ipc_types::ModelSelection>,
     settings: ChatGenerationSettings,
 ) -> ChatTerminal {
+    if let Some(selection) = selection
+        && let Err(error) = core.activate_conversation_model(
+            executable,
+            &conversation.id,
+            selection,
+            &request_id.0,
+            chat_activity,
+        )
+    {
+        return if chat_activity.is_cancelled() {
+            ChatTerminal::Cancelled
+        } else {
+            terminal_error(
+                generation_error(error),
+                GenerationFailureCategory::PromptPreparation,
+            )
+        };
+    }
     let mut telemetry = RequestExecutionTelemetry::new();
     let mut tool_state = GenerationToolState {
         recall_scope: recall_scope::RecallScope::for_conversation(conversation),
@@ -374,7 +399,37 @@ fn execute_chat_generation_inner(
         }
     };
     tool_state.path_references = PathReferenceLedger::for_conversation(conversation, &workspaces);
-    let all_tools = match chat_tool_definitions(&workspaces) {
+    let image_limit = match core.conversation_image_limit(&conversation.id) {
+        Ok(limit) => limit,
+        Err(error) => {
+            return terminal_error(
+                generation_error(error),
+                GenerationFailureCategory::PromptPreparation,
+            );
+        }
+    };
+    let attached_images = conversation
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == MessageRole::User)
+        .map_or(0, |message| {
+            message
+                .parts
+                .iter()
+                .filter(|part| matches!(part, MessagePart::Asset { .. }))
+                .count()
+        });
+    if attached_images > image_limit as usize {
+        return terminal_error(
+            IpcError::invalid_request(format!(
+                "The selected model accepts up to {image_limit} images in one message. Remove extra attachments or select another model."
+            )),
+            GenerationFailureCategory::PromptPreparation,
+        );
+    }
+    tool_state.image_retention_limit = if image_limit == 0 { 0 } else { MAX_CHAT_ASSETS };
+    let all_tools = match chat_tool_definitions_for_vision(&workspaces, image_limit != 0) {
         Ok(tools) => tools,
         Err(error) => return terminal_error(error, GenerationFailureCategory::ToolValidation),
     };

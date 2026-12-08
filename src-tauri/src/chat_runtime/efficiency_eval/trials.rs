@@ -254,6 +254,7 @@ fn trial(
         request_id.clone(),
         conversation,
         cancellation,
+        None,
         super::super::generation::ChatGenerationSettings::default(),
     );
     let _ = finished.send(());

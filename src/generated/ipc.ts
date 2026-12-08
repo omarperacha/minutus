@@ -1368,9 +1368,13 @@ providerAvailable: boolean,
  */
 capabilities: Array<string>,
 /**
- * Advertised maximum context window in tokens for this release.
+ * Supported Minutus context window in tokens for this release.
  */
 contextLimitTokens: number,
+/**
+ * Images accepted in one request with the current verified installation.
+ */
+maxImages: number,
 /**
  * Expected download size in bytes.
  */
@@ -1411,6 +1415,10 @@ localImportSupported: boolean,
  * Whether this build has both provider and adapter support for active chat.
  */
 chatSelectable: boolean,
+/**
+ * Whether the complete model uses independently verified weight shards.
+ */
+multipart: boolean,
 /**
  * Development-only file setup before the serving provider is available.
  */

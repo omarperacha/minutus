@@ -128,7 +128,7 @@ fn missing_and_relocated_files_keep_identity_and_locate_restores_availability()
         model_version: fixture.key.version().to_owned(),
     };
     assert!(matches!(
-        fixture.core.validated_selection(&selection),
+        fixture.core.validated_chat_selection(&selection),
         Err(AppCoreError::ExternalModel(ExternalModelError::Unavailable))
     ));
     assert!(fixture.core.external_registration(model)?.is_some());

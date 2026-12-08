@@ -548,12 +548,19 @@ pub(crate) fn chat_tool_workspaces(
         .collect()
 }
 
+pub(crate) fn chat_tool_definitions(
+    workspaces: &[ChatToolWorkspace],
+) -> Result<Vec<PromptToolDefinition>, IpcError> {
+    chat_tool_definitions_for_vision(workspaces, true)
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "catalogue assembly keeps capability-dependent tool ordering visible in one place"
 )]
-pub(crate) fn chat_tool_definitions(
+pub(crate) fn chat_tool_definitions_for_vision(
     workspaces: &[ChatToolWorkspace],
+    vision: bool,
 ) -> Result<Vec<PromptToolDefinition>, IpcError> {
     let mut computation = computation_tool_registry()
         .map_err(|_| IpcError::internal())?
@@ -650,7 +657,7 @@ pub(crate) fn chat_tool_definitions(
     };
     let mut definitions = computation;
     definitions.extend([
-        collect_evidence::tool_definition(&aliases, &available),
+        collect_evidence::tool_definition(&aliases, &available, vision),
         chat_find_paths_tool_definition(&aliases, &available),
     ]);
     definitions.extend([
@@ -681,6 +688,7 @@ pub(crate) fn chat_tool_definitions(
         ),
     ]
     .into_iter()
+    .filter(|(name, _, _)| vision || *name != "filesystem.inspect_image")
     .map(|(name, description, search)| PromptToolDefinition {
         name: name.to_owned(),
         description: format!("{description} Available workspaces: {available}."),

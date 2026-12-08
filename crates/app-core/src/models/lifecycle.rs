@@ -277,7 +277,7 @@ impl AppCore {
             .model(key)
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
         if model.multipart().is_some() {
-            return Ok(false);
+            return Ok(self.catalogue_chat_supported(model));
         }
         if model.backend() == InferenceBackend::Ollama {
             return match self
@@ -291,24 +291,19 @@ impl AppCore {
         Ok(true)
     }
 
-    pub(crate) fn validated_selection(
-        &self,
-        selection: &ModelSelection,
-    ) -> Result<&model_runtime::ModelManifest, AppCoreError> {
-        self.validate_model_selection(selection, false)
+    /// Whether the host has an adapter and provider for the catalogue release.
+    #[must_use]
+    pub fn catalogue_chat_supported(&self, model: &model_runtime::ModelManifest) -> bool {
+        #[cfg(unix)]
+        if model.multipart().is_some() {
+            return self.qwen4_chat_supported(model);
+        }
+        model.is_integrated()
     }
 
     pub(crate) fn validated_chat_selection(
         &self,
         selection: &ModelSelection,
-    ) -> Result<&model_runtime::ModelManifest, AppCoreError> {
-        self.validate_model_selection(selection, cfg!(unix))
-    }
-
-    fn validate_model_selection(
-        &self,
-        selection: &ModelSelection,
-        allow_multipart_chat: bool,
     ) -> Result<&model_runtime::ModelManifest, AppCoreError> {
         let model = self
             .model_catalogue
@@ -320,17 +315,30 @@ impl AppCore {
             })
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
         if model.multipart().is_some() {
-            if allow_multipart_chat {
-                #[cfg(unix)]
-                if self.qwen4_chat_supported(model) {
-                    return if self.catalogue_model_installed(model.key())? {
-                        Ok(model)
-                    } else {
-                        Err(AppCoreError::InstalledModelNotFound)
-                    };
-                }
+            if !self.catalogue_chat_supported(model) {
+                return Err(AppCoreError::UnsupportedConversationContent);
             }
-            return Err(AppCoreError::UnsupportedConversationContent);
+            let state = self.catalogue_registration_state(model.key())?;
+            if state == ipc_types::ModelRegistrationState::Available {
+                return Ok(model);
+            }
+            if state != ipc_types::ModelRegistrationState::NotInstalled
+                && let Some(projector) = model
+                    .multimodal_profile()
+                    .and_then(|profile| profile.projector_artifact_id())
+                && !self.catalogue_companion_installed_by_id(model.key(), projector)?
+            {
+                return Err(AppCoreError::VisionProjectorNotInstalled);
+            }
+            return Err(match state {
+                ipc_types::ModelRegistrationState::Unavailable => {
+                    model_runtime::ExternalModelError::Unavailable.into()
+                }
+                ipc_types::ModelRegistrationState::VerificationFailed => {
+                    model_runtime::ExternalModelError::Changed.into()
+                }
+                _ => AppCoreError::InstalledModelNotFound,
+            });
         }
         // Preserve actionable external-file failures if a path disappears between
         // the UI availability snapshot and generation/selection admission.
@@ -369,7 +377,7 @@ impl AppCore {
         selection: &ModelSelection,
         updated_at: &str,
     ) -> Result<(), AppCoreError> {
-        self.validated_selection(selection)?;
+        self.validated_chat_selection(selection)?;
         let encoded =
             serde_json::to_string(selection).map_err(|_| AppCoreError::InstalledModelInvalid)?;
         self.with_storage(|storage| {
@@ -410,7 +418,7 @@ impl AppCore {
         updated_at: &str,
     ) -> Result<bool, AppCoreError> {
         if let Some(selection) = selection {
-            self.validated_selection(selection)?;
+            self.validated_chat_selection(selection)?;
         }
         if self
             .with_storage(|storage| storage.project(project_id))?
@@ -436,7 +444,7 @@ impl AppCore {
             && self.model_catalogue.models().iter().any(|model| {
                 model.key().id() == selection.model_id
                     && model.key().version() == selection.model_version
-                    && model.is_manageable()
+                    && self.catalogue_chat_supported(model)
             })
         {
             return Ok(configured);
@@ -446,7 +454,7 @@ impl AppCore {
             .model_catalogue
             .models()
             .iter()
-            .filter(|model| model.is_manageable())
+            .filter(|model| self.catalogue_chat_supported(model))
         {
             if self.catalogue_model_installed(model.key())? {
                 installed.push((
@@ -495,6 +503,59 @@ impl AppCore {
         self.with_storage(|storage| storage.set_conversation_model(conversation_id, selection))
     }
 
+    /// Applies a chat model change only after the target passes startup admission.
+    ///
+    /// # Errors
+    /// A failed provider switch leaves the previously persisted selection and
+    /// its checkpoints intact.
+    pub fn activate_conversation_model(
+        &self,
+        executable: &Path,
+        conversation_id: &ConversationId,
+        selection: &ModelSelection,
+        request_id: &str,
+        activity: &crate::ChatActivityLease,
+    ) -> Result<bool, AppCoreError> {
+        self.foreground_activity.validate_chat(activity)?;
+        #[cfg(not(unix))]
+        let _ = request_id;
+        let model = self.validated_chat_selection(selection)?;
+        if self.conversation_model(conversation_id)?.as_ref() != Some(selection) {
+            #[cfg(unix)]
+            if self.qwen4_chat_supported(model) {
+                self.check_qwen4_startup(model.key(), request_id, activity)?;
+            } else {
+                self.ensure_selected_chat_model_loaded_for_assets(executable, selection, false)?;
+            }
+            #[cfg(not(unix))]
+            self.ensure_selected_chat_model_loaded_for_assets(executable, selection, false)?;
+        }
+        if activity.is_cancelled() {
+            return Err(crate::InferenceError::Cancelled.into());
+        }
+        self.with_storage(|storage| storage.set_conversation_model(conversation_id, selection))
+    }
+
+    /// Current image capacity of the exact model bound to this conversation.
+    ///
+    /// # Errors
+    /// Returns an error if the bound release or its required files are unavailable.
+    pub fn conversation_image_limit(&self, id: &ConversationId) -> Result<u32, AppCoreError> {
+        let selection = self
+            .conversation_model(id)?
+            .ok_or(AppCoreError::InstalledModelNotFound)?;
+        let model = self.validated_chat_selection(&selection)?;
+        let Some(profile) = model.multimodal_profile() else {
+            return Ok(0);
+        };
+        if let Some(projector) = profile.projector_artifact_id()
+            && !self.catalogue_companion_installed_by_id(model.key(), projector)?
+        {
+            return Ok(0);
+        }
+        Ok(profile.max_images())
+    }
+
     pub(crate) fn new_conversation_model(
         &self,
         project_id: &ProjectId,
@@ -518,7 +579,7 @@ impl AppCore {
             .model_catalogue
             .models()
             .iter()
-            .filter(|model| model.is_manageable())
+            .filter(|model| self.catalogue_chat_supported(model))
             .map(|model| {
                 Ok((
                     ModelSelection {
@@ -549,6 +610,12 @@ impl AppCore {
         let companion = model
             .companion(artifact_id)
             .ok_or(AppCoreError::InvalidCompanionSelection)?;
+        if model.multipart().is_some() {
+            return Ok(self.catalogue_modules(key)?.iter().any(|module| {
+                module.artifact_id == artifact_id
+                    && module.registration_state == ipc_types::ModelRegistrationState::Available
+            }));
+        }
         if let Some(registration) = self.external_registration(model)? {
             return Ok(self.catalogue_registration_state(key)?
                 == ipc_types::ModelRegistrationState::Available

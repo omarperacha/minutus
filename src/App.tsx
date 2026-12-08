@@ -129,7 +129,7 @@ export function App() {
   const [models, setModels] = useState<CatalogueModel[]>([]);
   const [modelPreferences, setModelPreferences] = useState<ModelPreferences>({ defaultModel: null });
   const [modelPreferenceError, setModelPreferenceError] = useState<string | null>(null);
-  const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
+  const [selectedModelKey, setSelectedModelKey] = useState<string | null>(null);
   const [downloadState, setDownloadState] = useState<DownloadState>("idle");
   const [progress, setProgress] = useState<ModelDownloadEvent | null>(null);
   const [downloadPhase, setDownloadPhase] = useState<VisibleDownloadPhase>("preparing");
@@ -188,7 +188,7 @@ export function App() {
             const catalogue = catalogueResult.value;
             setModels(catalogue);
             const initial = catalogue.find((item) => item.recommended) ?? catalogue[0];
-            setSelectedModelId(initial?.id ?? null);
+            setSelectedModelKey(initial ? `${initial.id}@${initial.version}` : null);
             if (initial?.installed) setDownloadState("installed");
           } else {
             setModelPreferenceError("The native model catalogue is temporarily unavailable.");
@@ -269,13 +269,13 @@ export function App() {
       || left.displayName.localeCompare(right.displayName)),
     [models],
   );
-  const model = models.find((item) => item.id === selectedModelId && !item.setupOnly)
-    ?? models.find((item) => !item.setupOnly);
+  const model = orderedModels.find((item) => `${item.id}@${item.version}` === selectedModelKey && !item.setupOnly)
+    ?? orderedModels.find((item) => !item.setupOnly);
   const percentage = useMemo(() => {
     if (!progress || progress.aggregateTotalBytes === 0) return 0;
     return Math.min(100, (progress.aggregateDownloadedBytes / progress.aggregateTotalBytes) * 100);
   }, [progress]);
-  const modelReady = !moduleSetupActive && models.some((item) => item.installed && item.providerAvailable);
+  const modelReady = !moduleSetupActive && models.some((item) => item.installed && item.providerAvailable && item.chatSelectable);
   const workspaceReady = modelReady || modelPreferences.defaultModel !== null || activeConversation !== null
     || models.some((item) => item.registrationState !== "notInstalled");
   const backLabel = !workspaceReady ? "Back to model setup"
@@ -343,7 +343,7 @@ export function App() {
 
   async function installModel(target: CatalogueModel | undefined = model) {
     if (!target || !progressListenerReady || downloadState === "downloading") return;
-    setSelectedModelId(target.id);
+    setSelectedModelKey(`${target.id}@${target.version}`);
     setDownloadState("downloading");
     setDownloadError(null);
     setProgress(null);
@@ -477,16 +477,17 @@ export function App() {
                       <p>{candidate.capabilities.join(" · ")}</p>
                       <div className="model-specs">
                         <span>{formatSize(candidate.bundleDownloadBytes)} complete bundle</span>
+                        {candidate.multipart ? <span>Tested on Apple Silicon with {formatSize(candidate.recommendedMemoryBytes)} unified memory</span> : null}
                         {candidate.setupOnly ? <span>Development file setup</span> : !candidate.providerAvailable ? <span className="model-runtime-warning">Local runtime needs attention</span> : null}
                       </div>
                     </div>
                     <Suspense fallback={<p className="phase-note">Loading module options…</p>}>
                     <ModelFileActions settings model={candidate} disabled={downloadState === "downloading" || activeChatResponse !== null} onChanged={refreshModels}>
-                      {!candidate.setupOnly && !candidate.installed && !candidate.externalFiles ? (
+                      {!candidate.multipart && !candidate.installed && !candidate.externalFiles ? (
                         <button className="secondary-action" type="button"
                           disabled={downloadState === "downloading"}
                           onClick={() => void installModel(candidate)}>
-                          {downloadState === "downloading" && selectedModelId === candidate.id ? "Installing…" : "Download"}
+                          {downloadState === "downloading" && selectedModelKey === `${candidate.id}@${candidate.version}` ? "Installing…" : "Download"}
                         </button>
                       ) : null}
                     </ModelFileActions>
@@ -520,7 +521,7 @@ export function App() {
                   }}
                 >
                   {modelPreferences.defaultModel === null ? <option value="">Choose an available model</option> : null}
-                  {modelPreferences.defaultModel && !models.some((candidate) => candidate.installed && candidate.id === modelPreferences.defaultModel?.modelId && candidate.version === modelPreferences.defaultModel.modelVersion) ? (
+                  {modelPreferences.defaultModel && !models.some((candidate) => candidate.installed && candidate.chatSelectable && candidate.id === modelPreferences.defaultModel?.modelId && candidate.version === modelPreferences.defaultModel.modelVersion) ? (
                     <option disabled value={`${modelPreferences.defaultModel.modelId}@${modelPreferences.defaultModel.modelVersion}`}>Saved model · Unavailable</option>
                   ) : null}
                   {models.filter((candidate) => candidate.installed && candidate.chatSelectable).map((candidate) => (
@@ -563,20 +564,20 @@ export function App() {
                 <div className="onboarding-model-select-control">
                   <select
                     id="onboarding-model-select"
-                    value={model.id}
+                    value={`${model.id}@${model.version}`}
                     disabled={downloadState === "downloading" || moduleOperationBusy}
                     onChange={(event) => {
-                      const candidate = models.find((item) => item.id === event.target.value);
+                      const candidate = models.find((item) => `${item.id}@${item.version}` === event.target.value);
                       if (!candidate) return;
                       setModuleSetupActive(false);
-                      setSelectedModelId(candidate.id);
+                      setSelectedModelKey(event.target.value);
                       setDownloadState(candidate.installed ? "installed" : "idle");
                       setDownloadError(null);
                       setProgress(null);
                     }}
                   >
                     {orderedModels.filter((candidate) => !candidate.setupOnly).map((candidate) => (
-                      <option key={candidate.id} value={candidate.id}>
+                      <option key={`${candidate.id}@${candidate.version}`} value={`${candidate.id}@${candidate.version}`}>
                         {candidate.displayName}{candidate.recommended ? " · Recommended" : ""}
                       </option>
                     ))}
@@ -594,12 +595,14 @@ export function App() {
               <div className="model-details">
                 <div className="model-specs">
                   <span>{formatSize(model.bundleDownloadBytes)} complete bundle</span>
-                  <span>{formatSize(model.recommendedMemoryBytes)} recommended base memory</span>
+                  <span>{model.multipart
+                    ? `Tested on Apple Silicon with ${formatSize(model.recommendedMemoryBytes)} unified memory`
+                    : `${formatSize(model.recommendedMemoryBytes)} recommended base memory`}</span>
                   {!model.providerAvailable ? <span className="model-runtime-warning">Local runtime needs attention</span> : null}
                 </div>
               </div>
 
-              {model.companions.length > 0 && !moduleSetupActive && !model.externalFiles ? (
+              {model.companions.length > 0 && !model.multipart && !moduleSetupActive && !model.externalFiles ? (
                 <div className="companion-options" aria-label="Included model modules">
                   <strong>Included modules</strong>
                   {model.companions.map((companion) => {
@@ -665,7 +668,7 @@ export function App() {
                     </button>
                   ) : null}
                 </div>
-              ) : !model.externalFiles && !moduleSetupActive ? (
+              ) : !model.multipart && !model.externalFiles && !moduleSetupActive ? (
                 <button
                   className="primary-action"
                   type="button"

@@ -1,11 +1,6 @@
 import type { ChatEffort, CatalogueModel, ModelSelection } from "../../generated/ipc";
-
-export type CapacityChoice = "small" | "default" | "large" | "extraLarge" | "max";
-export const EXTRA_LARGE_CONTEXT_TOKENS = 131_072;
-
-export function capacityForModel(capacity: CapacityChoice, modelLimit: number): CapacityChoice {
-  return capacity === "max" && modelLimit <= EXTRA_LARGE_CONTEXT_TOKENS ? "extraLarge" : capacity;
-}
+import { capacityForModel, contextCapacities, EXTRA_LARGE_CONTEXT_TOKENS } from "../models/availability";
+import type { CapacityChoice } from "../models/availability";
 
 type ComposerSettingsProps = {
   models: CatalogueModel[];
@@ -41,7 +36,7 @@ export function ComposerSettings({
           }}
         >
           {model === null ? <option value="">{loadingModel ? "Loading…" : "Select model"}</option> : null}
-          {model && !selected?.installed ? <option disabled value={`${model.modelId}@${model.modelVersion}`}>{selected?.displayName ?? "Saved model"} · Unavailable</option> : null}
+          {model && (!selected?.installed || !selected.chatSelectable) ? <option disabled value={`${model.modelId}@${model.modelVersion}`}>{selected?.displayName ?? "Saved model"} · Unavailable</option> : null}
           {installed.map((candidate) => (
             <option key={`${candidate.id}@${candidate.version}`} value={`${candidate.id}@${candidate.version}`}>
               {candidate.displayName}
@@ -58,10 +53,9 @@ export function ComposerSettings({
           onChange={(event) => onCapacityChange(event.target.value as CapacityChoice)}
           title="Total room for instructions, history, sources and response. Larger capacities reserve more memory; changing capacity may require processing the prompt again."
         >
-          <option value="small">Small · 16k</option>
-          <option value="default">Default · 32k</option>
-          <option value="large">Large · 64k</option>
-          <option value="extraLarge">Extra large · 128k</option>
+          {contextCapacities.filter((item) => item.tokens <= (selected?.contextLimitTokens ?? EXTRA_LARGE_CONTEXT_TOKENS)).map((item) => (
+            <option key={item.key} value={item.key}>{item.label}</option>
+          ))}
           {selected && selected.contextLimitTokens > EXTRA_LARGE_CONTEXT_TOKENS
             ? <option value="max">Max · {maxLabel}</option> : null}
         </select>

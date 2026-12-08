@@ -38,8 +38,7 @@ pub(super) fn execute_workspace_tool_round(
     round: usize,
     chat_activity: &std::sync::Arc<ChatActivityLease>,
 ) -> Option<ChatTerminal> {
-    let mut remaining_image_slots =
-        MAX_CHAT_ASSETS.saturating_sub(conversation_image_count(conversation));
+    let mut remaining_image_slots = tool_state.available_image_slots(conversation);
     let exchanges = execute_chat_tool_batch(
         app,
         core,
@@ -387,8 +386,7 @@ pub(super) fn execute_plan_prefixed_round(
                 &error,
             ));
         } else {
-            let mut remaining_image_slots =
-                MAX_CHAT_ASSETS.saturating_sub(conversation_image_count(conversation));
+            let mut remaining_image_slots = tool_state.available_image_slots(conversation);
             exchanges.extend(execute_chat_tool_batch(
                 app,
                 core,
@@ -417,10 +415,6 @@ pub(super) fn execute_plan_prefixed_round(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "forecast acceptance and its optional initial operation form one ordered boundary"
-)]
 pub(super) fn execute_forecast_prefixed_round(
     app: &tauri::AppHandle,
     core: &AppCore,
@@ -501,8 +495,7 @@ pub(super) fn execute_forecast_prefixed_round(
                 &error,
             ));
         } else {
-            let mut remaining_image_slots =
-                MAX_CHAT_ASSETS.saturating_sub(conversation_image_count(conversation));
+            let mut remaining_image_slots = tool_state.available_image_slots(conversation);
             exchanges.extend(execute_chat_tool_batch(
                 app,
                 core,
@@ -590,8 +583,7 @@ pub(super) fn execute_positioned_stage_completion_round(
         .plan_policy
         .validate_advisory_stage_completion(&completion_call);
 
-    let mut remaining_image_slots =
-        MAX_CHAT_ASSETS.saturating_sub(conversation_image_count(conversation));
+    let mut remaining_image_slots = tool_state.available_image_slots(conversation);
     let prefix_exchanges = execute_advisory_task_segment(
         app,
         core,

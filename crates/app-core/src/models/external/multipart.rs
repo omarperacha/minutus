@@ -7,9 +7,13 @@ use model_runtime::{ExternalModelError, ModelKey, ModelManifest};
 use std::path::{Path, PathBuf};
 
 impl AppCore {
-    /// Whether the development host can set up this split release without enabling chat.
+    /// Whether the host can set up this split release.
     #[must_use]
     pub fn multipart_setup_supported(&self, model: &ModelManifest) -> bool {
+        #[cfg(unix)]
+        if self.qwen4_chat_supported(model) {
+            return true;
+        }
         self.multipart_setup_enabled && model.multipart().is_some()
     }
 

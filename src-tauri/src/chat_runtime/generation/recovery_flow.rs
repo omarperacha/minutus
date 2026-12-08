@@ -9,12 +9,11 @@ use super::*;
 use super::{
     AppCore, ChatActivityLease, ChatGenerationRound, ChatTerminal, ChatToolExchange, Conversation,
     GenerationCompletion, GenerationFailureCategory, GenerationToolState, IpcError, IpcErrorCode,
-    MAX_ARGUMENT_CORRECTIONS, MAX_CHAT_ASSETS, MAX_RECOVERY_ATTEMPTS, ParsedToolCall, PlanPolicy,
+    MAX_ARGUMENT_CORRECTIONS, MAX_RECOVERY_ATTEMPTS, ParsedToolCall, PlanPolicy,
     PromptToolDefinition, RecoveryKind, RequestId, ToolOutcome, calls_available_in_phase,
-    conversation_image_count, exact_argument_repair_error, execute_chat_tool_batch,
-    inactive_tool_batch_repairable, invalid_tool_batch_repairable, is_forecast_call, is_plan_call,
-    is_plan_relationship_error, mixed_read_only_invalid_batch_repairable,
-    normalize_artifact_arguments, persist_tool_exchanges,
+    exact_argument_repair_error, execute_chat_tool_batch, inactive_tool_batch_repairable,
+    invalid_tool_batch_repairable, is_forecast_call, is_plan_call, is_plan_relationship_error,
+    mixed_read_only_invalid_batch_repairable, normalize_artifact_arguments, persist_tool_exchanges,
     plan_prefixed_invalid_operation_batch_repairable, reject_final_response_tool_batch,
     reject_inactive_tool_batch, reject_invalid_tool_batch, reject_plan_deviation_batch,
     reject_unknown_tool_batch, remaining_plan_forecast_calls, terminal_error,
@@ -537,8 +536,7 @@ pub(super) fn recover_invalid_tool_arguments(
             .filter(|(index, _)| *index != *invalid_index)
             .map(|(_, call)| call.clone())
             .collect::<Vec<_>>();
-        let mut remaining_image_slots =
-            MAX_CHAT_ASSETS.saturating_sub(conversation_image_count(conversation));
+        let mut remaining_image_slots = tool_state.available_image_slots(conversation);
         let mut valid_exchanges = execute_chat_tool_batch(
             app,
             core,

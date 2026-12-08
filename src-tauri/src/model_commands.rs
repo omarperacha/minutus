@@ -42,6 +42,38 @@ fn catalogue_snapshot(core: &AppCore) -> Result<Vec<CatalogueModel>, IpcError> {
                     })
                 })
                 .ok_or_else(IpcError::internal)?;
+            let chat_selectable = core.catalogue_chat_supported(model);
+            let companions = model
+                .companions()
+                .iter()
+                .map(|companion| {
+                    Ok(CatalogueCompanion {
+                        artifact_id: companion.artifact().key().id().to_owned(),
+                        kind: companion_kind(companion.kind()),
+                        required: companion.required_for_setup(),
+                        download_bytes: companion.artifact().download_bytes(),
+                        memory_requirement_bytes: companion.memory_requirement_bytes(),
+                        installed: core
+                            .catalogue_companion_installed_by_id(
+                                model.key(),
+                                companion.artifact().key().id(),
+                            )
+                            .map_err(app_core_error)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, IpcError>>()?;
+            let max_images = model
+                .multimodal_profile()
+                .filter(|profile| {
+                    installed
+                        && chat_selectable
+                        && profile.projector_artifact_id().is_none_or(|id| {
+                            companions
+                                .iter()
+                                .any(|companion| companion.artifact_id == id && companion.installed)
+                        })
+                })
+                .map_or(0, model_runtime::MultimodalProfile::max_images);
             Ok(CatalogueModel {
                 id: model.key().id().to_owned(),
                 version: model.key().version().to_owned(),
@@ -57,6 +89,7 @@ fn catalogue_snapshot(core: &AppCore) -> Result<Vec<CatalogueModel>, IpcError> {
                     .map_err(app_core_error)?,
                 capabilities: capability_labels(model.capabilities()),
                 context_limit_tokens: model.capabilities().context_limit_tokens(),
+                max_images,
                 download_bytes: if model.is_mlx() {
                     bundle_download_bytes
                 } else {
@@ -79,30 +112,13 @@ fn catalogue_snapshot(core: &AppCore) -> Result<Vec<CatalogueModel>, IpcError> {
                 local_import_supported: core
                     .catalogue_module_setup_supported(model.key())
                     .map_err(app_core_error)?,
-                chat_selectable: model.is_integrated(),
-                setup_only: core.multipart_setup_supported(model),
+                chat_selectable,
+                multipart: model.multipart().is_some(),
+                setup_only: core.multipart_setup_supported(model) && !chat_selectable,
                 modules: core
                     .catalogue_modules(model.key())
                     .map_err(app_core_error)?,
-                companions: model
-                    .companions()
-                    .iter()
-                    .map(|companion| {
-                        Ok(CatalogueCompanion {
-                            artifact_id: companion.artifact().key().id().to_owned(),
-                            kind: companion_kind(companion.kind()),
-                            required: companion.required_for_setup(),
-                            download_bytes: companion.artifact().download_bytes(),
-                            memory_requirement_bytes: companion.memory_requirement_bytes(),
-                            installed: core
-                                .catalogue_companion_installed_by_id(
-                                    model.key(),
-                                    companion.artifact().key().id(),
-                                )
-                                .map_err(app_core_error)?,
-                        })
-                    })
-                    .collect::<Result<Vec<_>, IpcError>>()?,
+                companions,
             })
         })
         .collect()
@@ -177,9 +193,10 @@ pub(crate) fn conversation_model(
 
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
-pub(crate) fn set_conversation_model(
+pub(crate) async fn set_conversation_model(
     core: State<'_, Arc<AppCore>>,
     generation: State<'_, Arc<ChatGenerationControl>>,
+    executable: State<'_, crate::app_state::InferenceExecutable>,
     request: SetConversationModelRequest,
 ) -> Result<ModelSelection, IpcError> {
     request.conversation_id.validate()?;
@@ -189,17 +206,29 @@ pub(crate) fn set_conversation_model(
             "Wait for the active response to finish before switching models",
         ));
     }
-    if !core
-        .set_conversation_model(&request.conversation_id, &request.selection)
-        .map_err(app_core_error)?
-        && core
+    let core = Arc::clone(core.inner());
+    let executable = executable.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if core
             .conversation(&request.conversation_id)
             .map_err(app_core_error)?
             .is_none()
-    {
-        return Err(IpcError::invalid_request("The conversation is unavailable"));
-    }
-    Ok(request.selection)
+        {
+            return Err(IpcError::invalid_request("The conversation is unavailable"));
+        }
+        let activity = core.begin_chat_activity().map_err(app_core_error)?;
+        core.activate_conversation_model(
+            &executable,
+            &request.conversation_id,
+            &request.selection,
+            &uuid::Uuid::now_v7().to_string(),
+            &activity,
+        )
+        .map_err(app_core_error)?;
+        Ok(request.selection)
+    })
+    .await
+    .map_err(|_| IpcError::internal())?
 }
 
 fn validate_selection(selection: &ModelSelection) -> Result<(), IpcError> {

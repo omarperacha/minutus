@@ -96,7 +96,22 @@ impl AppCore {
     }
 
     pub(crate) fn qwen4_chat_supported(&self, model: &ModelManifest) -> bool {
-        self.multipart_setup_supported(model) && self.qwen4.executable.is_some()
+        self.qwen4.executable.is_some()
+            && self.ollama_shutdown.owns_runtime_store()
+            && model.key().id() == "qwen/qwen4-35b-a3b"
+            && model.backend_compatibility_version() == QWEN4_LLAMA_CPP_REVISION
+            && model
+                .multipart()
+                .is_some_and(|bundle| bundle.runtime_patch_sha256() == QWEN4_STRICT_SPLIT_SHA256)
+    }
+
+    pub(super) fn check_qwen4_startup(
+        &self,
+        key: &ModelKey,
+        request_id: &str,
+        activity: &ChatActivityLease,
+    ) -> Result<(), AppCoreError> {
+        self.with_active_qwen4_worker(key, request_id, Some(activity), None, |_, _| Ok(()))
     }
 
     pub(crate) fn qwen4_binding(

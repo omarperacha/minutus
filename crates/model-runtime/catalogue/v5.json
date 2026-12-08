@@ -195,7 +195,7 @@
     {
       "id": "qwen/qwen4-35b-a3b",
       "version": "06c1bf24df22f0045948928730f4ac8169a81f30",
-      "displayName": "Qwen4-35B-A3B \u00b7 Q4_K_M",
+      "displayName": "Qwen4 35B-A3B \u00b7 GGUF",
       "artifact": {
         "id": "weights-q4-k-m-00001",
         "fileName": "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
@@ -272,7 +272,7 @@
           "structuredToolCalls",
           "separateReasoningOutput"
         ],
-        "contextLimitTokens": 1048576
+        "contextLimitTokens": 32768
       },
       "backend": {
         "kind": "llamaCpp",

@@ -18,7 +18,7 @@ fn legacy_routes_cannot_select_or_prepare_qwen4() -> Result<(), Box<dyn Error>> 
         model_version: model.key().version().into(),
     };
     assert!(matches!(
-        app.validated_selection(&selection),
+        app.validated_chat_selection(&selection),
         Err(AppCoreError::UnsupportedConversationContent)
     ));
     assert!(matches!(

@@ -66,7 +66,7 @@ pub(crate) fn generation_error(error: AppCoreError) -> IpcError {
         AppCoreError::VisionProjectorNotInstalled
         | AppCoreError::Inference(InferenceError::MultimodalNotLoaded) => IpcError {
             code: IpcErrorCode::Unsupported,
-            message: "Image understanding requires the optional vision projector, which is not installed for the current model.".to_owned(),
+            message: "The selected model’s vision projector is missing, inaccessible or needs verification. Open Settings to locate or download it.".to_owned(),
             retryable: false,
         },
         AppCoreError::WorkingContext(agent_core::WorkingContextError::ContextCapacityGap) => IpcError {

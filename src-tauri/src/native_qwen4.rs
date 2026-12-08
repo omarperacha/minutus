@@ -8,6 +8,11 @@ use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement
 
 const WORKER: &str = "minutus-qwen4-worker";
 const RUNTIME_LOCK: &[u8] = include_bytes!("../qwen4-runtime/runtime.lock.json");
+// For this boolean entitlement, Apple's existence predicate rejects both
+// an absent key and Boolean false.
+const APP_REQUIREMENT: &str = r#"(identifier "com.omarperacha.zeta"
+    or identifier "com.omarperacha.zeta.staging")
+    and entitlement["com.apple.security.app-sandbox"] exists"#;
 
 pub(crate) fn configure(core: AppCore, application: &Path) -> AppCore {
     if let Some(worker) = package_worker(application).or_else(development_worker) {
@@ -28,15 +33,17 @@ fn package_worker(application: &Path) -> Option<PinnedQwen4Worker> {
     let manifest = read_regular(&resources.join("worker.signed.sha256"), 128)?;
     let digest = manifest_digest(&manifest)?;
     validate_loaded_application_seal()?;
-    PinnedQwen4Worker::new(executable_directory.join(WORKER), digest).ok()
+    verified_worker(&executable_directory.join(WORKER), digest)
+}
+
+fn verified_worker(path: &Path, digest: &str) -> Option<PinnedQwen4Worker> {
+    let worker = PinnedQwen4Worker::new(path, digest).ok()?;
+    worker.verify().ok()?;
+    Some(worker)
 }
 
 fn validate_loaded_application_seal() -> Option<()> {
-    let requirement: SecRequirement = r#"(identifier "com.omarperacha.zeta"
-        or identifier "com.omarperacha.zeta.staging")
-        and entitlement["com.apple.security.app-sandbox"] = true"#
-        .parse()
-        .ok()?;
+    let requirement: SecRequirement = APP_REQUIREMENT.parse().ok()?;
     let loaded = SecCode::for_self(Flags::NONE).ok()?;
     loaded.check_validity(Flags::NONE, &requirement).ok()?;
     let location = loaded.path(Flags::NONE).ok()?;
@@ -76,7 +83,7 @@ fn development_worker() -> Option<PinnedQwen4Worker> {
     {
         let path = std::env::var_os("ZETA_DEV_QW4_WORKER")?;
         let digest = std::env::var("ZETA_DEV_QW4_WORKER_SHA256").ok()?;
-        PinnedQwen4Worker::new(path, digest).ok()
+        verified_worker(Path::new(&path), &digest)
     }
     #[cfg(not(debug_assertions))]
     None
@@ -85,6 +92,11 @@ fn development_worker() -> Option<PinnedQwen4Worker> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn packaged_worker_requirement_compiles_on_macos() {
+        assert!(APP_REQUIREMENT.parse::<SecRequirement>().is_ok());
+    }
 
     #[test]
     fn sealed_manifest_accepts_only_the_fixed_worker_slot() {

@@ -74,6 +74,82 @@ fn bundle_fixture(
     Ok((catalogue, key, registration))
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn native_bundle_preferences_survive_failed_switch_and_missing_projector()
+-> Result<(), Box<dyn Error>> {
+    use crate::{AppCoreError, OllamaProvider, OllamaProviderConfig, OllamaService};
+    use model_runtime::{OllamaSidecar, OllamaSidecarConfig, qwen4::PinnedQwen4Worker};
+
+    let directory = tempfile::tempdir()?;
+    let (catalogue, key, registration) = bundle_fixture(directory.path())?;
+    let root = directory.path().join("app");
+    let absent = directory.path().join("unavailable-worker");
+    let reopen = || -> Result<AppCore, Box<dyn Error>> {
+        let service = OllamaService::bundled(
+            OllamaProvider::new(OllamaProviderConfig::default())?,
+            OllamaSidecar::new(),
+            OllamaSidecarConfig::new(&absent, root.join("ollama-models")),
+        );
+        let mut app = AppCore::initialize_with_ollama(&root, service, &absent, None)?
+            .with_qwen4_worker(PinnedQwen4Worker::new(&absent, "0".repeat(64))?);
+        app.model_catalogue = catalogue.clone();
+        Ok(app)
+    };
+    let app = reopen()?;
+    let model = app.model_catalogue().model(&key).ok_or("missing fixture")?;
+    assert!(app.catalogue_chat_supported(model));
+    assert!(app.catalogue_module_setup_supported(&key)?);
+    assert!(!app.catalogue_model_installed(&key)?);
+    let qwen4 = &registration.selection;
+    let date = "2026-12-08T00:00:00Z";
+    assert!(app.set_default_model(qwen4, date).is_err());
+    for file in &registration.files {
+        app.register_catalogue_module(&key, &file.artifact_id, Path::new(&file.path), |_, _| {})?;
+    }
+
+    let project = app.create_project("Fixture", date)?;
+    let previous = app.create_project_conversation(&project.id, date)?;
+    let legacy = ModelSelection {
+        model_id: "qwen/qwen3.8-27b".into(),
+        model_version: "previous-model".into(),
+    };
+    app.with_storage(|storage| storage.set_conversation_model(&previous.id, &legacy))?;
+    let activity = app.begin_chat_activity()?;
+    assert!(
+        app.activate_conversation_model(&absent, &previous.id, qwen4, "failed-switch", &activity)
+            .is_err()
+    );
+    drop(activity);
+    assert_eq!(
+        app.conversation_model(&previous.id)?.as_ref(),
+        Some(&legacy)
+    );
+
+    app.set_default_model(qwen4, date)?;
+    app.set_project_model(&project.id, Some(qwen4), date)?;
+    let selected = app.create_project_conversation(&project.id, date)?;
+    assert_eq!(app.conversation_model(&selected.id)?.as_ref(), Some(qwen4));
+    assert_eq!(app.conversation_image_limit(&selected.id)?, 1);
+    drop(app);
+
+    let projector = registration.files.last().ok_or("missing projector")?;
+    fs::rename(
+        &projector.path,
+        directory.path().join("disconnected-projector.gguf"),
+    )?;
+    let app = reopen()?;
+    assert_eq!(app.default_model()?.as_ref(), Some(qwen4));
+    assert_eq!(app.project_model(&project.id)?.as_ref(), Some(qwen4));
+    assert_eq!(app.conversation_model(&selected.id)?.as_ref(), Some(qwen4));
+    assert!(!app.catalogue_model_installed(&key)?);
+    assert!(matches!(
+        app.conversation_image_limit(&selected.id),
+        Err(AppCoreError::VisionProjectorNotInstalled)
+    ));
+    Ok(())
+}
+
 #[test]
 fn multipart_readiness_requires_every_verified_file_and_survives_reopen()
 -> Result<(), Box<dyn Error>> {
