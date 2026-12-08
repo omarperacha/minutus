@@ -51,6 +51,8 @@ impl AppCore {
         output_tokens: u32,
         selected_companion_ids: &[String],
     ) -> Result<(), AppCoreError> {
+        #[cfg(unix)]
+        let _legacy = self.qwen4.legacy_admission()?;
         validate_inference_limits(context_tokens, output_tokens)?;
         let model = self
             .model_catalogue
@@ -302,6 +304,9 @@ impl AppCore {
                     && model.key().version() == selection.model_version
             })
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
+        if model.multipart().is_some() {
+            return Err(AppCoreError::UnsupportedConversationContent);
+        }
         // Preserve actionable external-file failures if a path disappears between
         // the UI availability snapshot and generation/selection admission.
         self.external_primary(model)?;
@@ -777,6 +782,8 @@ impl AppCore {
         &self,
         operation: impl FnOnce(&OllamaProvider) -> Result<T, AppCoreError>,
     ) -> Result<T, AppCoreError> {
+        #[cfg(unix)]
+        let _legacy = self.qwen4.legacy_admission()?;
         let mut service = self
             .ollama_service
             .lock()
@@ -788,6 +795,9 @@ impl AppCore {
         &self,
         model: &model_runtime::ModelManifest,
     ) -> Result<model_runtime::VerifiedOllamaModel, AppCoreError> {
+        if model.multipart().is_some() {
+            return Err(AppCoreError::UnsupportedConversationContent);
+        }
         let external = self.external_primary(model)?;
         let is_external = external.is_some();
         if is_external {

@@ -5,9 +5,13 @@ pub(crate) use external::DirectFileAccess;
 pub use external::ExternalModelAccess;
 mod lifecycle;
 pub(super) mod ollama_service;
+#[cfg(unix)]
+mod qwen4;
 #[cfg(test)]
 mod selection_tests;
 pub(super) mod tuning;
+#[cfg(unix)]
+pub(super) use qwen4::Qwen4Service;
 
 #[cfg(test)]
 pub(crate) use lifecycle::{

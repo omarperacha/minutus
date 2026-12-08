@@ -15,6 +15,8 @@ mod ollama_sidecar;
 mod output_failure;
 mod prompt;
 mod qwen;
+#[cfg(unix)]
+pub mod qwen4;
 mod sidecar;
 mod tokenizer;
 

@@ -1,0 +1,176 @@
+//! App-wide residency admission for the pinned native Qwen4 cohort.
+
+use std::{
+    sync::{
+        Mutex, RwLock, RwLockReadGuard,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use model_runtime::{
+    DownloadCancellation, ModelKey,
+    qwen4::{
+        PinnedQwen4Worker, QWEN4_LLAMA_CPP_REVISION, QWEN4_STRICT_SPLIT_SHA256, Qwen4Finish,
+        Qwen4WorkerError, Qwen4WorkerEvent, validate_admission,
+    },
+};
+
+use crate::{AppCore, AppCoreError};
+
+struct ActiveRequest {
+    id: String,
+    cancel: DownloadCancellation,
+}
+
+#[derive(Default)]
+pub(crate) struct Qwen4Service {
+    executable: Option<PinnedQwen4Worker>,
+    residency: RwLock<()>,
+    active: Mutex<Option<ActiveRequest>>,
+    unconfirmed: AtomicBool,
+}
+
+impl Qwen4Service {
+    pub(crate) fn legacy_admission(&self) -> Result<RwLockReadGuard<'_, ()>, AppCoreError> {
+        let guard = self
+            .residency
+            .try_read()
+            .map_err(|_| AppCoreError::ForegroundActivityBusy)?;
+        self.require_confirmed_retirement()?;
+        Ok(guard)
+    }
+
+    fn require_confirmed_retirement(&self) -> Result<(), Qwen4WorkerError> {
+        if self.unconfirmed.load(Ordering::Acquire) {
+            return Err(Qwen4WorkerError::UnconfirmedRetirement);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn cancel(&self, generation_id: Option<&str>) -> Result<bool, AppCoreError> {
+        let active = self
+            .active
+            .lock()
+            .map_err(|_| Qwen4WorkerError::WorkerFailed)?;
+        let Some(request) = active.as_ref() else {
+            return Ok(false);
+        };
+        if generation_id.is_some_and(|id| request.id != id) {
+            return Ok(false);
+        }
+        request.cancel.cancel();
+        Ok(true)
+    }
+
+    pub(crate) fn confirm_shutdown(&self) -> Result<(), AppCoreError> {
+        let deadline = Instant::now() + Duration::from_millis(3200);
+        loop {
+            if let Ok(_guard) = self.residency.try_read() {
+                return self.require_confirmed_retirement().map_err(Into::into);
+            }
+            if Instant::now() >= deadline {
+                return Err(Qwen4WorkerError::UnconfirmedRetirement.into());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+struct ActiveLease<'a>(&'a Mutex<Option<ActiveRequest>>);
+impl Drop for ActiveLease<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut active) = self.0.lock() {
+            *active = None;
+        }
+    }
+}
+
+impl AppCore {
+    /// Installs the desktop-owned native executable configuration before sharing the app.
+    #[must_use]
+    pub fn with_qwen4_worker(mut self, executable: PinnedQwen4Worker) -> Self {
+        self.qwen4.executable = Some(executable);
+        self
+    }
+
+    /// Runs exact, already-admitted Qwen4 token IDs through an isolated native worker.
+    ///
+    /// This host entry point deliberately exposes raw pieces for the Qwen4 adapter.
+    /// The callback must return promptly, including while a shutdown is pending.
+    /// # Errors
+    /// Rejects unavailable registrations, conflicting residency, cancelled requests
+    /// and native protocol or worker failures, without choosing a fallback.
+    pub fn generate_admitted_qwen4(
+        &self,
+        key: &ModelKey,
+        generation_id: &str,
+        tokens: &[u32],
+        output_tokens: u32,
+        emit: impl FnMut(Qwen4WorkerEvent<'_>),
+    ) -> Result<Qwen4Finish, AppCoreError> {
+        let _activity = self.foreground_activity.begin_chat()?;
+        let _residency = self
+            .qwen4
+            .residency
+            .try_write()
+            .map_err(|_| AppCoreError::ForegroundActivityBusy)?;
+        self.qwen4.require_confirmed_retirement()?;
+        if generation_id.is_empty() || generation_id.len() > 128 {
+            return Err(Qwen4WorkerError::InvalidAdmission.into());
+        }
+        validate_admission(tokens.len(), output_tokens)?;
+        if !self.ollama_shutdown.owns_runtime_store() {
+            return Err(Qwen4WorkerError::Unavailable.into());
+        }
+        let executable = self
+            .qwen4
+            .executable
+            .as_ref()
+            .ok_or(Qwen4WorkerError::Unavailable)?;
+        let model = self
+            .model_catalogue
+            .model(key)
+            .ok_or(AppCoreError::CatalogueModelNotFound)?;
+        if model.key().id() != "qwen/qwen4-35b-a3b"
+            || model.backend_compatibility_version() != QWEN4_LLAMA_CPP_REVISION
+            || model
+                .multipart()
+                .is_none_or(|bundle| bundle.runtime_patch_sha256() != QWEN4_STRICT_SPLIT_SHA256)
+        {
+            return Err(Qwen4WorkerError::Unavailable.into());
+        }
+        executable.verify()?;
+        let cancel = DownloadCancellation::new();
+        {
+            let mut active = self
+                .qwen4
+                .active
+                .lock()
+                .map_err(|_| Qwen4WorkerError::WorkerFailed)?;
+            if self.shutdown_started.load(Ordering::Acquire) {
+                return Err(Qwen4WorkerError::Cancelled.into());
+            }
+            *active = Some(ActiveRequest {
+                id: generation_id.into(),
+                cancel: cancel.clone(),
+            });
+        }
+        let _active = ActiveLease(&self.qwen4.active);
+        let files = self.open_multipart_worker_files(model)?;
+        self.model_runtime.unload_model()?;
+        self.ollama_shutdown.stop_for_model_change()?;
+        let result = executable.start(&files, &cancel).and_then(|mut worker| {
+            let result = worker.generate(tokens, output_tokens, &cancel, emit);
+            worker.retire()?;
+            result
+        });
+        if result == Err(Qwen4WorkerError::UnconfirmedRetirement) {
+            self.qwen4.unconfirmed.store(true, Ordering::Release);
+        }
+        result.map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests;

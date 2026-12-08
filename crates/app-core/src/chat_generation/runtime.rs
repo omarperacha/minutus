@@ -12,6 +12,7 @@ impl AppCore {
                 model.key().id() == binding.model_id()
                     && model.key().version() == binding.model_version()
                     && model.artifact().sha256() == binding.model_sha256()
+                    && model.multipart().is_none()
             })
             .ok_or(AppCoreError::CatalogueModelNotFound)
     }
@@ -84,6 +85,8 @@ impl AppCore {
         selection: &ModelSelection,
         require_multimodal: bool,
     ) -> Result<u32, AppCoreError> {
+        #[cfg(unix)]
+        let _legacy = self.qwen4.legacy_admission()?;
         let model = self.validated_selection(selection)?;
         self.prepare_external_runtime_references(model)?;
         if !model.is_integrated() {
@@ -191,6 +194,10 @@ impl AppCore {
     ///
     /// Returns an error when runtime cancellation fails.
     pub fn stop_generation(&self, generation_id: &str) -> Result<bool, AppCoreError> {
+        #[cfg(unix)]
+        if self.qwen4.cancel(Some(generation_id))? {
+            return Ok(true);
+        }
         if let Some(cancellation) = self
             .ollama_generations
             .lock()
@@ -371,6 +378,9 @@ impl AppCore {
                             && model.key().version() == binding.model_version()
                     })
                     .ok_or(AppCoreError::CatalogueModelNotFound)?;
+                if model.multipart().is_some() {
+                    return Err(AppCoreError::UnsupportedConversationContent);
+                }
                 if output_tokens > MAX_PRODUCT_OUTPUT_TOKENS {
                     return Err(InferenceError::ProfileBindingMismatch.into());
                 }

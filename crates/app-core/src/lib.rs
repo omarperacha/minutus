@@ -235,6 +235,8 @@ pub struct AppCore {
     dictation_sessions: Arc<dictation::DictationSessions>,
     model_catalogue: ModelCatalogue,
     multipart_setup_enabled: bool,
+    #[cfg(unix)]
+    qwen4: models::Qwen4Service,
     model_downloads: ModelDownloadManager,
     model_imports: ModelImportManager,
     model_runtime: LocalInferenceRuntime,
@@ -447,6 +449,8 @@ impl AppCore {
             foreground_activity: Arc::new(dictation::ForegroundActivityGate::new()),
             dictation_sessions: Arc::new(dictation::DictationSessions::new()),
             model_catalogue,
+            #[cfg(unix)]
+            qwen4: models::Qwen4Service::default(),
             multipart_setup_enabled: cfg!(all(
                 debug_assertions,
                 target_os = "macos",

@@ -75,6 +75,9 @@ impl AppCore {
         &self,
         model: &ModelManifest,
     ) -> Result<(), AppCoreError> {
+        if model.multipart().is_some() {
+            return Err(AppCoreError::UnsupportedConversationContent);
+        }
         let Some(registration) = self.external_registration(model)? else {
             return Ok(());
         };

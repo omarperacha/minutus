@@ -17,6 +17,7 @@ MODEL_SUFFIXES = {'.gguf', '.ggml', '.safetensors', '.onnx', '.pt', '.pth', '.ck
 MODEL_MAGICS = {b'GGUF', b'ggml', b'ggmf', b'ggjt'}
 REQUIRED_ARM64 = (
     'MacOS/zeta-desktop', 'MacOS/zeta-tokenizer', 'MacOS/zeta-whisper-helper',
+    'MacOS/minutus-qwen4-worker',
     'MacOS/zeta-computation-broker',
     'Resources/ollama-runtime/ollama', 'Resources/ollama-runtime/llama-server',
     'Resources/ollama-runtime/qwen-accel/ollama',
@@ -95,12 +96,16 @@ def inspect(application, verify_unsigned=False):
             raise ValueError(f'Incorrect application metadata: {key}')
     if digest(contents / 'Resources/_up_/LICENSE') != digest(ROOT / 'LICENSE'):
         raise ValueError('Bundled application license differs from repository')
+    for name in ('runtime.lock.json', 'NOTICE', 'LICENSE.llama.cpp'):
+        if digest(contents / 'Resources/qwen4-runtime' / name) != digest(
+                ROOT / 'src-tauri/qwen4-runtime' / name):
+            raise ValueError(f'Bundled Qwen4 runtime input differs from repository: {name}')
     if verify_unsigned:
         verify_manifest(contents / 'Resources/ollama-runtime',
                         ROOT / 'src-tauri/ollama-runtime/payload.sha256')
         verify_manifest(contents / 'Resources/computation-service',
                         ROOT / 'src-tauri/computation-service/payload.sha256')
-        for name in ('zeta-tokenizer', 'zeta-whisper-helper',
+        for name in ('zeta-tokenizer', 'zeta-whisper-helper', 'minutus-qwen4-worker',
                      'zeta-computation-broker', 'zeta-computation-runner'):
             if digest(contents / 'MacOS' / name) != digest(
                     ROOT / 'src-tauri/binaries' / f'{name}-aarch64-apple-darwin'):

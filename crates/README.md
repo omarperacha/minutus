@@ -212,6 +212,20 @@ It holds the foreground lease until the loader callback returns. Paths and
 bookmark data stay in the native host. Removal releases scopes and removes private
 download files while retaining externally selected files.
 
+### Native Qwen4 worker
+
+The Apple Silicon source build stages a separate llama.cpp executable from the
+Qwen4 runtime lock. The desktop authenticates the app seal and worker digest.
+Model setup remains gated separately from chat selection.
+
+AppCore resolves a complete registered bundle, opens four read-only descriptors
+and holds exclusive provider residency until the worker is reaped. Existing
+provider calls share an admission lock. The worker receives the descriptors
+through an anonymous socketpair and loads them in the catalogue's exact order.
+The child has no model path arguments. The channel accepts admitted token IDs,
+reports prefill and raw token pieces, and requires an explicit native terminal.
+Chat encoding and output classification live at the model adapter boundary.
+
 ### Speech model boundary
 
 `model-runtime/catalogue/speech-v1.json` and `SpeechProfile` are an independently

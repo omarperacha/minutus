@@ -1,0 +1,204 @@
+use std::{
+    error::Error,
+    fs::{self, File},
+    os::unix::fs::PermissionsExt,
+    thread,
+    time::{Duration, Instant},
+};
+
+use sha2::{Digest, Sha256};
+
+use super::{
+    PinnedQwen4Worker, Qwen4Finish, Qwen4WorkerError, Qwen4WorkerEvent,
+    protocol::{self, Generation, Header},
+};
+use crate::DownloadCancellation;
+
+fn event(kind: u8, id: u32, length: u32) -> Result<Header, Qwen4WorkerError> {
+    let mut bytes = [0; 9];
+    bytes[0] = kind;
+    bytes[1..5].copy_from_slice(&id.to_le_bytes());
+    bytes[5..].copy_from_slice(&length.to_le_bytes());
+    Header::parse(bytes)
+}
+
+#[test]
+fn native_terminal_is_explicit_and_generation_scoped() -> Result<(), Qwen4WorkerError> {
+    let mut run = Generation::new(1, 2);
+    let token = [0x24, 0, 0, 0, 0xc3];
+    assert_eq!(
+        run.accept(event(4, 1, 5)?, &token, |_| {}),
+        Err(Qwen4WorkerError::InvalidResponse)
+    );
+    assert_eq!(
+        run.accept(event(2, 2, 0)?, &[], |_| {}),
+        Err(Qwen4WorkerError::InvalidResponse)
+    );
+    assert_eq!(run.accept(event(2, 1, 0)?, &[], |_| {})?, None);
+    assert_eq!(run.accept(event(3, 1, 0)?, &[], |_| {})?, None);
+    run.accept(event(4, 1, 5)?, &token, |event| {
+        assert_eq!(
+            event,
+            Qwen4WorkerEvent::Token {
+                id: 36,
+                piece: &[0xc3]
+            }
+        );
+    })?;
+    assert_eq!(
+        run.accept(event(5, 1, 5)?, &[0, 2, 0, 0, 0], |_| {}),
+        Err(Qwen4WorkerError::InvalidResponse)
+    );
+    assert_eq!(
+        run.accept(event(5, 1, 5)?, &[0, 1, 0, 0, 0], |_| {})?,
+        Some(Qwen4Finish::EndOfGeneration)
+    );
+    assert_eq!(
+        run.accept(event(5, 1, 5)?, &[0, 1, 0, 0, 0], |_| {}),
+        Err(Qwen4WorkerError::InvalidResponse)
+    );
+    Ok(())
+}
+
+#[test]
+fn native_admission_and_frame_boundaries_fail_before_allocation() {
+    assert!(protocol::request(1, &vec![1; 32767], 1).is_ok());
+    assert_eq!(
+        protocol::request(1, &vec![1; 32768], 1),
+        Err(Qwen4WorkerError::InvalidAdmission)
+    );
+    assert_eq!(
+        protocol::request(1, &[1], 4097),
+        Err(Qwen4WorkerError::InvalidAdmission)
+    );
+    assert!(event(4, 1, 32772).is_ok());
+    assert_eq!(event(4, 1, 32773), Err(Qwen4WorkerError::InvalidResponse));
+    assert_eq!(event(5, 0, 5), Err(Qwen4WorkerError::InvalidResponse));
+}
+
+struct Fixture {
+    directory: tempfile::TempDir,
+    executable: std::path::PathBuf,
+    pinned: PinnedQwen4Worker,
+}
+
+impl Fixture {
+    fn worker(body: &str) -> Result<Self, Box<dyn Error>> {
+        let directory = tempfile::tempdir()?;
+        let executable = directory.path().canonicalize()?.join("fixture-worker");
+        fs::write(&executable, body)?;
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+        let pinned = PinnedQwen4Worker::for_test(
+            executable.clone(),
+            format!("{:x}", Sha256::digest(body.as_bytes())),
+        );
+        Ok(Self {
+            directory,
+            executable,
+            pinned,
+        })
+    }
+
+    fn files(&self) -> Result<[File; 4], Box<dyn Error>> {
+        let file = self.directory.path().join("fixture");
+        fs::write(&file, b"GGUF fixture")?;
+        Ok([
+            File::open(&file)?,
+            File::open(&file)?,
+            File::open(&file)?,
+            File::open(&file)?,
+        ])
+    }
+}
+
+#[test]
+fn a_changed_executable_cannot_spawn() -> Result<(), Box<dyn Error>> {
+    let fixture = Fixture::worker("#!/bin/sh\nexit 0\n")?;
+    fs::write(&fixture.executable, "#!/bin/sh\nexit 1\n")?;
+    let result = fixture
+        .pinned
+        .start(&fixture.files()?, &DownloadCancellation::new());
+    assert!(matches!(result, Err(Qwen4WorkerError::Unavailable)));
+    fs::remove_file(&fixture.executable)?;
+    let result = fixture
+        .pinned
+        .start(&fixture.files()?, &DownloadCancellation::new());
+    assert!(matches!(result, Err(Qwen4WorkerError::Unavailable)));
+    Ok(())
+}
+
+#[test]
+fn cancelled_native_startup_cannot_publish_readiness() -> Result<(), Box<dyn Error>> {
+    let fixture = Fixture::worker(
+        "#!/bin/sh\n/bin/dd bs=4 count=1 of=/dev/null 2>/dev/null\nwhile :; do :; done\n",
+    )?;
+    let cancel = DownloadCancellation::new();
+    let signal = cancel.clone();
+    let observer = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(60));
+        signal.cancel();
+    });
+    let start = Instant::now();
+    let result = fixture.pinned.start(&fixture.files()?, &cancel);
+    assert!(matches!(result, Err(Qwen4WorkerError::Cancelled)));
+    assert!(start.elapsed() < Duration::from_secs(3));
+    assert!(observer.join().is_ok());
+    Ok(())
+}
+
+#[test]
+fn worker_eof_during_prefill_cannot_complete_a_generation() -> Result<(), Box<dyn Error>> {
+    let fixture = Fixture::worker(
+        "#!/bin/sh\n\
+        /bin/dd bs=4 count=1 of=/dev/null 2>/dev/null\n\
+        printf '\\001\\000\\000\\000\\000\\004\\000\\000\\000\\000\\200\\000\\000'\n\
+        /bin/dd bs=17 count=1 of=/dev/null 2>/dev/null\n\
+        printf '\\002\\001\\000\\000\\000\\000\\000\\000\\000'\n\
+        exit 17\n",
+    )?;
+    let cancel = DownloadCancellation::new();
+    let mut worker = fixture.pinned.start(&fixture.files()?, &cancel)?;
+    let mut events = 0;
+    assert_eq!(
+        worker.generate(&[1], 1, &cancel, |event| {
+            assert_eq!(event, Qwen4WorkerEvent::PrefillStarted);
+            events += 1;
+        }),
+        Err(Qwen4WorkerError::WorkerFailed)
+    );
+    assert_eq!(events, 1);
+    assert_eq!(
+        worker.generate(&[1], 1, &cancel, |_| {}),
+        Err(Qwen4WorkerError::Unavailable)
+    );
+    Ok(())
+}
+
+#[test]
+fn cancelling_a_silent_worker_reaps_without_a_new_frame() -> Result<(), Box<dyn Error>> {
+    let fixture = Fixture::worker(
+        "#!/bin/sh\n\
+        /bin/dd bs=4 count=1 of=/dev/null 2>/dev/null\n\
+        printf '\\001\\000\\000\\000\\000\\004\\000\\000\\000\\000\\200\\000\\000'\n\
+        trap '' TERM\n\
+        while :; do :; done\n",
+    )?;
+    let mut worker = fixture
+        .pinned
+        .start(&fixture.files()?, &DownloadCancellation::new())?;
+    let cancel = DownloadCancellation::new();
+    let signal = cancel.clone();
+    let observed = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        signal.cancel();
+    });
+    let start = Instant::now();
+    assert_eq!(
+        worker.generate(&[1], 1, &cancel, |_| {}),
+        Err(Qwen4WorkerError::Cancelled)
+    );
+    assert!(start.elapsed() < Duration::from_secs(3));
+    assert!(observed.join().is_ok());
+    assert!(worker.retire().is_ok());
+    Ok(())
+}

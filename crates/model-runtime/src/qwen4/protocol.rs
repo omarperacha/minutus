@@ -1,0 +1,177 @@
+use super::Qwen4WorkerError as Failure;
+
+pub(super) const HANDSHAKE: [u8; 4] = *b"QW4\x01";
+pub(super) const FRAME_HEADER: usize = 9;
+pub(super) const MAX_PIECE: usize = 32 * 1024;
+const MAX_OUTPUT_TOKENS: u32 = 4096;
+const MAX_STREAM_BYTES: usize = 16 * 1024 * 1024;
+const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Exact context capacity used by the first native profile.
+pub const QWEN4_CONTEXT_TOKENS: u32 = 32768;
+
+/// Raw worker events, before Qwen4 message or reasoning classification.
+#[derive(Debug, Eq, PartialEq)]
+pub enum Qwen4WorkerEvent<'a> {
+    /// Native prompt evaluation has begun.
+    PrefillStarted,
+    /// Native prompt evaluation has finished.
+    PrefillFinished,
+    /// Model-emitted token ID and raw piece bytes. A piece can split UTF-8.
+    Token {
+        /// Native vocabulary ID.
+        id: u32,
+        /// Byte sequence for the token.
+        piece: &'a [u8],
+    },
+}
+
+/// An explicit native terminal, after the host validates its count and sequence.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Qwen4Finish {
+    /// A model-native end-of-generation token was sampled.
+    EndOfGeneration,
+    /// The admission's output allowance was exhausted.
+    OutputLimit,
+}
+
+/// Validates the session's token budget before loading a large native process.
+/// # Errors
+/// Rejects empty prompts and inputs outside the fixed context and output limits.
+pub fn validate_admission(prompt_tokens: usize, output: u32) -> Result<(), Failure> {
+    let count = u32::try_from(prompt_tokens).map_err(|_| Failure::InvalidAdmission)?;
+    if count == 0
+        || !(1..=MAX_OUTPUT_TOKENS).contains(&output)
+        || count > QWEN4_CONTEXT_TOKENS - output
+    {
+        return Err(Failure::InvalidAdmission);
+    }
+    Ok(())
+}
+
+pub(super) fn request(id: u32, tokens: &[u32], output: u32) -> Result<Vec<u8>, Failure> {
+    validate_admission(tokens.len(), output)?;
+    let count = u32::try_from(tokens.len()).map_err(|_| Failure::InvalidAdmission)?;
+    let mut request = Vec::with_capacity(13 + tokens.len() * 4);
+    request.push(1);
+    for value in [id, count, output]
+        .into_iter()
+        .chain(tokens.iter().copied())
+    {
+        request.extend(value.to_le_bytes());
+    }
+    Ok(request)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct Header {
+    pub(super) kind: u8,
+    pub(super) id: u32,
+    pub(super) length: usize,
+}
+
+impl Header {
+    pub(super) fn parse(buffer: [u8; FRAME_HEADER]) -> Result<Self, Failure> {
+        let kind = buffer[0];
+        let id = word(&buffer[1..5])?;
+        let length = word(&buffer[5..])? as usize;
+        if !match kind {
+            1 => id == 0 && length == 4,
+            2 | 3 => id != 0 && length == 0,
+            4 => id != 0 && (4..=MAX_PIECE + 4).contains(&length),
+            5 => id != 0 && length == 5,
+            _ => false,
+        } {
+            return Err(Failure::InvalidResponse);
+        }
+        Ok(Self { kind, id, length })
+    }
+}
+
+pub(super) fn word(bytes: &[u8]) -> Result<u32, Failure> {
+    bytes
+        .try_into()
+        .map(u32::from_le_bytes)
+        .map_err(|_| Failure::InvalidResponse)
+}
+
+#[derive(PartialEq, Eq)]
+enum Phase {
+    Waiting,
+    Prefill,
+    Decoding,
+    Finished,
+}
+
+pub(super) struct Generation {
+    id: u32,
+    limit: u32,
+    phase: Phase,
+    count: u32,
+    received: usize,
+    output: usize,
+}
+
+impl Generation {
+    pub(super) const fn new(id: u32, limit: u32) -> Self {
+        Self {
+            id,
+            limit,
+            phase: Phase::Waiting,
+            count: 0,
+            received: 0,
+            output: 0,
+        }
+    }
+
+    pub(super) fn accept(
+        &mut self,
+        header: Header,
+        payload: &[u8],
+        mut emit: impl FnMut(Qwen4WorkerEvent<'_>),
+    ) -> Result<Option<Qwen4Finish>, Failure> {
+        if header.id != self.id || header.length != payload.len() {
+            return Err(Failure::InvalidResponse);
+        }
+        self.received += FRAME_HEADER + payload.len();
+        if self.received > MAX_STREAM_BYTES {
+            return Err(Failure::InvalidResponse);
+        }
+        match (&self.phase, header.kind) {
+            (Phase::Waiting, 2) => {
+                self.phase = Phase::Prefill;
+                emit(Qwen4WorkerEvent::PrefillStarted);
+            }
+            (Phase::Prefill, 3) => {
+                self.phase = Phase::Decoding;
+                emit(Qwen4WorkerEvent::PrefillFinished);
+            }
+            (Phase::Decoding, 4) => {
+                let (id, piece) = payload.split_at(4);
+                self.count += 1;
+                self.output += piece.len();
+                if self.count > self.limit || self.output > MAX_OUTPUT_BYTES {
+                    return Err(Failure::InvalidResponse);
+                }
+                emit(Qwen4WorkerEvent::Token {
+                    id: word(id)?,
+                    piece,
+                });
+            }
+            (Phase::Decoding, 5) => {
+                if word(&payload[1..])? != self.count {
+                    return Err(Failure::InvalidResponse);
+                }
+                let finish = match payload[0] {
+                    0 if self.count < self.limit => Qwen4Finish::EndOfGeneration,
+                    1 if self.count == self.limit => Qwen4Finish::OutputLimit,
+                    _ => return Err(Failure::InvalidResponse),
+                };
+                self.phase = Phase::Finished;
+                return Ok(Some(finish));
+            }
+            _ => return Err(Failure::InvalidResponse),
+        }
+        Ok(None)
+    }
+}

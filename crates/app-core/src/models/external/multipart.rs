@@ -76,6 +76,36 @@ impl AppCore {
         Ok(load(&weights, &exact_path(projector)?))
     }
 
+    #[cfg(unix)]
+    pub(in crate::models) fn open_multipart_worker_files(
+        &self,
+        model: &ModelManifest,
+    ) -> Result<[std::fs::File; 4], AppCoreError> {
+        if model.multipart().is_none() {
+            return Err(ExternalModelError::Unsupported.into());
+        }
+        let registration = self
+            .external_registration(model)?
+            .ok_or(ExternalModelError::Unavailable)?;
+        require_available(external_state(
+            model,
+            &registration,
+            self.external_model_access.as_ref(),
+        ))?;
+        let [first, second, third, projector] = registration.files.as_slice() else {
+            return Err(ExternalModelError::Unavailable.into());
+        };
+        let open = |file: &app_storage::ExternalModelFile| {
+            model_runtime::qwen4::open_registered_file(
+                Path::new(&file.path),
+                file.bytes,
+                &file.modified_nanos,
+            )
+            .map_err(|_| ExternalModelError::Unavailable)
+        };
+        Ok([open(first)?, open(second)?, open(third)?, open(projector)?])
+    }
+
     pub(super) fn remove_multipart_downloads(
         &self,
         model: &ModelManifest,

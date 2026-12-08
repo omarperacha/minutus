@@ -15,6 +15,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     verify_release_computation_runner()?;
     verify_release_ollama_payload()?;
     verify_release_whisper_helper()?;
+    verify_release_qwen4_worker()?;
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
         tauri_build::AppManifest::new().commands(&[
             "wallet_state",
@@ -113,11 +114,32 @@ fn watch_runtime_sources() {
     println!("cargo:rerun-if-changed=computation-runtime.lock");
     println!("cargo:rerun-if-changed=speech-runtime/runtime.lock");
     println!("cargo:rerun-if-changed=WhisperHelper.entitlements.plist");
+    println!("cargo:rerun-if-changed=Qwen4Worker.entitlements.plist");
+    println!("cargo:rerun-if-changed=qwen4-runtime");
+    println!("cargo:rerun-if-changed=binaries/minutus-qwen4-worker-aarch64-apple-darwin");
+    println!("cargo:rerun-if-changed=binaries/minutus-qwen4-worker-aarch64-apple-darwin.sha256");
+    println!("cargo:rerun-if-changed=../scripts/qwen4");
+    println!("cargo:rerun-if-changed=../scripts/qwen4_worker.py");
     println!("cargo:rerun-if-changed=Info.plist");
     println!("cargo:rerun-if-changed=../scripts/asr/helper.cpp");
     println!("cargo:rerun-if-changed=../scripts/asr/CMakeLists.txt");
     println!("cargo:rerun-if-changed=../scripts/asr/build_helper.py");
     println!("cargo:rerun-if-changed=../scripts/asr/stage_helper.py");
+}
+
+fn verify_release_qwen4_worker() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::var_os("PROFILE").as_deref() != Some(std::ffi::OsStr::new("release"))
+        || std::env::var_os("CARGO_CFG_TARGET_OS").as_deref() != Some(std::ffi::OsStr::new("macos"))
+    {
+        return Ok(());
+    }
+    let target = std::env::var("TARGET")?;
+    if target != "aarch64-apple-darwin" {
+        return Err("the native Qwen4 package requires Apple Silicon".into());
+    }
+    let worker = std::path::Path::new("binaries").join(format!("minutus-qwen4-worker-{target}"));
+    verify_regular_digest(&worker)?;
+    verify_arm64(&worker)
 }
 
 fn verify_release_whisper_helper() -> Result<(), Box<dyn std::error::Error>> {

@@ -14,6 +14,8 @@ SCRIPT_DIRECTORY=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPOSITORY_ROOT=$(CDPATH= cd -- "$SCRIPT_DIRECTORY/.." && pwd)
 BROKER="$CONTENTS/MacOS/zeta-computation-broker"
 WHISPER_HELPER="$CONTENTS/MacOS/zeta-whisper-helper"
+QWEN4_WORKER="$CONTENTS/MacOS/minutus-qwen4-worker"
+QWEN4_RUNTIME="$CONTENTS/Resources/qwen4-runtime"
 XPC_SERVICE="$CONTENTS/XPCServices/com.flowzed.zeta.computation-service.xpc"
 SERVICE_EXECUTABLE="$XPC_SERVICE/Contents/MacOS/zeta-computation-service"
 RUNNER="$XPC_SERVICE/Contents/MacOS/zeta-computation-runner"
@@ -34,6 +36,11 @@ for required in \
   "$CONTENTS/MacOS/zeta-desktop" \
   "$CONTENTS/MacOS/zeta-tokenizer" \
   "$WHISPER_HELPER" \
+  "$QWEN4_WORKER" \
+  "$QWEN4_RUNTIME/runtime.lock.json" \
+  "$QWEN4_RUNTIME/worker.signed.sha256" \
+  "$QWEN4_RUNTIME/LICENSE.llama.cpp" \
+  "$QWEN4_RUNTIME/NOTICE" \
   "$BROKER" \
   "$SERVICE_EXECUTABLE" \
   "$RUNNER" \
@@ -60,6 +67,29 @@ if [ "$SPEECH_PATH" != "MacOS/zeta-whisper-helper" ] || \
   [ ${#SPEECH_DIGEST} -ne 64 ] || \
   [ "$SPEECH_DIGEST" != "$(shasum -a 256 "$WHISPER_HELPER" | awk '{print $1}')" ]; then
   echo "The signed Whisper helper differs from its sealed digest." >&2
+  exit 1
+fi
+
+read -r QWEN4_DIGEST QWEN4_PATH < "$QWEN4_RUNTIME/worker.signed.sha256"
+if [ "$QWEN4_PATH" != "MacOS/minutus-qwen4-worker" ] || \
+  [ "$QWEN4_DIGEST" != "$(shasum -a 256 "$QWEN4_WORKER" | awk '{print $1}')" ]; then
+  echo "The signed Qwen4 worker differs from its sealed digest." >&2
+  exit 1
+fi
+if ! codesign --display --verbose=4 "$QWEN4_WORKER" 2>&1 | \
+  grep -q '^Identifier=com.flowzed.minutus.qwen4-worker$'; then
+  echo "The Qwen4 worker identity differs from reviewed policy." >&2
+  exit 1
+fi
+QWEN4_ENTITLEMENTS=$(codesign --display --entitlements :- "$QWEN4_WORKER" 2>/dev/null)
+for entitlement in com.apple.security.app-sandbox com.apple.security.inherit; do
+  if ! printf '%s' "$QWEN4_ENTITLEMENTS" | grep -q "$entitlement"; then
+    echo "The Qwen4 worker cannot inherit the application sandbox." >&2
+    exit 1
+  fi
+done
+if [ "$(printf '%s' "$QWEN4_ENTITLEMENTS" | awk -F'<key>' '{ count += NF - 1 } END { print count }')" -ne 2 ]; then
+  echo "The Qwen4 worker entitlement set differs from reviewed policy." >&2
   exit 1
 fi
 
