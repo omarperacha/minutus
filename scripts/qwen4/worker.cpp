@@ -6,8 +6,10 @@
 #include "ggml-backend.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <memory>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -21,13 +23,14 @@ using Projector = std::unique_ptr<mtmd_context, decltype(&mtmd_free)>;
 using Batch = std::unique_ptr<llama_batch_ext, decltype(&llama_batch_ext_free)>;
 using Sampler = std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)>;
 
-Model load_model(const ModelFiles & files, ggml_backend_dev_t * devices) {
+Model load_model(const ModelFiles & files, ggml_backend_dev_t * devices, bool vocab_only = false) {
     const std::array<std::string, 3> names{files.path(0), files.path(1), files.path(2)};
     const char * paths[]{names[0].c_str(), names[1].c_str(), names[2].c_str()};
     auto parameters = llama_model_default_params();
     parameters.devices = devices;
     parameters.n_gpu_layers = -1;
     parameters.strict_splits = true;
+    parameters.vocab_only = vocab_only;
     parameters.load_mode = LLAMA_LOAD_MODE_MMAP;
     parameters.lazy_mode = LLAMA_LAZY_MODE_AUTO;
     return {llama_model_load_from_splits(paths, 3, parameters), llama_model_free};
@@ -159,13 +162,56 @@ void serve(llama_context * context, const llama_vocab * vocab, mtmd_context * pr
     }
 }
 
+void ready() {
+    std::array<uint8_t, 4> capacity{};
+    put_u32(capacity.data(), context_tokens);
+    emit(Event::Ready, 0, capacity.data(), capacity.size());
+}
+
+int count_output(const ModelFiles & files) {
+    ggml_backend_dev_t cpu_only[]{nullptr};
+    const auto model = load_model(files, cpu_only, true);
+    if (!model) {
+        return 1;
+    }
+    ready();
+    std::array<uint8_t, 9> request{};
+    read_exact(request.data(), request.size());
+    const auto id = read_u32(request.data() + 1);
+    const auto bytes = read_u32(request.data() + 5);
+    if (request[0] != 4 || id != 1 || bytes == 0 || bytes > max_report_bytes) {
+        return 1;
+    }
+    std::string text(bytes, '\0');
+    read_exact(text.data(), text.size());
+    const auto count = -static_cast<int64_t>(llama_tokenize(llama_model_get_vocab(model.get()),
+        text.data(), static_cast<int32_t>(bytes), nullptr, 0, false, false));
+    if (count <= 0 || count > bytes) {
+        return 1;
+    }
+    std::array<uint8_t, 4> result{};
+    put_u32(result.data(), static_cast<uint32_t>(count));
+    emit(Event::Counted, id, result.data(), result.size());
+    return 0;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char ** argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "--protocol-version") {
+            return std::printf("%u\n", static_cast<unsigned>(protocol_version)) > 0 ? 0 : 1;
+        }
+        const bool count_only = argc == 2 && std::string_view(argv[1]) == "--count-output";
+        if (argc != 1 && !count_only) {
+            return 1;
+        }
         ModelFiles files;
         files.receive();
         std::thread(watch_host).detach();
+        if (count_only) {
+            return count_output(files);
+        }
         llama_backend_init();
         auto * metal = ggml_backend_dev_by_name("MTL0");
         if (!metal) {
@@ -194,9 +240,7 @@ int main() {
         if (!projector || !mtmd_support_vision(projector.get())) {
             return 1;
         }
-        std::array<uint8_t, 4> capacity{};
-        put_u32(capacity.data(), context_tokens);
-        emit(Event::Ready, 0, capacity.data(), capacity.size());
+        ready();
         serve(context.get(), llama_model_get_vocab(model.get()), projector.get());
         return 0;
     } catch (const std::exception &) {

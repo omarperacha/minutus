@@ -68,6 +68,7 @@ pub use tokenizer::{ExactTokenizer, TokenizerError};
 
 pub use external::{
     ExternalFileVerification, ExternalModelError, external_file_stamp, link_external_blob,
-    register_external_glimmer_metadata, register_external_qwen_metadata, unlink_external_blob,
-    unregister_external_model_metadata, verify_external_file,
+    open_verified_model_file, register_external_glimmer_metadata, register_external_qwen_metadata,
+    unlink_external_blob, unregister_external_model_metadata, verify_external_file,
+    verify_external_model_descriptor,
 };

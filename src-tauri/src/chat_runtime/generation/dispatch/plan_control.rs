@@ -574,6 +574,16 @@ pub(in crate::chat_runtime::generation) fn terminal_without_tool_calls(
             GenerationFailureCategory::OrchestrationPhase,
         ));
     }
+    if generated.qwen4_answer_exhausted() {
+        return Some(terminal_error(
+            IpcError {
+                code: IpcErrorCode::Internal,
+                message: "The local model reached its output limit before writing an answer. You can try again.".to_owned(),
+                retryable: true,
+            },
+            GenerationFailureCategory::Inference,
+        ));
+    }
     Some(ChatTerminal::Final {
         reasoning: (!generated.reasoning.is_empty())
             .then(|| std::mem::take(&mut generated.reasoning)),

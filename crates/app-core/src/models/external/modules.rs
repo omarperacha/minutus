@@ -5,6 +5,7 @@ use ipc_types::{CatalogueModule, ModelModuleSource, ModelRegistrationState, Mode
 use model_runtime::{
     CompanionKind, DownloadCancellation, DownloadProgress, ExternalModelError, InferenceBackend,
     ModelArtifact, ModelKey, ModelManifest, external_file_stamp, verify_external_file,
+    verify_external_model_descriptor,
 };
 use std::{
     path::{Path, PathBuf},
@@ -121,6 +122,9 @@ impl AppCore {
         let mut file = verified_file(artifact, path, |bytes| {
             progress(bytes, artifact.installed_bytes());
         })?;
+        if model.multipart().is_none() {
+            file.file_identity = None;
+        }
         file.access_bookmark = access_bookmark;
         let already_registered = self
             .external_registration(model)?
@@ -261,6 +265,31 @@ impl AppCore {
         if cancellation.is_cancelled() {
             return Err(model_runtime::DownloadError::Cancelled.into());
         }
+        // A managed rename changes ctime. Bind the receipt to the installed
+        // descriptor with a fresh digest while this setup operation owns the bundle.
+        let file_identity = if model.multipart().is_some() {
+            let (_, verified) =
+                verify_external_model_descriptor(artifact, downloaded.path(), |_| {}, cancellation)
+                    .map_err(|error| match error {
+                        ExternalModelError::Cancelled => {
+                            model_runtime::DownloadError::Cancelled.into()
+                        }
+                        other => AppCoreError::from(other),
+                    })?;
+            if verified.modified_nanos != modified_nanos {
+                return Err(ExternalModelError::Changed.into());
+            }
+            Some(
+                verified
+                    .file_identity
+                    .ok_or(ExternalModelError::Unsupported)?,
+            )
+        } else {
+            None
+        };
+        if cancellation.is_cancelled() {
+            return Err(model_runtime::DownloadError::Cancelled.into());
+        }
         self.publish_module(
             model,
             ExternalModelFile {
@@ -269,6 +298,8 @@ impl AppCore {
                 sha256: downloaded.sha256().to_owned(),
                 bytes,
                 modified_nanos,
+                file_identity,
+                verification_failed: false,
                 access_bookmark: None,
             },
         )
@@ -308,6 +339,9 @@ impl AppCore {
                         |_| {},
                     )?;
                     retained.access_bookmark = bookmark;
+                    if model.multipart().is_none() {
+                        retained.file_identity = None;
+                    }
                 }
             }
         }
@@ -408,6 +442,8 @@ impl AppCore {
                     sha256,
                     bytes,
                     modified_nanos,
+                    file_identity: None,
+                    verification_failed: false,
                     access_bookmark: None,
                 });
             }
@@ -451,6 +487,8 @@ fn verified_file(
         sha256: artifact.sha256().to_owned(),
         bytes: artifact.installed_bytes(),
         modified_nanos: verified.modified_nanos,
+        file_identity: verified.file_identity,
+        verification_failed: false,
         access_bookmark: None,
     })
 }
@@ -459,11 +497,5 @@ fn module_state(artifact: &ModelArtifact, file: &ExternalModelFile) -> ModelRegi
     if artifact.sha256() != file.sha256 || artifact.installed_bytes() != file.bytes {
         return ModelRegistrationState::VerificationFailed;
     }
-    match external_file_stamp(Path::new(&file.path)) {
-        Err(_) => ModelRegistrationState::Unavailable,
-        Ok((bytes, modified)) if bytes != file.bytes || modified != file.modified_nanos => {
-            ModelRegistrationState::VerificationFailed
-        }
-        Ok(_) => ModelRegistrationState::Available,
-    }
+    super::availability::registered_file_state(file)
 }

@@ -34,6 +34,12 @@ case "$APPLICATION" in
     ;;
 esac
 
+QWEN4_PROTOCOL=$(/usr/bin/plutil -extract protocol raw -o - "$CONTENTS/Resources/qwen4-runtime/runtime.lock.json")
+if ! QWEN4_WORKER_PROTOCOL=$("$QWEN4_WORKER" --protocol-version) || [ "$QWEN4_WORKER_PROTOCOL" != "$QWEN4_PROTOCOL" ]; then
+  echo "The bundled Qwen4 worker protocol differs from the runtime lock. Rebuild the worker before signing." >&2
+  exit 1
+fi
+
 sign_file() {
   if [ "$IDENTITY" = "-" ]; then
     codesign --force --sign - "$1"

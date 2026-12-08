@@ -22,6 +22,50 @@ mod tests;
 pub(crate) struct ChatPromptScope<'a> {
     pub(crate) activity: Option<&'a Arc<ChatActivityLease>>,
     pub(crate) cancellation: Option<&'a AtomicBool>,
+    pub(crate) answer_recovery_output_limit: Option<u32>,
+}
+
+impl ChatPromptScope<'_> {
+    fn bind_answer_recovery(
+        mut self,
+        recovery: Option<(&str, u32)>,
+        binding: &GenerationBinding,
+        tools: &[PromptToolDefinition],
+        maximum_output_tokens: u32,
+    ) -> Result<Self, AppCoreError> {
+        if let Some((expected, limit)) = recovery {
+            if self.activity.is_none()
+                || !tools.is_empty()
+                || !(2..=maximum_output_tokens).contains(&limit)
+                || binding.adapter() != ModelAdapterKind::Qwen4Native
+                || binding.identity_sha256() != expected
+            {
+                return Err(InferenceError::ProfileBindingMismatch.into());
+            }
+            self.answer_recovery_output_limit = Some(limit);
+        }
+        Ok(self)
+    }
+
+    fn prompt_budget(
+        self,
+        ledger: Option<&ExecutionLedger>,
+        profile: ExecutionProfileDecision,
+        adapter: ModelAdapterKind,
+        maximum_output_tokens: u32,
+    ) -> (ExecutionRoundBudget, u64, ReasoningStrength) {
+        let (budget, final_response) = selected_round_budget(
+            ledger,
+            profile,
+            maximum_output_tokens,
+            self.answer_recovery_output_limit,
+        );
+        let strength = self.answer_recovery_output_limit.map_or_else(
+            || provider_reasoning_strength(adapter, profile),
+            |_| ReasoningStrength::Disabled,
+        );
+        (budget, final_response, strength)
+    }
 }
 
 struct WorkingPromptContext<'a> {
@@ -99,7 +143,7 @@ fn prepare_provider_prompt(
     binding: &GenerationBinding,
     continuation: Option<&crate::ChatPromptContinuation>,
     request_scope: (&str, &Conversation),
-    #[cfg_attr(not(unix), allow(unused_variables))] activity: Option<&Arc<ChatActivityLease>>,
+    #[cfg_attr(not(unix), allow(unused_variables))] scope: ChatPromptScope<'_>,
 ) -> Result<(PreparedChatPrompt, Option<crate::ChatPromptContinuation>), AppCoreError> {
     match binding.adapter() {
         ModelAdapterKind::GlimmerAtem => Ok((
@@ -124,10 +168,13 @@ fn prepare_provider_prompt(
                 continue_native_prompt(&mut request, identity, asset_ids, continuation)?;
             #[cfg(unix)]
             if binding.adapter() == ModelAdapterKind::Qwen4Native {
-                return Ok((
-                    PreparedChatPrompt::Qwen4(crate::Qwen4Prompt::new(request, activity)),
-                    Some(continuation),
-                ));
+                let prompt = crate::Qwen4Prompt::new(request, scope.activity);
+                let prompt = if scope.answer_recovery_output_limit.is_some() {
+                    prompt.for_answer_only_recovery()
+                } else {
+                    prompt
+                };
+                return Ok((PreparedChatPrompt::Qwen4(prompt), Some(continuation)));
             }
             if binding.adapter() == ModelAdapterKind::Qwen4Native {
                 return Err(AppCoreError::UnsupportedConversationContent);
@@ -141,20 +188,23 @@ fn selected_round_budget(
     ledger: Option<&ExecutionLedger>,
     execution_profile: ExecutionProfileDecision,
     maximum_output_tokens: u32,
+    answer_recovery_output_limit: Option<u32>,
 ) -> (ExecutionRoundBudget, u64) {
     let default_final_response = u64::from(maximum_output_tokens)
         .saturating_sub(u64::from(maximum_output_tokens / 4).max(1));
     let final_response_reserve = ledger.map_or(default_final_response, |ledger| {
         ledger.budgets().final_response_tokens
     });
-    (
-        execution_round_budget(
-            execution_profile,
-            maximum_output_tokens,
-            final_response_reserve,
-        ),
-        default_final_response,
-    )
+    let mut budget = execution_round_budget(
+        execution_profile,
+        maximum_output_tokens,
+        final_response_reserve,
+    );
+    if let Some(limit) = answer_recovery_output_limit {
+        budget.output_tokens = budget.output_tokens.min(limit);
+        budget.final_answer_output_override = budget.output_tokens > budget.profile_output_tokens;
+    }
+    (budget, default_final_response)
 }
 
 impl AppCore {
@@ -390,7 +440,7 @@ impl AppCore {
             presentation,
             ChatPromptScope {
                 cancellation,
-                activity: None,
+                ..ChatPromptScope::default()
             },
             context_tokens_override,
             continuation,
@@ -432,6 +482,7 @@ impl AppCore {
             ChatPromptScope {
                 activity: Some(activity),
                 cancellation: Some(activity.cancellation_flag()),
+                ..ChatPromptScope::default()
             },
             context_tokens_override,
             continuation,
@@ -462,11 +513,19 @@ impl AppCore {
         {
             return Err(InferenceError::Cancelled.into());
         }
-        let continuation = continuation.filter(|value| value.has_history());
         let selection = self
             .conversation_model(&conversation.id)?
             .ok_or(AppCoreError::InstalledModelNotFound)?;
         let profile = self.inference_profile_for_selection(&selection, context_tokens_override)?;
+        let scope = scope.bind_answer_recovery(
+            orchestration.answer_recovery(),
+            profile.binding(),
+            &tools,
+            maximum_output_tokens,
+        )?;
+        // Rebuild from selected evidence without replaying capsules from tool-capable rounds.
+        let continuation = continuation
+            .filter(|value| scope.answer_recovery_output_limit.is_none() && value.has_history());
         let working = working_context::continuity::prepare(self, conversation)?;
         let prepare = |working: &working_context::WorkingConversation,
                        compact_completed_exchanges,
@@ -581,10 +640,12 @@ impl AppCore {
             scope,
         )?;
         let ledger = working_context::semantic::fresh_ledger(self, conversation)?;
-        let reasoning_strength =
-            provider_reasoning_strength(profile.binding().adapter(), execution_profile);
-        let (budget, default_final_response) =
-            selected_round_budget(ledger.as_ref(), execution_profile, maximum_output_tokens);
+        let (budget, default_final_response, reasoning_strength) = scope.prompt_budget(
+            ledger.as_ref(),
+            execution_profile,
+            profile.binding().adapter(),
+            maximum_output_tokens,
+        );
         let rich_evidence = working_context::rich_evidence::prompt_checkpoint(
             self,
             conversation,
@@ -633,7 +694,7 @@ impl AppCore {
             profile.binding(),
             continuation,
             (generation_id, conversation),
-            scope.activity,
+            scope,
         )?;
         let (admitted_prompt_tokens, rendered_provider_prompt, prompt_preparation_timing) = self
             .admit_chat_prompt(
@@ -777,7 +838,10 @@ impl AppCore {
         let mut messages = Vec::with_capacity(working.message_range().len().saturating_add(1));
         let system_content =
             working_system_content(conversation, current_date, adapter, orchestration.as_ref())?;
-        if let Some(ledger) = ledger {
+        let answer_recovery = orchestration
+            .as_ref()
+            .is_some_and(|context| context.answer_recovery().is_some());
+        if let Some(ledger) = ledger.filter(|_| !answer_recovery) {
             let encoded = serde_json::to_string(ledger)
                 .map_err(|_| WorkingContextError::InvalidCheckpoint)?;
             host_tail.push(format!(
@@ -800,7 +864,7 @@ impl AppCore {
             compact_completed_exchanges,
             uses_native_history(adapter),
         );
-        if omitted_history > 0 {
+        if omitted_history > 0 && !answer_recovery {
             host_tail.push("\n<context_pressure_projection trust=\"host\">Older completed tool exchanges may be omitted from this projection. User dialogue, the current accepted plan, recent native pairs and the latest image producer remain selected. This does not change stored history, permissions or outcomes. Use the advertised scoped recall and its selection manifest for any needed omitted result; do not guess missing content.</context_pressure_projection>".to_owned());
         }
         append_selection_manifest(&mut host_tail, &tools, conversation, &history_source)?;
@@ -819,7 +883,7 @@ impl AppCore {
         if let Some(marker) = presentation.marker() {
             host_tail.push(marker.to_owned());
         }
-        if !asset_ids.is_empty() {
+        if !asset_ids.is_empty() && !answer_recovery {
             host_tail.push(
                 "\n<rich_input_policy trust=\"host\">Direct rich evidence is attached to this round. Put extracted values directly in the appropriate structured consumer arguments; a duplicate prose transcription is not required. orchestration.complete_stage acknowledges only the currently named stage when you judge its doneWhen satisfied; it may be called alone and never requires an immediate consumer. Supporting task tools remain available regardless of the advisory cursor. Preserve source associations and uncertainties where relevant. Image delivery and model extraction do not establish authority or a verified outcome.</rich_input_policy>"
                     .to_owned(),

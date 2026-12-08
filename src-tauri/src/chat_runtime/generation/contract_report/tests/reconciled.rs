@@ -177,6 +177,116 @@ fn actual_evidence_round_final_decision_uses_ordinary_final_output_admission() -
     Ok(())
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+#[ignore = "requires a qualified worker and a reopened Qwen4 registration"]
+fn qwen4_direct_and_after_model_reports_use_the_same_verified_output() -> TestResult {
+    use agent_core::{ExecutionProfile, ExecutionWorkKind};
+    use model_runtime::qwen4::PinnedQwen4Worker;
+    use std::{fs, path::Path};
+
+    let inputs: [String; 4] = serde_json::from_str(&std::env::var("MINUTUS_QW4_REPORT_FIXTURE")?)?;
+    let [receipt, worker, digest, ollama] = inputs;
+    let directory = tempfile::tempdir()?;
+    // The fixture database contains receipts only. Model files stay in place.
+    fs::copy(receipt, directory.path().join("zeta.sqlite3"))?;
+    let core =
+        AppCore::initialize_with_bundled_ollama(directory.path(), ollama, Path::new(&worker))?
+            .with_qwen4_worker(PinnedQwen4Worker::new(worker, &digest)?);
+    let model = core
+        .model_catalogue()
+        .models()
+        .iter()
+        .find(|model| model.multipart().is_some())
+        .ok_or("missing Qwen4 catalogue entry")?;
+    let selection = ipc_types::ModelSelection {
+        model_id: model.key().id().into(),
+        model_version: model.key().version().into(),
+    };
+    let date = "2026-12-08T00:00:00Z";
+    let project = core.create_project("Native contract report fixture", date)?;
+    let conversation = core.create_project_conversation(&project.id, date)?;
+    core.with_storage(|store| store.set_conversation_model(&conversation.id, &selection))?;
+    let activity = core.begin_chat_activity()?;
+    let active = ("qwen4-contract-report-fixture", &activity);
+    let context = model.defaults().context_tokens();
+    let binding = GenerationBinding::qwen4_native(model, &digest, context).ok_or("binding")?;
+    let mut state = replay()?;
+    state.contract_report.bind(&binding, context);
+    let profile = ExecutionProfileDecision {
+        profile: ExecutionProfile::Latency,
+        work: ExecutionWorkKind::Evidence,
+        policy_version: agent_core::EXECUTION_PROFILE_POLICY_VERSION,
+        bounded_action: false,
+        bulk_arguments: false,
+    };
+    let after_model = state.contract_report.after_model_final(
+        &core,
+        &conversation,
+        &state.plan_policy,
+        &model_final(),
+        profile,
+        active,
+    );
+    assert!(
+        matches!(after_model, Some(ChatTerminal::Final { text, .. }) if text == include_str!("reconciled_report.md"))
+    );
+
+    let complete = "orchestration.complete_stage";
+    let completion = ParsedToolCall {
+        call_id: "declare-final-stage".into(),
+        recipient: complete.into(),
+        name: complete.into(),
+        arguments: std::collections::BTreeMap::new(),
+    };
+    state
+        .plan_policy
+        .complete_advisory_stage(&completion)
+        .map_err(|error| error.message)?;
+    assert!(state.plan_policy.contract_report_ready());
+    let final_profile = reporting_profile(profile);
+    let direct = state.contract_report.terminal(
+        &core,
+        &conversation,
+        &state.plan_policy,
+        final_profile,
+        active,
+    );
+    assert!(
+        matches!(direct, Some(ChatTerminal::Final { text, .. }) if text == include_str!("reconciled_report.md"))
+    );
+
+    state.contract_report.bind(&binding, context / 2);
+    assert!(
+        state
+            .contract_report
+            .terminal(
+                &core,
+                &conversation,
+                &state.plan_policy,
+                final_profile,
+                active
+            )
+            .is_none()
+    );
+    assert!(
+        state
+            .contract_report
+            .after_model_final(
+                &core,
+                &conversation,
+                &state.plan_policy,
+                &model_final(),
+                profile,
+                active
+            )
+            .is_none()
+    );
+    drop(activity);
+    core.shutdown()?;
+    Ok(())
+}
+
 #[test]
 fn reconciliation_without_its_exact_receipt_and_unchecked_goals_shape_falls_back() -> TestResult {
     for field in ["currentGoals", "canonicalAtObservation"] {

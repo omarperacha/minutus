@@ -1,16 +1,16 @@
 use std::{
     error::Error,
-    fs::{self, File},
-    os::unix::fs::PermissionsExt,
+    fs,
+    os::unix::fs::{MetadataExt as _, PermissionsExt},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, UNIX_EPOCH},
 };
 
 use sha2::{Digest, Sha256};
 
 use super::{
     PinnedQwen4Worker, Qwen4Admission, Qwen4Chat, Qwen4Effort, Qwen4Finish, Qwen4WorkerError,
-    Qwen4WorkerEvent,
+    Qwen4WorkerEvent, Qwen4WorkerMode, RegisteredModelFile, open_registered_file,
     protocol::{self, Generation, Header},
 };
 use crate::{
@@ -134,7 +134,10 @@ fn structured_prefill_waits_for_the_current_admission_receipt() -> Result<(), Bo
     ))?;
     let cancel = DownloadCancellation::new();
     for accept in [false, true] {
-        let mut worker = fixture.pinned.start(&fixture.files()?, &cancel)?;
+        let mut worker =
+            fixture
+                .pinned
+                .start(&fixture.files()?, &cancel, Qwen4WorkerMode::Inference)?;
         let mut admitted = None;
         let mut prefill = false;
         let finish = worker.generate_chat(
@@ -191,15 +194,26 @@ impl Fixture {
         })
     }
 
-    fn files(&self) -> Result<[File; 4], Box<dyn Error>> {
-        let file = self.directory.path().join("fixture");
-        fs::write(&file, b"GGUF fixture")?;
-        Ok([
-            File::open(&file)?,
-            File::open(&file)?,
-            File::open(&file)?,
-            File::open(&file)?,
-        ])
+    fn files(&self) -> Result<[RegisteredModelFile; 4], Box<dyn Error>> {
+        let path = self.directory.path().canonicalize()?.join("fixture");
+        if !path.exists() {
+            fs::write(&path, b"GGUF fixture")?;
+        }
+        let metadata = path.metadata()?;
+        let modified = metadata
+            .modified()?
+            .duration_since(UNIX_EPOCH)?
+            .as_nanos()
+            .to_string();
+        let identity = format!(
+            "{}:{}:{}:{}",
+            metadata.dev(),
+            metadata.ino(),
+            metadata.ctime(),
+            metadata.ctime_nsec()
+        );
+        let open = || open_registered_file(&path, metadata.len(), &modified, &identity);
+        Ok([open()?, open()?, open()?, open()?])
     }
 }
 
@@ -207,15 +221,55 @@ impl Fixture {
 fn a_changed_executable_cannot_spawn() -> Result<(), Box<dyn Error>> {
     let fixture = Fixture::worker("#!/bin/sh\nexit 0\n")?;
     fs::write(&fixture.executable, "#!/bin/sh\nexit 1\n")?;
-    let result = fixture
-        .pinned
-        .start(&fixture.files()?, &DownloadCancellation::new());
+    let result = fixture.pinned.start(
+        &fixture.files()?,
+        &DownloadCancellation::new(),
+        Qwen4WorkerMode::Inference,
+    );
     assert!(matches!(result, Err(Qwen4WorkerError::Unavailable)));
     fs::remove_file(&fixture.executable)?;
-    let result = fixture
-        .pinned
-        .start(&fixture.files()?, &DownloadCancellation::new());
+    let result = fixture.pinned.start(
+        &fixture.files()?,
+        &DownloadCancellation::new(),
+        Qwen4WorkerMode::Inference,
+    );
     assert!(matches!(result, Err(Qwen4WorkerError::Unavailable)));
+    Ok(())
+}
+
+#[test]
+fn tokenizer_counts_one_literal_request_and_checks_its_response_id() -> Result<(), Box<dyn Error>> {
+    let cancel = DownloadCancellation::new();
+    for (response_id, expected) in [
+        ("001", Ok(2)),
+        ("002", Err(Qwen4WorkerError::InvalidResponse)),
+    ] {
+        let fixture = Fixture::worker(&format!(
+            "#!/bin/sh\n\
+            [ \"$1\" = --count-output ] || exit 1\n\
+            /bin/dd bs=4 count=1 of=/dev/null 2>/dev/null\n\
+            printf '\\001\\000\\000\\000\\000\\004\\000\\000\\000\\000\\200\\000\\000'\n\
+            /bin/dd bs=9 count=1 of=/dev/null 2>/dev/null\n\
+            [ \"$(/bin/dd bs=3 count=1 2>/dev/null)\" = 'abc' ] || exit 1\n\
+            printf '\\010\\{response_id}\\000\\000\\000\\004\\000\\000\\000\\002\\000\\000\\000'\n"
+        ))?;
+        let mut worker =
+            fixture
+                .pinned
+                .start(&fixture.files()?, &cancel, Qwen4WorkerMode::OutputTokenizer)?;
+        assert_eq!(
+            worker.count_output(&"x".repeat(8193), &cancel),
+            Err(Qwen4WorkerError::InvalidAdmission)
+        );
+        assert_eq!(worker.count_output("abc", &cancel), expected);
+        if expected.is_ok() {
+            assert_eq!(
+                worker.count_output("abc", &cancel),
+                Err(Qwen4WorkerError::InvalidAdmission)
+            );
+        }
+        worker.retire()?;
+    }
     Ok(())
 }
 
@@ -231,7 +285,9 @@ fn cancelled_native_startup_cannot_publish_readiness() -> Result<(), Box<dyn Err
         signal.cancel();
     });
     let start = Instant::now();
-    let result = fixture.pinned.start(&fixture.files()?, &cancel);
+    let result = fixture
+        .pinned
+        .start(&fixture.files()?, &cancel, Qwen4WorkerMode::Inference);
     assert!(matches!(result, Err(Qwen4WorkerError::Cancelled)));
     assert!(start.elapsed() < Duration::from_secs(3));
     assert!(observer.join().is_ok());
@@ -249,7 +305,10 @@ fn worker_eof_during_prefill_cannot_complete_a_generation() -> Result<(), Box<dy
         exit 17\n",
     )?;
     let cancel = DownloadCancellation::new();
-    let mut worker = fixture.pinned.start(&fixture.files()?, &cancel)?;
+    let mut worker =
+        fixture
+            .pinned
+            .start(&fixture.files()?, &cancel, Qwen4WorkerMode::Inference)?;
     let mut events = 0;
     assert_eq!(
         worker.generate(&[1], 1, &cancel, |event| {
@@ -280,9 +339,11 @@ fn cancelling_a_silent_worker_reaps_without_a_new_frame() -> Result<(), Box<dyn 
         trap '' TERM\n\
         while :; do :; done\n",
     )?;
-    let mut worker = fixture
-        .pinned
-        .start(&fixture.files()?, &DownloadCancellation::new())?;
+    let mut worker = fixture.pinned.start(
+        &fixture.files()?,
+        &DownloadCancellation::new(),
+        Qwen4WorkerMode::Inference,
+    )?;
     let signal = Arc::new(AtomicBool::new(false));
     let cancel = DownloadCancellation::for_request(Arc::clone(&signal));
     let observed = thread::spawn(move || {

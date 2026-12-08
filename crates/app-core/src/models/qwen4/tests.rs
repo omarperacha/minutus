@@ -116,9 +116,13 @@ fn native_passes_reuse_the_desktop_lease_and_observe_stop_between_workers()
     let foreign = other.begin_chat_activity()?;
     let tokens = [1];
     let execute = |activity| {
-        app.with_active_qwen4_worker(&key, "request", activity, None, |worker, cancel| {
-            worker.generate(&tokens, 1, cancel, |_| {})
-        })
+        app.with_active_qwen4_worker(
+            &key,
+            ("request", activity),
+            None,
+            Qwen4WorkerMode::Inference,
+            |worker, cancel| worker.generate(&tokens, 1, cancel, |_| {}),
+        )
     };
     // With no configured executable, reaching Unavailable proves that the
     // existing desktop admission passed the foreground gate.

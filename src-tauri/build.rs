@@ -139,7 +139,27 @@ fn verify_release_qwen4_worker() -> Result<(), Box<dyn std::error::Error>> {
     }
     let worker = std::path::Path::new("binaries").join(format!("minutus-qwen4-worker-{target}"));
     verify_regular_digest(&worker)?;
-    verify_arm64(&worker)
+    verify_arm64(&worker)?;
+    let expected = std::process::Command::new("/usr/bin/plutil")
+        .args([
+            "-extract",
+            "protocol",
+            "raw",
+            "-o",
+            "-",
+            "qwen4-runtime/runtime.lock.json",
+        ])
+        .output()?;
+    let actual = std::process::Command::new(&worker)
+        .arg("--protocol-version")
+        .output()?;
+    if !expected.status.success() || !actual.status.success() || actual.stdout != expected.stdout {
+        return Err(
+            "the staged Qwen4 worker protocol differs from the runtime lock; rebuild the worker"
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 fn verify_release_whisper_helper() -> Result<(), Box<dyn std::error::Error>> {

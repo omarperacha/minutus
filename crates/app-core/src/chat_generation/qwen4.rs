@@ -18,6 +18,7 @@ pub struct Qwen4Prompt {
     request: PromptRenderRequest,
     admitted: OnceLock<Admission>,
     activity: Option<Arc<ChatActivityLease>>,
+    effort: Qwen4Effort,
 }
 
 impl Qwen4Prompt {
@@ -26,10 +27,16 @@ impl Qwen4Prompt {
         activity: Option<&Arc<ChatActivityLease>>,
     ) -> Self {
         Self {
+            effort: Qwen4Effort::for_strength(request.reasoning_strength),
             request,
             admitted: OnceLock::new(),
             activity: activity.cloned(),
         }
+    }
+
+    pub(crate) fn for_answer_only_recovery(mut self) -> Self {
+        self.effort = Qwen4Effort::Off;
+        self
     }
 }
 
@@ -42,7 +49,7 @@ struct Admission {
 }
 
 impl AppCore {
-    fn qwen4_model_for_binding(
+    pub(super) fn qwen4_model_for_binding(
         &self,
         binding: &GenerationBinding,
         context: u32,
@@ -71,8 +78,7 @@ impl AppCore {
     ) -> Result<(u64, String, PromptPreparationTiming), AppCoreError> {
         let model = self.qwen4_model_for_binding(profile.binding(), profile.context_tokens())?;
         let images = self.read_generation_images(asset_ids)?;
-        let effort = Qwen4Effort::for_strength(prompt.request.reasoning_strength);
-        let request = qwen4_request(model, &prompt.request, effort, &images)?;
+        let request = qwen4_request(model, &prompt.request, prompt.effort, &images)?;
         let occupied = self
             .count_qwen4_chat(
                 model.key(),
@@ -132,8 +138,8 @@ impl AppCore {
             request,
             admitted,
             activity,
+            effort,
         } = prompt;
-        let effort = Qwen4Effort::for_strength(request.reasoning_strength);
         let chat = qwen4_request(model, &request, effort, images)?;
         let admission = admitted
             .into_inner()

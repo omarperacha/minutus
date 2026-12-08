@@ -9,7 +9,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdout, Command, Stdio},
     thread,
-    time::{Duration, Instant, UNIX_EPOCH},
+    time::{Duration, Instant},
 };
 
 use rustix::{
@@ -22,7 +22,10 @@ use sha2::{Digest, Sha256};
 use super::{
     QWEN4_CONTEXT_TOKENS, Qwen4Admission, Qwen4Chat, Qwen4Finish, Qwen4WorkerError as Failure,
     Qwen4WorkerEvent,
-    protocol::{FRAME_HEADER, Generation, HANDSHAKE, Header, request, validate_admission, word},
+    protocol::{
+        FRAME_HEADER, Generation, HANDSHAKE, Header, MAX_REPORT_BYTES, request, validate_admission,
+        word,
+    },
 };
 use crate::DownloadCancellation;
 
@@ -34,38 +37,61 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 const REAP_DEADLINE: Duration = Duration::from_secs(3);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
-/// Opens a verified registration as a read-only descriptor without following a final symlink.
+/// A native model descriptor bound to its verification receipt.
+pub struct RegisteredModelFile {
+    file: File,
+    bytes: u64,
+    modified_nanos: String,
+    identity: String,
+}
+
+impl RegisteredModelFile {
+    fn checked(&self) -> Result<&File, Failure> {
+        crate::external::validate_model_descriptor(
+            &self.file,
+            self.bytes,
+            &self.modified_nanos,
+            Some(&self.identity),
+        )
+        .map_err(|_| Failure::Unavailable)?;
+        Ok(&self.file)
+    }
+}
+
+/// Opens a verified registration at its exact canonical path.
 ///
 /// # Errors
-/// Rejects paths that no longer match the registration's canonical path, size or stamp.
+/// Rejects an unavailable file or a descriptor that differs from the receipt.
 pub fn open_registered_file(
     path: &Path,
     bytes: u64,
     modified_nanos: &str,
-) -> Result<File, Failure> {
-    if path.canonicalize().map_err(|_| Failure::Unavailable)? != path {
-        return Err(Failure::Unavailable);
-    }
-    let descriptor = open(
-        path,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )
-    .map_err(|_| Failure::Unavailable)?;
-    let file = File::from(descriptor);
-    let metadata = file.metadata().map_err(|_| Failure::Unavailable)?;
-    let modified = metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .ok_or(Failure::Unavailable)?;
-    if !metadata.is_file()
-        || metadata.len() != bytes
-        || modified.as_nanos().to_string() != modified_nanos
+    identity: &str,
+) -> Result<RegisteredModelFile, crate::ExternalModelError> {
+    use crate::ExternalModelError;
+    if path
+        .canonicalize()
+        .map_err(|_| ExternalModelError::Unavailable)?
+        != path
     {
-        return Err(Failure::Unavailable);
+        return Err(ExternalModelError::Unavailable);
     }
-    Ok(file)
+    let file = crate::open_verified_model_file(path, bytes, modified_nanos, Some(identity))?;
+    Ok(RegisteredModelFile {
+        file,
+        bytes,
+        modified_nanos: modified_nanos.into(),
+        identity: identity.into(),
+    })
+}
+
+/// Fixed startup mode for the pinned native executable.
+#[derive(Clone, Copy)]
+pub enum Qwen4WorkerMode {
+    /// Prepares native text and image input and runs generation.
+    Inference,
+    /// Loads only the verified vocabulary to count a host-rendered answer.
+    OutputTokenizer,
 }
 
 /// Host-pinned identity of the independently built Qwen4 executable.
@@ -140,14 +166,21 @@ impl PinnedQwen4Worker {
     /// Rejects bad executable identity, failed readiness, cancellation or unconfirmed retirement.
     pub fn start(
         &self,
-        files: &[File; 4],
+        files: &[RegisteredModelFile; 4],
         cancel: &DownloadCancellation,
+        mode: Qwen4WorkerMode,
     ) -> Result<Qwen4Worker, Failure> {
         check(cancel)?;
         self.verify()?;
         check(cancel)?;
-        let mut worker = Qwen4Worker::spawn(&self.executable)?;
-        let result = worker.initialise(files, cancel);
+        let mut worker = Qwen4Worker::spawn(&self.executable, mode)?;
+        let result = (|| {
+            let [a, b, c, d] = files;
+            worker.initialise(
+                [a.checked()?, b.checked()?, c.checked()?, d.checked()?],
+                cancel,
+            )
+        })();
         worker.cleanup_failure(result)?;
         Ok(worker)
     }
@@ -168,12 +201,16 @@ pub struct Qwen4Worker {
 }
 
 impl Qwen4Worker {
-    pub(super) fn spawn(executable: &Path) -> Result<Self, Failure> {
+    fn spawn(executable: &Path, mode: Qwen4WorkerMode) -> Result<Self, Failure> {
         let (channel, peer) = UnixStream::pair().map_err(|_| Failure::WorkerFailed)?;
         channel
             .set_nonblocking(true)
             .map_err(|_| Failure::WorkerFailed)?;
-        let child = Command::new(executable)
+        let mut command = Command::new(executable);
+        if matches!(mode, Qwen4WorkerMode::OutputTokenizer) {
+            command.arg("--count-output");
+        }
+        let child = command
             .stdin(Stdio::from(OwnedFd::from(peer)))
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -203,11 +240,11 @@ impl Qwen4Worker {
 
     fn initialise(
         &mut self,
-        files: &[File; 4],
+        files: [&File; 4],
         cancel: &DownloadCancellation,
     ) -> Result<(), Failure> {
         check(cancel)?;
-        let descriptors = files.each_ref().map(AsFd::as_fd);
+        let descriptors = files.map(AsFd::as_fd);
         let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
         let mut ancillary = SendAncillaryBuffer::new(&mut space);
         if !ancillary.push(SendAncillaryMessage::ScmRights(&descriptors))
@@ -304,6 +341,34 @@ impl Qwen4Worker {
         let result = self.prepare_chat(self.next_id, chat, output, cancel);
         self.retire()?;
         result
+    }
+
+    /// Counts literal output text using the verified native vocabulary.
+    ///
+    /// # Errors
+    /// Rejects an invalid count, bounded-text violations or an incomplete worker response.
+    pub fn count_output(
+        &mut self,
+        text: &str,
+        cancel: &DownloadCancellation,
+    ) -> Result<u32, Failure> {
+        if !self.ready || self.next_id != 1 || text.is_empty() || text.len() > MAX_REPORT_BYTES {
+            return Err(Failure::InvalidAdmission);
+        }
+        let bytes = u32::try_from(text.len()).map_err(|_| Failure::InvalidAdmission)?;
+        let mut command = [4; 9];
+        command[1..5].copy_from_slice(&1_u32.to_le_bytes());
+        command[5..9].copy_from_slice(&bytes.to_le_bytes());
+        let deadline = Instant::now() + WRITE_DEADLINE;
+        self.write(&command, cancel, deadline)?;
+        self.write(text.as_bytes(), cancel, deadline)?;
+        let (header, payload) = self.frame(cancel, WRITE_DEADLINE)?;
+        let count = word(&payload)?;
+        if header.kind != 8 || header.id != self.next_id || !(1..=bytes).contains(&count) {
+            return Err(Failure::InvalidResponse);
+        }
+        self.next_id = 2;
+        Ok(count)
     }
 
     fn prepare_chat(

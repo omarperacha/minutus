@@ -12,7 +12,7 @@ use model_runtime::{
     DownloadCancellation, GenerationBinding, ModelKey, ModelManifest,
     qwen4::{
         PinnedQwen4Worker, QWEN4_LLAMA_CPP_REVISION, QWEN4_STRICT_SPLIT_SHA256, Qwen4Admission,
-        Qwen4Chat, Qwen4Finish, Qwen4Worker, Qwen4WorkerError, Qwen4WorkerEvent,
+        Qwen4Chat, Qwen4Finish, Qwen4Worker, Qwen4WorkerError, Qwen4WorkerEvent, Qwen4WorkerMode,
         validate_admission,
     },
 };
@@ -111,7 +111,13 @@ impl AppCore {
         request_id: &str,
         activity: &ChatActivityLease,
     ) -> Result<(), AppCoreError> {
-        self.with_active_qwen4_worker(key, request_id, Some(activity), None, |_, _| Ok(()))
+        self.with_active_qwen4_worker(
+            key,
+            (request_id, Some(activity)),
+            None,
+            Qwen4WorkerMode::Inference,
+            |_, _| Ok(()),
+        )
     }
 
     pub(crate) fn qwen4_binding(
@@ -140,9 +146,9 @@ impl AppCore {
     ) -> Result<Qwen4Admission, AppCoreError> {
         self.with_active_qwen4_worker(
             key,
-            generation_id,
-            activity,
+            (generation_id, activity),
             cancellation,
+            Qwen4WorkerMode::Inference,
             |worker, cancel| worker.count_chat(chat, output, cancel),
         )
     }
@@ -163,9 +169,13 @@ impl AppCore {
         emit: impl FnMut(Qwen4WorkerEvent<'_>),
     ) -> Result<Qwen4Finish, AppCoreError> {
         validate_admission(tokens.len(), output_tokens)?;
-        self.with_active_qwen4_worker(key, generation_id, None, None, |worker, cancel| {
-            worker.generate(tokens, output_tokens, cancel, emit)
-        })
+        self.with_active_qwen4_worker(
+            key,
+            (generation_id, None),
+            None,
+            Qwen4WorkerMode::Inference,
+            |worker, cancel| worker.generate(tokens, output_tokens, cancel, emit),
+        )
     }
 
     /// Runs a structured Qwen4 request with exact prompt admission and prefill on the same worker.
@@ -201,19 +211,39 @@ impl AppCore {
         emit: impl FnMut(Qwen4WorkerEvent<'_>),
     ) -> Result<Qwen4Finish, AppCoreError> {
         validate_admission(1, output_tokens)?;
-        self.with_active_qwen4_worker(key, request.0, request.1, None, |worker, cancel| {
-            worker.generate_chat(chat, output_tokens, cancel, admit, emit)
-        })
+        self.with_active_qwen4_worker(
+            key,
+            request,
+            None,
+            Qwen4WorkerMode::Inference,
+            |worker, cancel| worker.generate_chat(chat, output_tokens, cancel, admit, emit),
+        )
+    }
+
+    pub(crate) fn count_qwen4_output(
+        &self,
+        key: &ModelKey,
+        request: (&str, &ChatActivityLease),
+        text: &str,
+    ) -> Result<u32, AppCoreError> {
+        self.with_active_qwen4_worker(
+            key,
+            (request.0, Some(request.1)),
+            None,
+            Qwen4WorkerMode::OutputTokenizer,
+            |worker, cancel| worker.count_output(text, cancel),
+        )
     }
 
     fn with_active_qwen4_worker<T>(
         &self,
         key: &ModelKey,
-        generation_id: &str,
-        activity: Option<&ChatActivityLease>,
+        request: (&str, Option<&ChatActivityLease>),
         cancellation: Option<&AtomicBool>,
+        mode: Qwen4WorkerMode,
         run: impl FnOnce(&mut Qwen4Worker, &DownloadCancellation) -> Result<T, Qwen4WorkerError>,
     ) -> Result<T, AppCoreError> {
+        let (generation_id, activity) = request;
         let _local_activity = if let Some(activity) = activity {
             self.foreground_activity.validate_chat(activity)?;
             None
@@ -275,14 +305,21 @@ impl AppCore {
             });
         }
         let _active = ActiveLease(&self.qwen4.active);
-        let files = self.open_multipart_worker_files(model)?;
+        let files = match self.open_multipart_worker_files(model, &cancel) {
+            Err(AppCoreError::ExternalModel(model_runtime::ExternalModelError::Cancelled)) => {
+                return Err(Qwen4WorkerError::Cancelled.into());
+            }
+            result => result?,
+        };
         self.model_runtime.unload_model()?;
         self.ollama_shutdown.stop_for_model_change()?;
-        let result = executable.start(&files, &cancel).and_then(|mut worker| {
-            let result = run(&mut worker, &cancel);
-            worker.retire()?;
-            complete_retired_request(result, &cancel, cancellation)
-        });
+        let result = executable
+            .start(&files, &cancel, mode)
+            .and_then(|mut worker| {
+                let result = run(&mut worker, &cancel);
+                worker.retire()?;
+                complete_retired_request(result, &cancel, cancellation)
+            });
         if matches!(result, Err(Qwen4WorkerError::UnconfirmedRetirement)) {
             self.qwen4.unconfirmed.store(true, Ordering::Release);
         }

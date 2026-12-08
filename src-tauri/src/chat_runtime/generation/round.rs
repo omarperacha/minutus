@@ -76,7 +76,9 @@ pub(super) fn execute_chat_generation_round(
         &tool_state.prompt_continuation,
     )?;
     let preparation_ms = preparation_started.elapsed().as_millis();
-    tool_state.contract_report.bind(&prepared.binding);
+    tool_state
+        .contract_report
+        .bind(&prepared.binding, prepared.context_tokens);
     #[cfg(debug_assertions)]
     let admitted_prompt_tokens = prepared.admitted_prompt_tokens;
     #[cfg(debug_assertions)]
@@ -394,6 +396,7 @@ pub(super) fn execute_chat_generation_round(
     }
     #[allow(unused_mut)]
     let mut generated = ChatGenerationRound {
+        adapter: binding.adapter(),
         activities: Vec::new(),
         reasoning,
         content,
@@ -401,6 +404,7 @@ pub(super) fn execute_chat_generation_round(
         reason,
         image_ids: asset_ids,
         binding_sha256: binding.identity_sha256(),
+        output_tokens,
         #[cfg(debug_assertions)]
         timing: RoundTiming {
             preparation: u64::try_from(preparation_ms).unwrap_or(u64::MAX),

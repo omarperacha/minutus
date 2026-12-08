@@ -1,8 +1,8 @@
 //! Project current availability without erasing prior successful registration.
 use crate::{AppCore, AppCoreError};
-use app_storage::ExternalModelRegistration;
+use app_storage::{ExternalModelFile, ExternalModelRegistration};
 use ipc_types::ModelRegistrationState;
-use model_runtime::{ExternalModelError, ModelKey, ModelManifest, external_file_stamp};
+use model_runtime::{ExternalModelError, ModelKey, ModelManifest, open_verified_model_file};
 use std::{collections::HashSet, path::Path};
 
 impl AppCore {
@@ -72,20 +72,36 @@ pub(super) fn external_state(
             state = ModelRegistrationState::Unavailable;
             continue;
         }
-        match external_file_stamp(Path::new(&file.path)) {
-            Err(_) => state = ModelRegistrationState::Unavailable,
-            Ok((bytes, modified)) if bytes != file.bytes || modified != file.modified_nanos => {
-                if state != ModelRegistrationState::Unavailable {
-                    state = ModelRegistrationState::VerificationFailed;
-                }
+        match registered_file_state(file) {
+            ModelRegistrationState::Unavailable => state = ModelRegistrationState::Unavailable,
+            ModelRegistrationState::VerificationFailed
+                if state != ModelRegistrationState::Unavailable =>
+            {
+                state = ModelRegistrationState::VerificationFailed;
             }
-            Ok(_) => {}
+            _ => {}
         }
     }
     if state == ModelRegistrationState::Available && missing_required {
         ModelRegistrationState::Incomplete
     } else {
         state
+    }
+}
+
+pub(super) fn registered_file_state(file: &ExternalModelFile) -> ModelRegistrationState {
+    if file.verification_failed {
+        return ModelRegistrationState::VerificationFailed;
+    }
+    match open_verified_model_file(
+        Path::new(&file.path),
+        file.bytes,
+        &file.modified_nanos,
+        file.file_identity.as_deref(),
+    ) {
+        Ok(_) => ModelRegistrationState::Available,
+        Err(ExternalModelError::Changed) => ModelRegistrationState::VerificationFailed,
+        Err(_) => ModelRegistrationState::Unavailable,
     }
 }
 

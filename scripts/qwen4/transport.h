@@ -7,12 +7,14 @@
 
 namespace qw4 {
 
+constexpr uint8_t protocol_version = 3;
 constexpr uint32_t context_tokens = 32768;
 constexpr uint32_t max_output = 4096;
 constexpr size_t max_piece = 32768;
+constexpr uint32_t max_report_bytes = 8 * 1024;
 
 enum class Event : uint8_t {
-    Ready = 1, Prefill = 2, Prefilled = 3, Token = 4, Terminal = 5, Admitted = 6, Rejected = 7,
+    Ready = 1, Prefill = 2, Prefilled = 3, Token = 4, Terminal = 5, Admitted = 6, Rejected = 7, Counted = 8,
 };
 
 class ModelFiles {

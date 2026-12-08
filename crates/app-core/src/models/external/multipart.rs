@@ -84,11 +84,15 @@ impl AppCore {
     pub(in crate::models) fn open_multipart_worker_files(
         &self,
         model: &ModelManifest,
-    ) -> Result<[std::fs::File; 4], AppCoreError> {
+        cancellation: &model_runtime::DownloadCancellation,
+    ) -> Result<[model_runtime::qwen4::RegisteredModelFile; 4], AppCoreError> {
+        if cancellation.is_cancelled() {
+            return Err(ExternalModelError::Cancelled.into());
+        }
         if model.multipart().is_none() {
             return Err(ExternalModelError::Unsupported.into());
         }
-        let registration = self
+        let mut registration = self
             .external_registration(model)?
             .ok_or(ExternalModelError::Unavailable)?;
         require_available(external_state(
@@ -96,18 +100,72 @@ impl AppCore {
             &registration,
             self.external_model_access.as_ref(),
         ))?;
+        let mut upgraded = Vec::new();
+        for (index, (file, artifact)) in registration
+            .files
+            .iter()
+            .zip(model.required_artifacts())
+            .enumerate()
+        {
+            let path = Path::new(&file.path);
+            if path
+                .canonicalize()
+                .map_err(|_| ExternalModelError::Unavailable)?
+                != path
+            {
+                return Err(ExternalModelError::Unavailable.into());
+            }
+            if file.file_identity.is_none() {
+                let verification = model_runtime::verify_external_model_descriptor(
+                    artifact,
+                    path,
+                    |_| {},
+                    cancellation,
+                );
+                if cancellation.is_cancelled() {
+                    return Err(ExternalModelError::Cancelled.into());
+                }
+                let (_, verified) = match verification {
+                    Err(error @ ExternalModelError::Mismatch(_)) => {
+                        registration.files[index].verification_failed = true;
+                        self.with_storage(|store| store.save_external_model(&registration))?;
+                        return Err(error.into());
+                    }
+                    result => result?,
+                };
+                if verified.modified_nanos != file.modified_nanos {
+                    return Err(ExternalModelError::Changed.into());
+                }
+                upgraded.push((index, verified.file_identity));
+            }
+        }
+        let receipt_changed = !upgraded.is_empty();
+        for (index, identity) in upgraded {
+            registration.files[index].file_identity = identity;
+        }
         let [first, second, third, projector] = registration.files.as_slice() else {
             return Err(ExternalModelError::Unavailable.into());
         };
         let open = |file: &app_storage::ExternalModelFile| {
+            let identity = file
+                .file_identity
+                .as_deref()
+                .ok_or(ExternalModelError::Unavailable)?;
             model_runtime::qwen4::open_registered_file(
                 Path::new(&file.path),
                 file.bytes,
                 &file.modified_nanos,
+                identity,
             )
-            .map_err(|_| ExternalModelError::Unavailable)
         };
-        Ok([open(first)?, open(second)?, open(third)?, open(projector)?])
+        let files = [open(first)?, open(second)?, open(third)?, open(projector)?];
+        if cancellation.is_cancelled() {
+            return Err(ExternalModelError::Cancelled.into());
+        }
+        if receipt_changed {
+            self.with_storage(|store| store.save_external_model(&registration))?;
+        }
+        Ok(files)
     }
 
     pub(super) fn remove_multipart_downloads(

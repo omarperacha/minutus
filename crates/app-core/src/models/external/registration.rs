@@ -65,6 +65,8 @@ impl AppCore {
                 sha256: artifact.sha256().to_owned(),
                 bytes: artifact.installed_bytes(),
                 modified_nanos: verified.modified_nanos,
+                file_identity: None,
+                verification_failed: false,
                 access_bookmark: None,
             });
             completed += artifact.installed_bytes();

@@ -61,13 +61,15 @@ fn bundle_fixture(
         fs::create_dir(&shard_dir)?;
         let path = shard_dir.join("model.gguf");
         fs::write(&path, bytes)?;
-        let verified = verify_external_file(artifact, &path, |_| {})?;
+        let verified = verify_external_file(artifact, &path.canonicalize()?, |_| {})?;
         registration.files.push(ExternalModelFile {
             artifact_id: artifact.key().id().to_owned(),
             path: verified.path.to_string_lossy().into_owned(),
             sha256: artifact.sha256().to_owned(),
             bytes: artifact.installed_bytes(),
             modified_nanos: verified.modified_nanos,
+            file_identity: verified.file_identity,
+            verification_failed: false,
             access_bookmark: None,
         });
     }
@@ -237,7 +239,93 @@ fn multipart_readiness_requires_every_verified_file_and_survives_reopen()
     fs::rename(&away, &header.path)?;
     assert_eq!(
         reopened.catalogue_registration_state(&key)?,
-        ModelRegistrationState::Available
+        if cfg!(unix) {
+            ModelRegistrationState::VerificationFailed
+        } else {
+            ModelRegistrationState::Available
+        }
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn old_bundle_receipts_upgrade_only_after_complete_verification() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (catalogue, key, verified) = bundle_fixture(directory.path())?;
+    let mut app = AppCore::initialize(directory.path().join("app"))?;
+    app.model_catalogue = catalogue;
+    let model = app.model_catalogue.model(&key).ok_or("missing bundle")?;
+    let mut legacy = verified.clone();
+    for file in &mut legacy.files {
+        file.file_identity = None;
+    }
+    app.with_storage(|store| store.save_external_model(&legacy))?;
+    let receipt = || app.with_storage(|store| store.external_model(&legacy.model_id));
+    let cancelled = DownloadCancellation::new();
+    cancelled.cancel();
+    assert!(matches!(
+        app.open_multipart_worker_files(model, &cancelled),
+        Err(crate::AppCoreError::ExternalModel(
+            ExternalModelError::Cancelled
+        ))
+    ));
+    assert_eq!(receipt()?.as_ref(), Some(&legacy));
+
+    let cancel = DownloadCancellation::new();
+    let _files = app.open_multipart_worker_files(model, &cancel)?;
+    assert_eq!(receipt()?.as_ref(), Some(&verified));
+    let _reopened = app.open_multipart_worker_files(model, &cancel)?;
+    assert_eq!(receipt()?.as_ref(), Some(&verified));
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_legacy_member_leaves_other_receipts_unchanged() -> Result<(), Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let (catalogue, key, mut legacy) = bundle_fixture(directory.path())?;
+    let mut app = AppCore::initialize(directory.path().join("app"))?;
+    app.model_catalogue = catalogue;
+    let model = app.model_catalogue.model(&key).ok_or("missing bundle")?;
+    for file in &mut legacy.files {
+        file.file_identity = None;
+    }
+    let projector = legacy.files.last_mut().ok_or("missing projector")?;
+    let wrong_projector = directory.path().join("other-projector.gguf");
+    fs::write(&wrong_projector, b"GGUF legacy")?;
+    let path = wrong_projector.canonicalize()?;
+    let (_, modified) = model_runtime::external_file_stamp(&path)?;
+    projector.path = path.to_string_lossy().into_owned();
+    projector.modified_nanos = modified;
+    app.with_storage(|store| store.save_external_model(&legacy))?;
+
+    assert!(matches!(
+        app.open_multipart_worker_files(model, &DownloadCancellation::new()),
+        Err(crate::AppCoreError::ExternalModel(
+            ExternalModelError::Mismatch(_)
+        ))
+    ));
+    legacy
+        .files
+        .last_mut()
+        .ok_or("missing projector")?
+        .verification_failed = true;
+    let stored = app.with_storage(|store| store.external_model(&legacy.model_id))?;
+    assert_eq!(stored.as_ref(), Some(&legacy));
+    let states: Vec<_> = app
+        .catalogue_modules(&key)?
+        .into_iter()
+        .map(|row| row.registration_state)
+        .collect();
+    assert_eq!(
+        states,
+        [
+            ModelRegistrationState::Available,
+            ModelRegistrationState::Available,
+            ModelRegistrationState::Available,
+            ModelRegistrationState::VerificationFailed
+        ]
     );
     Ok(())
 }

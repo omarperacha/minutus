@@ -1,8 +1,9 @@
 use super::Qwen4WorkerError as Failure;
 
-pub(super) const HANDSHAKE: [u8; 4] = *b"QW4\x02";
+pub(super) const HANDSHAKE: [u8; 4] = *b"QW4\x03";
 pub(super) const FRAME_HEADER: usize = 9;
 pub(super) const MAX_PIECE: usize = 32 * 1024;
+pub(super) const MAX_REPORT_BYTES: usize = 8 * 1024;
 const MAX_OUTPUT_TOKENS: u32 = 4096;
 const MAX_STREAM_BYTES: usize = 16 * 1024 * 1024;
 const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
@@ -104,6 +105,7 @@ impl Header {
             4 => id != 0 && (4..=MAX_PIECE + 4).contains(&length),
             5 => id != 0 && length == 5,
             6 => id != 0 && length == 8,
+            8 => id == 1 && length == 4,
             _ => false,
         } {
             return Err(Failure::InvalidResponse);

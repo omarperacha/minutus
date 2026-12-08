@@ -125,6 +125,9 @@ pub(crate) fn semantic_summary(
                 .ok_or(agent_core::WorkingContextError::InvalidCheckpoint)?,
         ));
     }
+    if scope.answer_recovery_output_limit.is_some() {
+        return Ok(SemanticCompactionDisposition::Fallback(fallback));
+    }
 
     let start = reusable.map_or(0, |checkpoint| checkpoint.covered_message_count() as usize);
     let prior = reusable.map(SemanticCompactionCheckpoint::summary);

@@ -9,7 +9,9 @@ mod protocol;
 mod stream;
 
 pub use chat::{Qwen4Chat, Qwen4Effort};
-pub use process::{PinnedQwen4Worker, Qwen4Worker, open_registered_file};
+pub use process::{
+    PinnedQwen4Worker, Qwen4Worker, Qwen4WorkerMode, RegisteredModelFile, open_registered_file,
+};
 pub use protocol::{
     QWEN4_CONTEXT_TOKENS, Qwen4Admission, Qwen4Finish, Qwen4WorkerEvent, validate_admission,
 };

@@ -26,6 +26,7 @@ pub(super) struct GenerationToolState {
     pub(super) outcome_recovery_used: bool,
     pub(super) outcome_recovery_attempts: usize,
     pub(super) outcome_recovery_from_length: bool,
+    pub(super) answer_recovery: Option<(String, u32)>,
     pub(super) post_write_decision_pending: bool,
     pub(super) active_stage_contract: Option<BoundedStageContract>,
     pub(super) bounded_stage_failures: BTreeMap<String, usize>,
@@ -85,6 +86,24 @@ pub(super) fn longest_common_rendered_prefix(previous: &str, current: &str) -> O
 }
 
 impl GenerationToolState {
+    pub(super) fn schedule_answer_recovery(
+        &mut self,
+        generated: &ChatGenerationRound,
+        round: usize,
+    ) -> bool {
+        if self.answer_recovery.is_some()
+            || round >= MAX_CHAT_TOOL_ROUNDS
+            || self.plan_pending.is_some()
+            || self.plan_policy.forecast_required()
+            || self.plan_policy.requires_outcome_recovery()
+            || !generated.qwen4_answer_exhausted()
+        {
+            return false;
+        }
+        self.answer_recovery = Some((generated.binding_sha256.clone(), generated.output_tokens));
+        true
+    }
+
     pub(super) fn available_image_slots(&self, conversation: &Conversation) -> usize {
         self.image_retention_limit
             .saturating_sub(conversation_image_count(conversation))
@@ -194,6 +213,7 @@ impl GenerationToolState {
         tools: &[PromptToolDefinition],
         projected_image_count: usize,
         execution_profile: ExecutionProfileDecision,
+        answer_recovery: bool,
     ) -> Result<(), ChatTerminal> {
         let fingerprint = serde_json::json!({
             "planRevision": self.plan_policy.revision(),
@@ -206,6 +226,7 @@ impl GenerationToolState {
             "work": execution_profile.work.diagnostic_name(),
             "boundedAction": execution_profile.bounded_action,
             "lengthRecovery": self.outcome_recovery_from_length,
+            "answerOnlyRecovery": answer_recovery,
             "boundedStage": self.active_stage_contract.as_ref().map(BoundedStageContract::operation),
         })
         .to_string();

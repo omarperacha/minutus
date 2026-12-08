@@ -31,6 +31,48 @@ fn write_result(state: &mut GenerationToolState, id: &str) {
 }
 
 #[test]
+fn qwen4_reasoning_limit_cannot_save_a_blank_final() {
+    let mut round = ChatGenerationRound {
+        adapter: ModelAdapterKind::Qwen4Native,
+        activities: Vec::new(),
+        reasoning: "Still thinking".to_owned(),
+        content: " \n".to_owned(),
+        calls: Vec::new(),
+        reason: GenerationCompletion::Length,
+        image_ids: Vec::new(),
+        binding_sha256: "a".repeat(64),
+        output_tokens: 1024,
+        timing: RoundTiming::default(),
+    };
+    let policy = PlanPolicy::default();
+    let mut state = GenerationToolState::default();
+    assert!(round.qwen4_answer_exhausted());
+    assert!(!state.schedule_answer_recovery(&round, MAX_CHAT_TOOL_ROUNDS));
+    assert!(state.schedule_answer_recovery(&round, 0));
+    assert_eq!(
+        state.answer_recovery,
+        Some((round.binding_sha256.clone(), round.output_tokens))
+    );
+    assert!(!state.schedule_answer_recovery(&round, 1));
+    assert!(matches!(
+        terminal_without_tool_calls(&mut round, &policy),
+        Some(ChatTerminal::Error {
+            category: GenerationFailureCategory::Inference,
+            ..
+        })
+    ));
+    round.content = "Project permissions only allow reading.".to_owned();
+    assert!(!round.qwen4_answer_exhausted());
+    assert!(matches!(
+        terminal_without_tool_calls(&mut round, &policy),
+        Some(ChatTerminal::Final {
+            reason: FinishReason::Length,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn verified_write_allows_model_final_without_fabricating_read_completion() -> Result<(), IpcError> {
     let all = tools();
     let mut state = GenerationToolState::default();
@@ -51,6 +93,7 @@ fn verified_write_allows_model_final_without_fabricating_read_completion() -> Re
         "a previous write must not suppress reasoning for remaining image work"
     );
     let mut final_round = ChatGenerationRound {
+        adapter: ModelAdapterKind::QwenNative,
         activities: Vec::new(),
         reasoning: String::new(),
         content: "Created the requested file.".to_owned(),
@@ -58,6 +101,7 @@ fn verified_write_allows_model_final_without_fabricating_read_completion() -> Re
         reason: GenerationCompletion::Stop,
         image_ids: Vec::new(),
         binding_sha256: "a".repeat(64),
+        output_tokens: 1024,
         timing: RoundTiming::default(),
     };
     assert!(matches!(
