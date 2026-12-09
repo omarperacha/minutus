@@ -100,8 +100,8 @@ for every task or context size. Weights are installed separately from the app.
 
 | Model/profile | Status | Supported role | Download / recommended unified memory |
 | --- | --- | --- | --- |
-| **Qwen3.8 27B · GGUF (Q4_K_M + MTP)** | Recommended chat profile | Text, reasoning, image understanding and native tool calls for workspace, computation and web workflows | About 16.5 GiB complete bundle; 30 GiB memory recommended |
-| **Qwen4 35B-A3B · GGUF (Q4_K_M)** | Apple Silicon beta alternative | Streaming text, separate reasoning, one static image per message and native structured tools | 31.21 GiB for three shards and the required Q8_0 projector. Use 32 GiB unified memory as the starting recommendation. |
+| **Qwen4 35B-A3B · GGUF (Q4_K_M)** | Recommended on Apple Silicon | Streaming text, separate reasoning, one static image per message and native structured tools | 31.21 GiB for three shards and the required Q8_0 projector. Use 32 GiB unified memory as the starting recommendation. |
+| **Qwen3.8 27B · GGUF (Q4_K_M + MTP)** | Recommended where the native Qwen4 runtime is unavailable | Text, reasoning, image understanding and native tool calls for workspace, computation and web workflows | About 16.5 GiB complete bundle; 30 GiB memory recommended |
 | **Muse Glimmer 30B · GGUF (Q4_K_M)** | Integrated alternative | Text, reasoning, image understanding with its projector, and structured tool calls for the same app workflows | About 18.4 GiB complete bundle; 24 GiB memory recommended |
 | **Whisper large-v3-turbo Q5_0** | Separate optional dictation model | Speech-to-text input for chat | About 547 MiB; installed independently |
 

@@ -8,9 +8,9 @@ const standardCapacities = [
   { key: "extraLarge", tokens: EXTRA_LARGE_CONTEXT_TOKENS, label: "Extra large · 128k" },
 ] as const;
 const qwen4Capacities = [
-  { key: "256k", tokens: 262_144, label: "256k" },
-  { key: "512k", tokens: 524_288, label: "512k" },
-  { key: "1m", tokens: 1_048_576, label: "1M" },
+  { key: "256k", tokens: 262_144, label: "Super · 256k" },
+  { key: "512k", tokens: 524_288, label: "Ultra · 512k" },
+  { key: "1m", tokens: 1_048_576, label: "Max · 1M" },
 ] as const;
 export type CapacityChoice = typeof standardCapacities[number]["key"] | typeof qwen4Capacities[number]["key"] | "max";
 type ContextModel = Pick<CatalogueModel, "id" | "contextLimitTokens">;

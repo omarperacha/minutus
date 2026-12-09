@@ -524,7 +524,7 @@ export function App() {
                   {modelPreferences.defaultModel && !models.some((candidate) => candidate.installed && candidate.chatSelectable && candidate.id === modelPreferences.defaultModel?.modelId && candidate.version === modelPreferences.defaultModel.modelVersion) ? (
                     <option disabled value={`${modelPreferences.defaultModel.modelId}@${modelPreferences.defaultModel.modelVersion}`}>Saved model · Unavailable</option>
                   ) : null}
-                  {models.filter((candidate) => candidate.installed && candidate.chatSelectable).map((candidate) => (
+                  {orderedModels.filter((candidate) => candidate.installed && candidate.chatSelectable).map((candidate) => (
                     <option key={`${candidate.id}@${candidate.version}`} value={`${candidate.id}@${candidate.version}`}>
                       {candidate.displayName}{candidate.recommended ? " · Recommended" : ""}
                     </option>

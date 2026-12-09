@@ -24,7 +24,21 @@ pub(crate) async fn model_catalogue(
         .map_err(|_| IpcError::internal())?
 }
 
+fn recommended_model_id(core: &AppCore) -> Option<&'static str> {
+    let models = core.model_catalogue().models();
+    model_runtime::ModelPlatform::current()
+        .preferred_model_ids()
+        .iter()
+        .copied()
+        .find(|id| {
+            models
+                .iter()
+                .any(|model| model.key().id() == *id && core.catalogue_chat_supported(model))
+        })
+}
+
 fn catalogue_snapshot(core: &AppCore) -> Result<Vec<CatalogueModel>, IpcError> {
+    let recommended_id = recommended_model_id(core);
     core.model_catalogue()
         .models()
         .iter()
@@ -78,7 +92,7 @@ fn catalogue_snapshot(core: &AppCore) -> Result<Vec<CatalogueModel>, IpcError> {
                 id: model.key().id().to_owned(),
                 version: model.key().version().to_owned(),
                 display_name: model.display_name().to_owned(),
-                recommended: model.is_recommended(model_runtime::ModelPlatform::current()),
+                recommended: recommended_id == Some(model.key().id()),
                 provider: match model.backend() {
                     InferenceBackend::LlamaCpp => "llama.cpp",
                     InferenceBackend::Ollama => "Ollama",

@@ -11,10 +11,23 @@ fn installed_platform_preference_never_overwrites_an_explicit_choice() {
         model_id: "qwen/qwen3.8-27b-mlx".to_owned(),
         model_version: "mlx".to_owned(),
     };
-    let candidates = vec![(gguf.clone(), true), (mlx.clone(), true)];
+    let qwen4 = ModelSelection {
+        model_id: "qwen/qwen4-35b-a3b".to_owned(),
+        model_version: "qwen4".to_owned(),
+    };
+    let candidates = vec![
+        (gguf.clone(), true),
+        (mlx.clone(), true),
+        (qwen4.clone(), true),
+    ];
+    let preferred = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        &qwen4
+    } else {
+        &gguf
+    };
     assert_eq!(
         resolve_new_conversation_selection(None, &candidates).as_ref(),
-        Some(&gguf)
+        Some(preferred)
     );
     assert_eq!(
         resolve_new_conversation_selection(Some(&gguf), &candidates),
@@ -30,7 +43,10 @@ fn installed_platform_preference_never_overwrites_an_explicit_choice() {
         Some(gguf.clone())
     );
     assert_eq!(
-        resolve_new_conversation_selection(None, &[(gguf.clone(), true), (mlx, false)]),
+        resolve_new_conversation_selection(
+            None,
+            &[(gguf.clone(), true), (mlx, true), (qwen4, false)]
+        ),
         Some(gguf)
     );
 }
