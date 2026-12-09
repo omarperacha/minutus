@@ -1,10 +1,10 @@
 {
   "commit": "74e7f44650e264c311e777cd894e24f9847dc050",
   "archive_url": "https://api.github.com/repos/ggml-org/llama.cpp/tarball/74e7f44650e264c311e777cd894e24f9847dc050",
-  "archive_sha256": "f87b6d9bc75ff26a60f706751634f5409c9aea9551499b9421fb1585bb611898",
-  "protocol": 3,
+  "archive_sha256": "d38efb6e46c90ab4d52e941702a9cee36b0c751b3eeb98aa54af6b04e4c82533",
+  "protocol": 4,
   "deployment_target": "13.3",
-  "transport": "descriptor-pipe-v3",
+  "transport": "descriptor-pipe-v4",
   "patches": {
     "scripts/qualification/qwen4/strict-split-paths.patch": "73fb7dd4bb5afaee82e46da685842dd7ba24e6dc90a140bd9bd58bdd74c19340",
     "scripts/qwen4/descriptor-rewind.patch": "d1b2ff58dc7d8aef20ea2809be615ace54c3e08ba1f6422c9559271d41026f71"

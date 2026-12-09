@@ -418,7 +418,7 @@ impl ValidateIpc for ChatRequest {
         validate_non_empty_bounded("text", &self.text, MAX_CHAT_TEXT_BYTES)?;
 
         if let Some(context_tokens) = self.context_tokens
-            && !(16_384..=262_144).contains(&context_tokens)
+            && !matches!(context_tokens, 16_384..=262_144 | 524_288 | 1_048_576)
         {
             return Err(IpcError::invalid_request(
                 "The selected capacity is invalid",
@@ -724,11 +724,11 @@ mod tests {
             context_tokens: None,
             effort: None,
         };
-        for offered in [16_384, 32_768, 65_536, 131_072, 262_144] {
+        for offered in [16_384, 32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576] {
             request.context_tokens = Some(offered);
             assert!(request.validate().is_ok());
         }
-        for unsupported in [0, 16_383, 262_145] {
+        for unsupported in [0, 16_383, 262_145, 1_048_577] {
             request.context_tokens = Some(unsupported);
             assert!(request.validate().is_err());
         }

@@ -3,8 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 use model_runtime::qwen4::{
-    QWEN4_CONTEXT_TOKENS, Qwen4Admission, Qwen4Chat, Qwen4Effort, Qwen4StreamDecoder,
-    Qwen4WorkerError, Qwen4WorkerEvent,
+    Qwen4Admission, Qwen4Chat, Qwen4Effort, Qwen4StreamDecoder, Qwen4WorkerError, Qwen4WorkerEvent,
 };
 
 use super::{
@@ -54,7 +53,7 @@ impl AppCore {
         binding: &GenerationBinding,
         context: u32,
     ) -> Result<&model_runtime::ModelManifest, AppCoreError> {
-        if context > QWEN4_CONTEXT_TOKENS {
+        if !model_runtime::qwen4::supports_context(context) {
             return Err(InferenceError::ProfileBindingMismatch.into());
         }
         let model = self.validated_chat_selection(&ModelSelection {
@@ -84,7 +83,7 @@ impl AppCore {
                 model.key(),
                 generation_id,
                 &request,
-                output,
+                (profile.context_tokens(), output),
                 prompt.activity.as_deref(),
                 cancellation,
             )
@@ -95,7 +94,7 @@ impl AppCore {
                 AppCoreError::Qwen4Worker(Qwen4WorkerError::InvalidAdmission) => {
                     // The native over-context rejection confirms a lower bound.
                     context_exceeded(
-                        u64::from(QWEN4_CONTEXT_TOKENS) + 1,
+                        u64::from(profile.context_tokens()) + 1,
                         profile.context_tokens(),
                     )
                 }
@@ -157,7 +156,7 @@ impl AppCore {
             model.key(),
             (generation_id, activity.as_deref()),
             &chat,
-            output,
+            (context, output),
             |actual| actual == admission.occupied,
             |event| {
                 generated_tokens += u64::from(matches!(event, Qwen4WorkerEvent::Token { .. }));

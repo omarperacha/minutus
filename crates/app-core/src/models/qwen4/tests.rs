@@ -120,7 +120,7 @@ fn native_passes_reuse_the_desktop_lease_and_observe_stop_between_workers()
             &key,
             ("request", activity),
             None,
-            Qwen4WorkerMode::Inference,
+            Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
             |worker, cancel| worker.generate(&tokens, 1, cancel, |_| {}),
         )
     };

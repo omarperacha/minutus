@@ -13,7 +13,8 @@ pub use process::{
     PinnedQwen4Worker, Qwen4Worker, Qwen4WorkerMode, RegisteredModelFile, open_registered_file,
 };
 pub use protocol::{
-    QWEN4_CONTEXT_TOKENS, Qwen4Admission, Qwen4Finish, Qwen4WorkerEvent, validate_admission,
+    QWEN4_CONTEXT_TOKENS, Qwen4Admission, Qwen4Finish, Qwen4WorkerEvent, supports_context,
+    validate_admission,
 };
 pub use stream::Qwen4StreamDecoder;
 

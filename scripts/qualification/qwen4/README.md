@@ -29,16 +29,16 @@ the observer detects a real attempt opened through upstream discovery.
 
 ## Reproduce
 
-From this directory, take the pinned upstream source archive and first shard
-from the earlier qualification cache, or supply those exact artifacts. Use a
-fresh scratch directory for each reproduction.
+From this directory, use the source archive pinned by the worker's
+[runtime lock](../../../src-tauri/qwen4-runtime/runtime.lock.json) and the
+pinned first shard. Use a fresh scratch directory for each reproduction.
 
 ```sh
-qw4_archive=/private/tmp/minutus-qw4-001/llama-source.tar.gz
+qw4_archive=/path/to/llama-source.tar.gz
 qw4_first_shard=/private/tmp/minutus-qw4-001/first.gguf
 qw4_scratch="$(mktemp -d /private/tmp/minutus-qw4-probe.XXXXXXXX)"
 printf '%s  %s\n' \
-  f87b6d9bc75ff26a60f706751634f5409c9aea9551499b9421fb1585bb611898 \
+  d38efb6e46c90ab4d52e941702a9cee36b0c751b3eeb98aa54af6b04e4c82533 \
   "$qw4_archive" | shasum -a 256 -c -
 mkdir "$qw4_scratch/source"
 tar -xf "$qw4_archive" --strip-components 1 -C "$qw4_scratch/source"

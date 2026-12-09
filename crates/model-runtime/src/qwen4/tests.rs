@@ -9,8 +9,8 @@ use std::{
 use sha2::{Digest, Sha256};
 
 use super::{
-    PinnedQwen4Worker, Qwen4Admission, Qwen4Chat, Qwen4Effort, Qwen4Finish, Qwen4WorkerError,
-    Qwen4WorkerEvent, Qwen4WorkerMode, RegisteredModelFile, open_registered_file,
+    PinnedQwen4Worker, QWEN4_CONTEXT_TOKENS, Qwen4Admission, Qwen4Chat, Qwen4Effort, Qwen4Finish,
+    Qwen4WorkerError, Qwen4WorkerEvent, Qwen4WorkerMode, RegisteredModelFile, open_registered_file,
     protocol::{self, Generation, Header},
 };
 use crate::{
@@ -27,7 +27,7 @@ fn event(kind: u8, id: u32, length: u32) -> Result<Header, Qwen4WorkerError> {
 
 #[test]
 fn native_terminal_is_explicit_and_generation_scoped() -> Result<(), Qwen4WorkerError> {
-    let mut run = Generation::new(1, 2);
+    let mut run = Generation::new(1, 2, 5);
     let token = [0x24, 0, 0, 0, 0xc3];
     assert_eq!(
         run.accept(event(4, 1, 5)?, &token, |_| {}),
@@ -38,6 +38,24 @@ fn native_terminal_is_explicit_and_generation_scoped() -> Result<(), Qwen4Worker
         Err(Qwen4WorkerError::InvalidResponse)
     );
     assert_eq!(run.accept(event(2, 1, 0)?, &[], |_| {})?, None);
+    assert_eq!(
+        run.accept(event(3, 1, 0)?, &[], |_| {}),
+        Err(Qwen4WorkerError::InvalidResponse)
+    );
+    assert_eq!(
+        run.accept(event(9, 1, 4)?, &2_u32.to_le_bytes(), |_| {})?,
+        None
+    );
+    for invalid in [1_u32, 2, 6] {
+        assert_eq!(
+            run.accept(event(9, 1, 4)?, &invalid.to_le_bytes(), |_| {}),
+            Err(Qwen4WorkerError::InvalidResponse)
+        );
+    }
+    assert_eq!(
+        run.accept(event(9, 1, 4)?, &5_u32.to_le_bytes(), |_| {})?,
+        None
+    );
     assert_eq!(run.accept(event(3, 1, 0)?, &[], |_| {})?, None);
     run.accept(event(4, 1, 5)?, &token, |event| {
         assert_eq!(
@@ -65,29 +83,67 @@ fn native_terminal_is_explicit_and_generation_scoped() -> Result<(), Qwen4Worker
 
 #[test]
 fn native_admission_and_frame_boundaries_fail_before_allocation() {
-    assert!(protocol::request(1, &vec![1; 32767], 1).is_ok());
+    assert!(protocol::request(1, &vec![1; 32767], 1, QWEN4_CONTEXT_TOKENS).is_ok());
     assert_eq!(
-        protocol::request(1, &vec![1; 32768], 1),
+        protocol::request(1, &vec![1; 32768], 1, QWEN4_CONTEXT_TOKENS),
         Err(Qwen4WorkerError::InvalidAdmission)
     );
     assert_eq!(
-        protocol::request(1, &[1], 4097),
+        protocol::request(1, &[1], 4097, QWEN4_CONTEXT_TOKENS),
         Err(Qwen4WorkerError::InvalidAdmission)
     );
     assert!(event(4, 1, 32772).is_ok());
     assert_eq!(event(4, 1, 32773), Err(Qwen4WorkerError::InvalidResponse));
     assert_eq!(event(5, 0, 5), Err(Qwen4WorkerError::InvalidResponse));
     assert_eq!(
-        Qwen4Admission::received(&[255, 127, 0, 0, 255, 127, 0, 0], 1),
+        Qwen4Admission::received(&[255, 127, 0, 0, 255, 127, 0, 0], 1, QWEN4_CONTEXT_TOKENS),
         Ok(Qwen4Admission {
             tokens: 32767,
             positions: 32767
         })
     );
     assert_eq!(
-        Qwen4Admission::received(&[255, 127, 0, 0, 0, 128, 0, 0], 1),
+        Qwen4Admission::received(&[255, 127, 0, 0, 0, 128, 0, 0], 1, QWEN4_CONTEXT_TOKENS),
         Err(Qwen4WorkerError::InvalidResponse)
     );
+}
+
+#[test]
+fn selected_capacity_bounds_prompt_positions_and_output_together() {
+    let output = 4096;
+    for context in [
+        16_384_u32, 32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576,
+    ] {
+        let available = context - output;
+        let mut receipt = [0; 8];
+        receipt[..4].copy_from_slice(&available.to_le_bytes());
+        receipt[4..].copy_from_slice(&available.to_le_bytes());
+        assert!(Qwen4Admission::received(&receipt, output, context).is_ok());
+        receipt[4..].copy_from_slice(&(available + 1).to_le_bytes());
+        assert_eq!(
+            Qwen4Admission::received(&receipt, output, context),
+            Err(Qwen4WorkerError::InvalidResponse)
+        );
+    }
+}
+
+#[test]
+fn worker_must_confirm_the_selected_capacity() -> Result<(), Box<dyn Error>> {
+    let fixture = Fixture::worker(
+        "#!/bin/sh\n\
+        [ \"$1\" = --context ] && [ \"$2\" = 65536 ] || exit 1\n\
+        /bin/dd bs=4 count=1 of=/dev/null 2>/dev/null\n\
+        printf '\\001\\000\\000\\000\\000\\004\\000\\000\\000\\000\\200\\000\\000'\n",
+    )?;
+    assert!(matches!(
+        fixture.pinned.start(
+            &fixture.files()?,
+            &DownloadCancellation::new(),
+            Qwen4WorkerMode::Inference(65_536),
+        ),
+        Err(Qwen4WorkerError::InvalidResponse)
+    ));
+    Ok(())
 }
 
 fn chat_request(content: Vec<PromptContent>) -> PromptRenderRequest {
@@ -108,7 +164,7 @@ fn exact_prompt_rejects_unmatched_images_and_oversized_serialisation() {
         Qwen4Chat::new(&request, Qwen4Effort::Low, &[]),
         Err(Qwen4WorkerError::InvalidAdmission)
     ));
-    let request = chat_request(vec![PromptContent::Text("a".repeat(4 * 1024 * 1024))]);
+    let request = chat_request(vec![PromptContent::Text("a".repeat(16 * 1024 * 1024))]);
     assert!(matches!(
         Qwen4Chat::new(&request, Qwen4Effort::Low, &[]),
         Err(Qwen4WorkerError::InvalidAdmission)
@@ -128,16 +184,18 @@ fn structured_prefill_waits_for_the_current_admission_receipt() -> Result<(), Bo
         ack=$(/bin/dd bs=1 count=5 2>/dev/null | /usr/bin/od -An -tx1 | /usr/bin/tr -d '[:space:]')\n\
         [ \"$ack\" = '0301000000' ] || exit 1\n\
         printf '\\002\\001\\000\\000\\000\\000\\000\\000\\000'\n\
+        printf '\\011\\001\\000\\000\\000\\004\\000\\000\\000\\041\\000\\000\\000'\n\
         printf '\\003\\001\\000\\000\\000\\000\\000\\000\\000'\n\
         printf '\\005\\001\\000\\000\\000\\005\\000\\000\\000\\000\\000\\000\\000\\000'\n",
         17 + chat.json.len()
     ))?;
     let cancel = DownloadCancellation::new();
     for accept in [false, true] {
-        let mut worker =
-            fixture
-                .pinned
-                .start(&fixture.files()?, &cancel, Qwen4WorkerMode::Inference)?;
+        let mut worker = fixture.pinned.start(
+            &fixture.files()?,
+            &cancel,
+            Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
+        )?;
         let mut admitted = None;
         let mut prefill = false;
         let finish = worker.generate_chat(
@@ -224,14 +282,14 @@ fn a_changed_executable_cannot_spawn() -> Result<(), Box<dyn Error>> {
     let result = fixture.pinned.start(
         &fixture.files()?,
         &DownloadCancellation::new(),
-        Qwen4WorkerMode::Inference,
+        Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
     );
     assert!(matches!(result, Err(Qwen4WorkerError::Unavailable)));
     fs::remove_file(&fixture.executable)?;
     let result = fixture.pinned.start(
         &fixture.files()?,
         &DownloadCancellation::new(),
-        Qwen4WorkerMode::Inference,
+        Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
     );
     assert!(matches!(result, Err(Qwen4WorkerError::Unavailable)));
     Ok(())
@@ -248,7 +306,7 @@ fn tokenizer_counts_one_literal_request_and_checks_its_response_id() -> Result<(
             "#!/bin/sh\n\
             [ \"$1\" = --count-output ] || exit 1\n\
             /bin/dd bs=4 count=1 of=/dev/null 2>/dev/null\n\
-            printf '\\001\\000\\000\\000\\000\\004\\000\\000\\000\\000\\200\\000\\000'\n\
+            printf '\\001\\000\\000\\000\\000\\004\\000\\000\\000\\000\\000\\000\\000'\n\
             /bin/dd bs=9 count=1 of=/dev/null 2>/dev/null\n\
             [ \"$(/bin/dd bs=3 count=1 2>/dev/null)\" = 'abc' ] || exit 1\n\
             printf '\\010\\{response_id}\\000\\000\\000\\004\\000\\000\\000\\002\\000\\000\\000'\n"
@@ -285,9 +343,11 @@ fn cancelled_native_startup_cannot_publish_readiness() -> Result<(), Box<dyn Err
         signal.cancel();
     });
     let start = Instant::now();
-    let result = fixture
-        .pinned
-        .start(&fixture.files()?, &cancel, Qwen4WorkerMode::Inference);
+    let result = fixture.pinned.start(
+        &fixture.files()?,
+        &cancel,
+        Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
+    );
     assert!(matches!(result, Err(Qwen4WorkerError::Cancelled)));
     assert!(start.elapsed() < Duration::from_secs(3));
     assert!(observer.join().is_ok());
@@ -305,10 +365,11 @@ fn worker_eof_during_prefill_cannot_complete_a_generation() -> Result<(), Box<dy
         exit 17\n",
     )?;
     let cancel = DownloadCancellation::new();
-    let mut worker =
-        fixture
-            .pinned
-            .start(&fixture.files()?, &cancel, Qwen4WorkerMode::Inference)?;
+    let mut worker = fixture.pinned.start(
+        &fixture.files()?,
+        &cancel,
+        Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
+    )?;
     let mut events = 0;
     assert_eq!(
         worker.generate(&[1], 1, &cancel, |event| {
@@ -342,7 +403,7 @@ fn cancelling_a_silent_worker_reaps_without_a_new_frame() -> Result<(), Box<dyn 
     let mut worker = fixture.pinned.start(
         &fixture.files()?,
         &DownloadCancellation::new(),
-        Qwen4WorkerMode::Inference,
+        Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
     )?;
     let signal = Arc::new(AtomicBool::new(false));
     let cancel = DownloadCancellation::for_request(Arc::clone(&signal));

@@ -742,13 +742,12 @@ impl AppCore {
         let context_tokens = context_tokens_override.unwrap_or(model.defaults().context_tokens());
         if context_tokens < model.defaults().output_tokens()
             || context_tokens > model.capabilities().context_limit_tokens()
-            || context_tokens > crate::MAX_PRODUCT_CONTEXT_TOKENS
         {
             return Err(AppCoreError::InvalidInferenceLimits);
         }
         #[cfg(unix)]
         if self.qwen4_chat_supported(model) {
-            if context_tokens > model_runtime::qwen4::QWEN4_CONTEXT_TOKENS {
+            if !model_runtime::qwen4::supports_context(context_tokens) {
                 return Err(AppCoreError::InvalidInferenceLimits);
             }
             return Ok(model_runtime::ActiveInferenceProfile::verified(
@@ -757,6 +756,9 @@ impl AppCore {
                 product_output_tokens(model),
                 None,
             ));
+        }
+        if context_tokens > crate::MAX_PRODUCT_CONTEXT_TOKENS {
+            return Err(AppCoreError::InvalidInferenceLimits);
         }
         match model.backend() {
             InferenceBackend::LlamaCpp => {
@@ -1115,7 +1117,7 @@ fn working_system_content(
     let mut content = vec![PromptContent::Text(instructions.content().to_owned())];
     if adapter == ModelAdapterKind::Qwen4Native {
         content.push(PromptContent::Text(
-            "\n<active_model trust=\"host\">Minutus is running Qwen4 35B-A3B in its local GGUF profile. This profile supports text, static image understanding and structured tool calls, with separate reasoning and a maximum 32,768-token context. Audio and video are outside the chat model's input types.</active_model>".to_owned(),
+            "\n<active_model trust=\"host\">Minutus is running Qwen4 35B-A3B in its local GGUF profile. This profile supports text, static image understanding and structured tool calls, with separate reasoning. Audio and video are outside the chat model's input types.</active_model>".to_owned(),
         ));
     }
     if let Some(orchestration) = orchestration {

@@ -1,6 +1,6 @@
 use super::Qwen4WorkerError as Failure;
 
-pub(super) const HANDSHAKE: [u8; 4] = *b"QW4\x03";
+pub(super) const HANDSHAKE: [u8; 4] = *b"QW4\x04";
 pub(super) const FRAME_HEADER: usize = 9;
 pub(super) const MAX_PIECE: usize = 32 * 1024;
 pub(super) const MAX_REPORT_BYTES: usize = 8 * 1024;
@@ -8,8 +8,18 @@ const MAX_OUTPUT_TOKENS: u32 = 4096;
 const MAX_STREAM_BYTES: usize = 16 * 1024 * 1024;
 const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
-/// Exact context capacity used by the first native profile.
-pub const QWEN4_CONTEXT_TOKENS: u32 = 32768;
+/// Default native context capacity.
+pub const QWEN4_CONTEXT_TOKENS: u32 = 32_768;
+
+/// Whether the native runtime supports this product context.
+#[must_use]
+pub const fn supports_context(context: u32) -> bool {
+    // Preserve overrides accepted by the original profile.
+    matches!(
+        context,
+        4_096..=QWEN4_CONTEXT_TOKENS | 65_536 | 131_072 | 262_144 | 524_288 | 1_048_576
+    )
+}
 
 /// Context occupied by the exact prepared prompt retained in the worker.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -21,14 +31,15 @@ pub struct Qwen4Admission {
 }
 
 impl Qwen4Admission {
-    pub(super) fn received(payload: &[u8], output: u32) -> Result<Self, Failure> {
+    pub(super) fn received(payload: &[u8], output: u32, context: u32) -> Result<Self, Failure> {
         let (tokens, positions) = payload
             .split_at_checked(4)
             .ok_or(Failure::InvalidResponse)?;
         let tokens = word(tokens)?;
         let positions = word(positions)?;
         for count in [tokens, positions] {
-            validate_admission(count as usize, output).map_err(|_| Failure::InvalidResponse)?;
+            validate_context_admission(count as usize, output, context)
+                .map_err(|_| Failure::InvalidResponse)?;
         }
         Ok(Self { tokens, positions })
     }
@@ -63,18 +74,32 @@ pub enum Qwen4Finish {
 /// # Errors
 /// Rejects empty prompts and inputs outside the fixed context and output limits.
 pub fn validate_admission(prompt_tokens: usize, output: u32) -> Result<(), Failure> {
+    validate_context_admission(prompt_tokens, output, QWEN4_CONTEXT_TOKENS)
+}
+
+pub(super) fn validate_context_admission(
+    prompt_tokens: usize,
+    output: u32,
+    context: u32,
+) -> Result<(), Failure> {
     let count = u32::try_from(prompt_tokens).map_err(|_| Failure::InvalidAdmission)?;
     if count == 0
+        || !supports_context(context)
         || !(1..=MAX_OUTPUT_TOKENS).contains(&output)
-        || count > QWEN4_CONTEXT_TOKENS - output
+        || count > context - output
     {
         return Err(Failure::InvalidAdmission);
     }
     Ok(())
 }
 
-pub(super) fn request(id: u32, tokens: &[u32], output: u32) -> Result<Vec<u8>, Failure> {
-    validate_admission(tokens.len(), output)?;
+pub(super) fn request(
+    id: u32,
+    tokens: &[u32],
+    output: u32,
+    context: u32,
+) -> Result<Vec<u8>, Failure> {
+    validate_context_admission(tokens.len(), output, context)?;
     let count = u32::try_from(tokens.len()).map_err(|_| Failure::InvalidAdmission)?;
     let mut request = Vec::with_capacity(13 + tokens.len() * 4);
     request.push(1);
@@ -106,6 +131,7 @@ impl Header {
             5 => id != 0 && length == 5,
             6 => id != 0 && length == 8,
             8 => id == 1 && length == 4,
+            9 => id != 0 && length == 4,
             _ => false,
         } {
             return Err(Failure::InvalidResponse);
@@ -133,17 +159,21 @@ pub(super) struct Generation {
     id: u32,
     limit: u32,
     phase: Phase,
+    prompt_positions: u32,
+    prefilled: u32,
     count: u32,
     received: usize,
     output: usize,
 }
 
 impl Generation {
-    pub(super) const fn new(id: u32, limit: u32) -> Self {
+    pub(super) const fn new(id: u32, limit: u32, prompt_positions: u32) -> Self {
         Self {
             id,
             limit,
             phase: Phase::Waiting,
+            prompt_positions,
+            prefilled: 0,
             count: 0,
             received: 0,
             output: 0,
@@ -168,7 +198,14 @@ impl Generation {
                 self.phase = Phase::Prefill;
                 emit(Qwen4WorkerEvent::PrefillStarted);
             }
-            (Phase::Prefill, 3) => {
+            (Phase::Prefill, 9) => {
+                let position = word(payload)?;
+                if position <= self.prefilled || position > self.prompt_positions {
+                    return Err(Failure::InvalidResponse);
+                }
+                self.prefilled = position;
+            }
+            (Phase::Prefill, 3) if self.prefilled == self.prompt_positions => {
                 self.phase = Phase::Decoding;
                 emit(Qwen4WorkerEvent::PrefillFinished);
             }

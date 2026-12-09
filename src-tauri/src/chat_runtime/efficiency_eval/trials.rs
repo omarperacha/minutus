@@ -15,6 +15,7 @@ use tauri::Listener;
 
 use super::{EvalResult, recording::Recording};
 use crate::app_state::{CHAT_GENERATION_EVENT, ChatGenerationControl};
+use crate::chat_runtime::generation::ChatGenerationSettings;
 
 pub(super) struct Suite {
     cases: Vec<Value>,
@@ -47,6 +48,7 @@ impl Suite {
             return Err("evaluation bounds exceeded".into());
         }
         for case in &cases {
+            case_context_tokens(case)?;
             if value["fixture_only"] == true && case["workspace_fixture"].as_str().is_none() {
                 return Err("local fixture cases require an isolated workspace fixture".into());
             }
@@ -106,6 +108,7 @@ pub(super) fn run(
     for block in usize::from(!suite.warmup)..=suite.repeats {
         for offset in 0..suite.cases.len() {
             let case = &suite.cases[(offset + block) % suite.cases.len()];
+            let context_tokens = case_context_tokens(case)?;
             let conversation = conversation_for_case(
                 core,
                 case,
@@ -140,7 +143,7 @@ pub(super) fn run(
                         Vec::new()
                     },
                     model_selection: None,
-                    context_tokens: None,
+                    context_tokens,
                     effort: None,
                 }
                 .validate()
@@ -162,10 +165,15 @@ pub(super) fn run(
                     executable,
                     conversation,
                     suite.timeout_seconds,
+                    ChatGenerationSettings {
+                        context_tokens,
+                        ..Default::default()
+                    },
                 )?;
                 let completed = row["terminal"]["type"] == "final";
                 let row = json!({"schema_version": 1, "case": case["id"], "block": block,
                     "warmup": block == 0, "phase": phase, "started_at": started_at,
+                    "context_tokens": context_tokens,
                     "measurement": row});
                 writeln!(output, "{row}")?;
                 output.flush()?;
@@ -177,6 +185,15 @@ pub(super) fn run(
         }
     }
     Ok(())
+}
+
+fn case_context_tokens(case: &Value) -> EvalResult<Option<u32>> {
+    case.get("context_tokens")
+        .map(|value| {
+            let tokens = value.as_u64().ok_or("context_tokens must be an integer")?;
+            Ok(u32::try_from(tokens)?)
+        })
+        .transpose()
 }
 
 fn case_prompts(case: &Value) -> EvalResult<Vec<(&'static str, &str)>> {
@@ -220,6 +237,7 @@ fn trial(
     executable: &Path,
     conversation: ipc_types::Conversation,
     timeout_seconds: u64,
+    settings: ChatGenerationSettings,
 ) -> EvalResult<Value> {
     let request_id = RequestId(uuid::Uuid::now_v7().to_string());
     let conversation_id: ConversationId = conversation.id.clone();
@@ -255,7 +273,7 @@ fn trial(
         conversation,
         cancellation,
         None,
-        super::super::generation::ChatGenerationSettings::default(),
+        settings,
     );
     let _ = finished.send(());
     let _ = watchdog.join();

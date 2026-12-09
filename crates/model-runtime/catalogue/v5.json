@@ -272,7 +272,7 @@
           "structuredToolCalls",
           "separateReasoningOutput"
         ],
-        "contextLimitTokens": 32768
+        "contextLimitTokens": 1048576
       },
       "backend": {
         "kind": "llamaCpp",

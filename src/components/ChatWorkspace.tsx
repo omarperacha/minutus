@@ -48,7 +48,7 @@ import type { GenerationPhase, StreamOutput } from "./chat/streamOutput";
 import type { ActiveChatResponse } from "./chat/generationActivity";
 import { DictationButton, DictationStatus } from "./chat/ComposerDictation";
 import { ComposerSettings } from "./chat/ComposerSettings";
-import { contextTokensForModel, EXTRA_LARGE_CONTEXT_TOKENS } from "./models/availability";
+import { contextTokensForModel, EXTRA_LARGE_CONTEXT_TOKENS, savedContextCapacity } from "./models/availability";
 import type { CapacityChoice } from "./models/availability";
 import { shouldSubmitComposerKey } from "./chat/dictation";
 import { useDictation } from "./chat/useDictation";
@@ -419,11 +419,7 @@ export function ChatWorkspace({
     } catch {
       parsed = null;
     }
-    const savedCapacity = parsed?.capacity;
-    setCapacity(savedCapacity === "small" || savedCapacity === 16_384 ? "small"
-      : savedCapacity === "large" || savedCapacity === 49_152 ? "large"
-        : savedCapacity === "extraLarge" || savedCapacity === EXTRA_LARGE_CONTEXT_TOKENS ? "extraLarge"
-          : savedCapacity === "max" || savedCapacity === 65_536 ? "max" : "default");
+    setCapacity(savedContextCapacity(parsed?.capacity));
     setEffort(parsed?.effort === null ? null
       : parsed?.effort === "balanced" || parsed?.effort === "deep" ? parsed.effort : "quick");
   }, [settingsKey]);
@@ -727,7 +723,7 @@ export function ChatWorkspace({
       text,
       assetIds: attachments.map(({ receipt }) => receipt.assetId),
       modelSelection: selectedModel,
-      contextTokens: contextTokensForModel(capacity, selectedCatalogue.contextLimitTokens),
+      contextTokens: contextTokensForModel(capacity, selectedCatalogue),
       effort,
     };
     updateDraft("");

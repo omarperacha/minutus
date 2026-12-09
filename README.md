@@ -105,8 +105,9 @@ for every task or context size. Weights are installed separately from the app.
 | **Muse Glimmer 30B · GGUF (Q4_K_M)** | Integrated alternative | Text, reasoning, image understanding with its projector, and structured tool calls for the same app workflows | About 18.4 GiB complete bundle; 24 GiB memory recommended |
 | **Whisper large-v3-turbo Q5_0** | Separate optional dictation model | Speech-to-text input for chat | About 547 MiB; installed independently |
 
-Chat profiles default to a 32,768-token context. Minutus caps Qwen4 at 32,768
-tokens. Catalogue maxima are 131,072 for Glimmer and 262,144 for Qwen3.8.
+Chat profiles default to a 32,768-token context. Qwen4 offers 16k, 32k, 64k,
+128k, 256k, 512k and 1M. Catalogue maxima are 131,072 for Glimmer and 262,144
+for Qwen3.8. Longer prompts require more memory and prefill time.
 Configured output ceilings are 4,096 tokens for Glimmer and Qwen4 and 8,192 for
 Qwen3.8. Reasoning, text and tool calls share those allowances. Execution
 profiles can use less.

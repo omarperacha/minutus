@@ -10,7 +10,7 @@ use crate::{
     inference::validate_normalized_image_bytes,
 };
 
-const MAX_PROMPT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PROMPT_BYTES: usize = 16 * 1024 * 1024;
 
 /// Qwen4's native effort controls. Product effort selection is owned by the host.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]

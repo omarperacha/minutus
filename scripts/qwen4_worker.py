@@ -19,7 +19,8 @@ NAME = "minutus-qwen4-worker"
 def build(archive: Path | None, output: Path, jobs: int) -> Path:
     pins = json.loads(LOCK.read_text())
     if archive is None:
-        archive = fetch(pins["archive_url"], CACHE / "qwen4-llama-source.tar.gz", pins["archive_sha256"])
+        archive = fetch(pins["archive_url"], CACHE / f"qwen4-llama-{pins['archive_sha256']}.tar.gz",
+                        pins["archive_sha256"])
     if not archive.is_file() or archive.is_symlink() or digest(archive) != pins["archive_sha256"]:
         raise ValueError("the Qwen4 source archive differs from its pin")
     output.mkdir(parents=True, exist_ok=True)

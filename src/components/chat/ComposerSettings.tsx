@@ -1,5 +1,5 @@
 import type { ChatEffort, CatalogueModel, ModelSelection } from "../../generated/ipc";
-import { capacityForModel, contextCapacities, EXTRA_LARGE_CONTEXT_TOKENS } from "../models/availability";
+import { capacityForModel, contextOptionsForModel } from "../models/availability";
 import type { CapacityChoice } from "../models/availability";
 
 type ComposerSettingsProps = {
@@ -20,8 +20,7 @@ export function ComposerSettings({
 }: ComposerSettingsProps) {
   const installed = models.filter((candidate) => candidate.installed && candidate.chatSelectable);
   const selected = models.find((candidate) => candidate.id === model?.modelId && candidate.version === model.modelVersion);
-  const maxLabel = selected ? `${Math.round(selected.contextLimitTokens / 1024)}k` : "";
-  const visibleCapacity = capacityForModel(capacity, selected?.contextLimitTokens ?? EXTRA_LARGE_CONTEXT_TOKENS);
+  const visibleCapacity = capacityForModel(capacity, selected);
   return (
     <div className="composer-settings" aria-label="Settings for the next response">
       <label className="composer-setting composer-model-setting">
@@ -51,13 +50,11 @@ export function ComposerSettings({
           value={visibleCapacity}
           disabled={disabled || loadingModel || !selected}
           onChange={(event) => onCapacityChange(event.target.value as CapacityChoice)}
-          title="Total room for instructions, history, sources and response. Larger capacities reserve more memory; changing capacity may require processing the prompt again."
+          title="Total room for instructions, history, sources and response. Longer prompts use more memory and take longer to process."
         >
-          {contextCapacities.filter((item) => item.tokens <= (selected?.contextLimitTokens ?? EXTRA_LARGE_CONTEXT_TOKENS)).map((item) => (
+          {contextOptionsForModel(selected).map((item) => (
             <option key={item.key} value={item.key}>{item.label}</option>
           ))}
-          {selected && selected.contextLimitTokens > EXTRA_LARGE_CONTEXT_TOKENS
-            ? <option value="max">Max · {maxLabel}</option> : null}
         </select>
       </label>
       <label className="composer-setting">

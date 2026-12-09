@@ -11,9 +11,9 @@ use std::{
 use model_runtime::{
     DownloadCancellation, GenerationBinding, ModelKey, ModelManifest,
     qwen4::{
-        PinnedQwen4Worker, QWEN4_LLAMA_CPP_REVISION, QWEN4_STRICT_SPLIT_SHA256, Qwen4Admission,
-        Qwen4Chat, Qwen4Finish, Qwen4Worker, Qwen4WorkerError, Qwen4WorkerEvent, Qwen4WorkerMode,
-        validate_admission,
+        PinnedQwen4Worker, QWEN4_CONTEXT_TOKENS, QWEN4_LLAMA_CPP_REVISION,
+        QWEN4_STRICT_SPLIT_SHA256, Qwen4Admission, Qwen4Chat, Qwen4Finish, Qwen4Worker,
+        Qwen4WorkerError, Qwen4WorkerEvent, Qwen4WorkerMode, supports_context, validate_admission,
     },
 };
 
@@ -115,7 +115,7 @@ impl AppCore {
             key,
             (request_id, Some(activity)),
             None,
-            Qwen4WorkerMode::Inference,
+            Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
             |_, _| Ok(()),
         )
     }
@@ -125,6 +125,9 @@ impl AppCore {
         model: &ModelManifest,
         context: u32,
     ) -> Result<GenerationBinding, AppCoreError> {
+        if !supports_context(context) || context > model.capabilities().context_limit_tokens() {
+            return Err(Qwen4WorkerError::InvalidAdmission.into());
+        }
         let executable = self
             .qwen4
             .executable
@@ -140,15 +143,16 @@ impl AppCore {
         key: &ModelKey,
         generation_id: &str,
         chat: &Qwen4Chat<'_>,
-        output: u32,
+        limits: (u32, u32),
         activity: Option<&ChatActivityLease>,
         cancellation: Option<&AtomicBool>,
     ) -> Result<Qwen4Admission, AppCoreError> {
+        let (context, output) = limits;
         self.with_active_qwen4_worker(
             key,
             (generation_id, activity),
             cancellation,
-            Qwen4WorkerMode::Inference,
+            Qwen4WorkerMode::Inference(context),
             |worker, cancel| worker.count_chat(chat, output, cancel),
         )
     }
@@ -173,7 +177,7 @@ impl AppCore {
             key,
             (generation_id, None),
             None,
-            Qwen4WorkerMode::Inference,
+            Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
             |worker, cancel| worker.generate(tokens, output_tokens, cancel, emit),
         )
     }
@@ -195,7 +199,7 @@ impl AppCore {
             key,
             (generation_id, None),
             chat,
-            output_tokens,
+            (QWEN4_CONTEXT_TOKENS, output_tokens),
             admit,
             emit,
         )
@@ -206,16 +210,16 @@ impl AppCore {
         key: &ModelKey,
         request: (&str, Option<&ChatActivityLease>),
         chat: &Qwen4Chat<'_>,
-        output_tokens: u32,
+        limits: (u32, u32),
         admit: impl FnOnce(Qwen4Admission) -> bool,
         emit: impl FnMut(Qwen4WorkerEvent<'_>),
     ) -> Result<Qwen4Finish, AppCoreError> {
-        validate_admission(1, output_tokens)?;
+        let (context, output_tokens) = limits;
         self.with_active_qwen4_worker(
             key,
             request,
             None,
-            Qwen4WorkerMode::Inference,
+            Qwen4WorkerMode::Inference(context),
             |worker, cancel| worker.generate_chat(chat, output_tokens, cancel, admit, emit),
         )
     }

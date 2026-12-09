@@ -3,9 +3,11 @@
 #include "transport.h"
 #include "llama.h"
 #include "mtmd.h"
+#include "mtmd-helper.h"
 #include "ggml-backend.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdio>
 #include <memory>
 #include <stdexcept>
@@ -17,6 +19,7 @@ namespace {
 using namespace qw4;
 
 constexpr uint32_t batch_tokens = 256;
+constexpr uint32_t default_context = 32768;
 using Model = std::unique_ptr<llama_model, decltype(&llama_model_free)>;
 using Context = std::unique_ptr<llama_context, decltype(&llama_free)>;
 using Projector = std::unique_ptr<mtmd_context, decltype(&mtmd_free)>;
@@ -34,6 +37,27 @@ Model load_model(const ModelFiles & files, ggml_backend_dev_t * devices, bool vo
     parameters.load_mode = LLAMA_LOAD_MODE_MMAP;
     parameters.lazy_mode = LLAMA_LAZY_MODE_AUTO;
     return {llama_model_load_from_splits(paths, 3, parameters), llama_model_free};
+}
+
+void prepare_context(Context & context, llama_model * model, uint32_t required) {
+    // Match llama.cpp's 256-position alignment. The selected window bounds
+    // admission, while the Metal cache only has to cover the accepted request.
+    const auto allocated = (required + 255) & ~uint32_t{255};
+    if (context && llama_n_ctx(context.get()) == allocated) {
+        llama_memory_clear(llama_get_memory(context.get()), true);
+        return;
+    }
+    context.reset();
+    auto settings = llama_context_default_params();
+    settings.n_ctx = allocated;
+    settings.n_batch = batch_tokens;
+    settings.n_ubatch = batch_tokens;
+    settings.n_threads = 8;
+    settings.n_threads_batch = 8;
+    context.reset(llama_init_from_model(model, settings));
+    if (!context || llama_n_ctx(context.get()) != allocated) {
+        throw std::runtime_error("cannot allocate native context");
+    }
 }
 
 void evaluate(llama_context * context, const llama_token * tokens, uint32_t count, llama_pos position,
@@ -55,13 +79,47 @@ void evaluate(llama_context * context, const llama_token * tokens, uint32_t coun
     }
 }
 
-llama_pos prefill_tokens(llama_context * context, const std::vector<llama_token> & input) {
-    auto position = llama_pos{0};
-    while (static_cast<size_t>(position) < input.size()) {
-        const auto count = std::min<size_t>(batch_tokens, input.size() - position);
-        evaluate(context, input.data() + position, static_cast<uint32_t>(count), position,
-                 position + count == input.size());
+void prefill_progress(uint32_t id, llama_pos position) {
+    std::array<uint8_t, 4> payload{};
+    put_u32(payload.data(), static_cast<uint32_t>(position));
+    emit(Event::PrefillProgress, id, payload.data(), payload.size());
+}
+
+llama_pos prefill_tokens(llama_context * context, uint32_t id, const llama_token * tokens,
+                         size_t size, llama_pos position, bool logits_last) {
+    for (size_t offset = 0; offset < size;) {
+        const auto count = static_cast<uint32_t>(std::min<size_t>(batch_tokens, size - offset));
+        evaluate(context, tokens + offset, count, position, logits_last && offset + count == size);
+        offset += count;
         position += static_cast<llama_pos>(count);
+        prefill_progress(id, position);
+    }
+    return position;
+}
+
+llama_pos evaluate_chat(mtmd_context * projector, llama_context * context, uint32_t id,
+                        const Chunks & chunks) {
+    llama_pos position = 0;
+    const auto count = mtmd_input_chunks_size(chunks.get());
+    for (size_t i = 0; i < count; ++i) {
+        const auto * chunk = mtmd_input_chunks_get(chunks.get(), i);
+        const auto logits_last = i + 1 == count;
+        if (mtmd_input_chunk_get_type(chunk) == MTMD_INPUT_CHUNK_TYPE_TEXT) {
+            size_t size = 0;
+            const auto * tokens = mtmd_input_chunk_get_tokens_text(chunk, &size);
+            position = prefill_tokens(context, id, tokens, size, position, logits_last);
+        } else {
+            const auto previous = position;
+            if (mtmd_helper_eval_chunk_single(projector, context, chunk, position, 0,
+                                              batch_tokens, logits_last, &position) != 0
+                || position <= previous) {
+                throw std::runtime_error("native image evaluation failed");
+            }
+            prefill_progress(id, position);
+        }
+    }
+    if (position != mtmd_helper_get_n_pos(chunks.get())) {
+        throw std::runtime_error("evaluated positions differ from admission");
     }
     return position;
 }
@@ -107,7 +165,20 @@ void generate(llama_context * context, const llama_vocab * vocab, uint32_t id,
     emit(Event::Terminal, id, terminal.data(), terminal.size());
 }
 
-void serve(llama_context * context, const llama_vocab * vocab, mtmd_context * projector) {
+void ready(uint32_t context_tokens) {
+    std::array<uint8_t, 4> capacity{};
+    put_u32(capacity.data(), context_tokens);
+    emit(Event::Ready, 0, capacity.data(), capacity.size());
+}
+
+void serve(llama_model * model, mtmd_context * projector, uint32_t capacity) {
+    const auto * vocab = llama_model_get_vocab(model);
+    const auto initial_context = std::min(default_context, capacity);
+    Context context(nullptr, llama_free);
+    if (capacity <= default_context) {
+        prepare_context(context, model, initial_context);
+    }
+    ready(capacity);
     uint32_t previous = 0;
     uint8_t command;
     while (read_exact(&command, 1, true)) {
@@ -125,14 +196,14 @@ void serve(llama_context * context, const llama_vocab * vocab, mtmd_context * pr
             if (value == 0 || value > max_output) {
                 throw std::runtime_error("invalid chat output allowance");
             }
-            auto chat = admit_chat(projector, id, value);
+            auto chat = admit_chat(projector, id, value, capacity);
             if (chat.chunks) {
-                llama_memory_clear(llama_get_memory(context), true);
+                prepare_context(context, model, std::max(initial_context, chat.occupied + value));
                 emit(Event::Prefill, id);
-                const auto position = evaluate_chat(projector, context, chat.chunks, batch_tokens);
+                const auto position = evaluate_chat(projector, context.get(), id, chat.chunks);
                 chat.chunks.reset();
                 emit(Event::Prefilled, id);
-                generate(context, vocab, id, position, value, chat_sampler(vocab, chat.thinking));
+                generate(context.get(), vocab, id, position, value, chat_sampler(vocab, chat.thinking));
             }
             continue;
         }
@@ -140,7 +211,7 @@ void serve(llama_context * context, const llama_vocab * vocab, mtmd_context * pr
         std::array<uint8_t, 4> limit_bytes{};
         read_exact(limit_bytes.data(), limit_bytes.size());
         const auto limit = read_u32(limit_bytes.data());
-        if (count == 0 || limit == 0 || limit > max_output || count > context_tokens - limit) {
+        if (count == 0 || limit == 0 || limit > max_output || count > capacity - limit) {
             throw std::runtime_error("invalid native admission");
         }
         std::vector<uint8_t> bytes(static_cast<size_t>(count) * 4);
@@ -154,18 +225,12 @@ void serve(llama_context * context, const llama_vocab * vocab, mtmd_context * pr
             }
             tokens.push_back(static_cast<llama_token>(token));
         }
-        llama_memory_clear(llama_get_memory(context), true);
+        prepare_context(context, model, std::max(initial_context, count + limit));
         emit(Event::Prefill, id);
-        const auto position = prefill_tokens(context, tokens);
+        const auto position = prefill_tokens(context.get(), id, tokens.data(), tokens.size(), 0, true);
         emit(Event::Prefilled, id);
-        generate(context, vocab, id, position, limit, Sampler(llama_sampler_init_greedy(), llama_sampler_free));
+        generate(context.get(), vocab, id, position, limit, Sampler(llama_sampler_init_greedy(), llama_sampler_free));
     }
-}
-
-void ready() {
-    std::array<uint8_t, 4> capacity{};
-    put_u32(capacity.data(), context_tokens);
-    emit(Event::Ready, 0, capacity.data(), capacity.size());
 }
 
 int count_output(const ModelFiles & files) {
@@ -174,7 +239,7 @@ int count_output(const ModelFiles & files) {
     if (!model) {
         return 1;
     }
-    ready();
+    ready(0);
     std::array<uint8_t, 9> request{};
     read_exact(request.data(), request.size());
     const auto id = read_u32(request.data() + 1);
@@ -195,6 +260,19 @@ int count_output(const ModelFiles & files) {
     return 0;
 }
 
+uint32_t requested_context(std::string_view value) {
+    uint32_t capacity = 0;
+    const auto result = std::from_chars(value.data(), value.data() + value.size(), capacity);
+    if (result.ec != std::errc{} || result.ptr != value.data() + value.size()) {
+        return 0;
+    }
+    if ((capacity >= 4096 && capacity <= default_context) || capacity == 65536 || capacity == 131072
+        || capacity == 262144 || capacity == 524288 || capacity == 1048576) {
+        return capacity;
+    }
+    return 0;
+}
+
 } // namespace
 
 int main(int argc, char ** argv) {
@@ -203,7 +281,9 @@ int main(int argc, char ** argv) {
             return std::printf("%u\n", static_cast<unsigned>(protocol_version)) > 0 ? 0 : 1;
         }
         const bool count_only = argc == 2 && std::string_view(argv[1]) == "--count-output";
-        if (argc != 1 && !count_only) {
+        const auto capacity = argc == 3 && std::string_view(argv[1]) == "--context"
+            ? requested_context(argv[2]) : 0;
+        if (capacity == 0 && !count_only) {
             return 1;
         }
         ModelFiles files;
@@ -219,17 +299,7 @@ int main(int argc, char ** argv) {
         }
         ggml_backend_dev_t devices[]{metal, nullptr};
         auto model = load_model(files, devices);
-        if (!model) {
-            return 1;
-        }
-        auto settings = llama_context_default_params();
-        settings.n_ctx = context_tokens;
-        settings.n_batch = batch_tokens;
-        settings.n_ubatch = batch_tokens;
-        settings.n_threads = 8;
-        settings.n_threads_batch = 8;
-        Context context(llama_init_from_model(model.get(), settings), llama_free);
-        if (!context || llama_n_ctx(context.get()) != context_tokens) {
+        if (!model || static_cast<int32_t>(capacity) > llama_model_n_ctx_train(model.get())) {
             return 1;
         }
         auto vision = mtmd_context_params_default();
@@ -240,8 +310,7 @@ int main(int argc, char ** argv) {
         if (!projector || !mtmd_support_vision(projector.get())) {
             return 1;
         }
-        ready();
-        serve(context.get(), llama_model_get_vocab(model.get()), projector.get());
+        serve(model.get(), projector.get(), capacity);
         return 0;
     } catch (const std::exception &) {
         return 1;

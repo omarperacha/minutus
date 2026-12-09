@@ -97,7 +97,8 @@ fn qualified_qwen4_release_has_four_independently_addressable_files() -> Result<
     assert!(!release.is_integrated());
     assert!(!release.is_recommended(ModelPlatform::AppleSilicon));
     assert_eq!(release.display_name(), "Qwen4 35B-A3B · GGUF");
-    assert_eq!(release.capabilities().context_limit_tokens(), 32_768);
+    assert_eq!(release.defaults().context_tokens(), 32_768);
+    assert_eq!(release.capabilities().context_limit_tokens(), 1_048_576);
     Ok(())
 }
 

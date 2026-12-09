@@ -11,7 +11,7 @@
 namespace qw4 {
 namespace {
 
-constexpr size_t max_prompt_bytes = 4 * 1024 * 1024;
+constexpr size_t max_prompt_bytes = 16 * 1024 * 1024;
 constexpr size_t max_images = 4;
 constexpr size_t max_png_bytes = 20 * 1024 * 1024;
 constexpr size_t max_json_depth = 64;
@@ -102,7 +102,7 @@ Chunks make_chunks(mtmd_context * projector, const Json & request, const std::ve
 
 } // namespace
 
-AdmittedChat admit_chat(mtmd_context * projector, uint32_t id, uint32_t output_limit) {
+AdmittedChat admit_chat(mtmd_context * projector, uint32_t id, uint32_t output_limit, uint32_t capacity) {
     const auto size = read_word();
     const auto image_count = read_word();
     if (size == 0 || size > max_prompt_bytes || image_count > max_images) {
@@ -116,7 +116,7 @@ AdmittedChat admit_chat(mtmd_context * projector, uint32_t id, uint32_t output_l
     auto chunks = make_chunks(projector, request, images);
     const auto tokens = mtmd_helper_get_n_tokens(chunks.get());
     const auto positions = mtmd_helper_get_n_pos(chunks.get());
-    const auto budget = context_tokens - output_limit;
+    const auto budget = capacity - output_limit;
     if (tokens == 0 || tokens > budget || positions <= 0 || static_cast<uint32_t>(positions) > budget) {
         emit(Event::Rejected, id);
         return {};
@@ -133,17 +133,8 @@ AdmittedChat admit_chat(mtmd_context * projector, uint32_t id, uint32_t output_l
     if (command != 3 || read_word() != id) {
         throw std::invalid_argument("invalid admission acceptance");
     }
-    return {std::move(chunks), request.value("reasoning_effort", "high") != "off"};
-}
-
-llama_pos evaluate_chat(mtmd_context * projector, llama_context * context,
-                        const Chunks & chunks, uint32_t batch_tokens) {
-    llama_pos position = 0;
-    if (mtmd_helper_eval_chunks(projector, context, chunks.get(), 0, 0, batch_tokens, true, &position) != 0
-        || position != mtmd_helper_get_n_pos(chunks.get())) {
-        throw std::runtime_error("evaluated positions differ from admission");
-    }
-    return position;
+    return {std::move(chunks), request.value("reasoning_effort", "high") != "off",
+            std::max(static_cast<uint32_t>(tokens), static_cast<uint32_t>(positions))};
 }
 
 } // namespace qw4
