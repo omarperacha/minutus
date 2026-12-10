@@ -46,6 +46,8 @@ import {
 } from "./chat/streamOutput";
 import type { GenerationPhase, StreamOutput } from "./chat/streamOutput";
 import type { ActiveChatResponse } from "./chat/generationActivity";
+import { resolveComposerModel } from "./chat/modelSelection";
+import type { ScopedModelSelection } from "./chat/modelSelection";
 import { DictationButton, DictationStatus } from "./chat/ComposerDictation";
 import { ComposerSettings } from "./chat/ComposerSettings";
 import { contextTokensForModel, EXTRA_LARGE_CONTEXT_TOKENS, savedContextCapacity } from "./models/availability";
@@ -57,6 +59,7 @@ type GenerationState = StreamOutput & RoundFeedback & {
   projectId: ProjectId;
   requestId: RequestId | null;
   conversationId: ConversationId | null;
+  requestedModel?: ScopedModelSelection;
   phase: GenerationPhase;
   status: ChatGenerationPhase;
   reasoning: string;
@@ -367,12 +370,22 @@ export function ChatWorkspace({
   const [importingAttachments, setImportingAttachments] = useState(false);
   const [draggingImages, setDraggingImages] = useState(false);
   const [generation, setGeneration] = useState<GenerationState | null>(null);
-  const [selectedModel, setSelectedModel] = useState<ModelSelection | null>(null);
+  const generating = generation !== null && isActive(generation.phase);
+  const modelScope = conversation?.id ?? `${projectId}:new`;
+  const [savedModel, setSavedModel] = useState<ScopedModelSelection | null>(null);
+  const [pickedModel, setPickedModel] = useState<ScopedModelSelection | null>(null);
+  const { selection: selectedModel, overridesSaved } = resolveComposerModel(
+    modelScope,
+    generating ? generation?.requestedModel : null,
+    pickedModel,
+    savedModel,
+  );
   const selectedCatalogue = models.find((candidate) => candidate.id === selectedModel?.modelId && candidate.version === selectedModel.modelVersion);
   const selectedModelAvailable = selectedCatalogue?.installed && selectedCatalogue.chatSelectable;
   const maxAttachments = selectedCatalogue?.maxImages ?? 0;
   const attachmentLimitExceeded = attachments.length > maxAttachments;
-  const [modelLoading, setModelLoading] = useState(true);
+  const [loadingSavedModel, setLoadingSavedModel] = useState(true);
+  const modelLoading = !overridesSaved && loadingSavedModel;
   const [modelError, setModelError] = useState<string | null>(null);
   const [capacity, setCapacity] = useState<CapacityChoice>("default");
   const [effort, setEffort] = useState<ChatEffort | null>("quick");
@@ -385,7 +398,7 @@ export function ChatWorkspace({
   const transcriptEnd = useRef<HTMLDivElement | null>(null);
   const followTranscript = useRef(true);
   const dragDepth = useRef(0);
-  const settingsKey = `minutus-response-settings:${conversation?.id ?? `${projectId}:new`}`;
+  const settingsKey = `minutus-response-settings:${modelScope}`;
   const writeReviews = useMemo(
     () => collectWriteReviews(conversation?.messages ?? []),
     [conversation?.messages],
@@ -425,10 +438,13 @@ export function ChatWorkspace({
   }, [settingsKey]);
 
   useEffect(() => {
-    let mounted = true;
-    setModelLoading(true);
     setModelError(null);
-    setSelectedModel(null);
+    // First-send acceptance can arrive before the native worker commits the
+    // requested model to the new conversation. Reconcile after the response.
+    if (overridesSaved) return;
+    let mounted = true;
+    setLoadingSavedModel(true);
+    setSavedModel(null);
     const fallback = models.find((candidate) => candidate.installed && candidate.chatSelectable
       && candidate.id === defaultModel?.modelId && candidate.version === defaultModel.modelVersion)
       ?? models.find((candidate) => candidate.installed && candidate.chatSelectable && candidate.recommended)
@@ -441,20 +457,19 @@ export function ChatWorkspace({
       const configured = selection ?? (conversation ? null : defaultModel);
       const available = models.some((candidate) => candidate.installed && candidate.chatSelectable
         && candidate.id === configured?.modelId && candidate.version === configured.modelVersion);
+      const resolved = configured ?? fallbackSelection;
+      setSavedModel(resolved ? { scope: modelScope, selection: resolved } : null);
       if (configured && !available) {
-        setSelectedModel(configured);
         const registered = models.find((candidate) => candidate.id === configured.modelId && candidate.version === configured.modelVersion);
         setModelError(registered ? `${modelAvailabilityLabel(registered)}. Open Settings to locate the files or choose another available model.` : "The chosen model is not installed. Choose an available model to continue.");
-      } else {
-        setSelectedModel(available ? configured : fallbackSelection);
       }
     }).catch((error) => {
       if (!mounted) return;
-      setSelectedModel(fallbackSelection);
+      setSavedModel(fallbackSelection ? { scope: modelScope, selection: fallbackSelection } : null);
       setModelError(errorMessage(error));
-    }).finally(() => { if (mounted) setModelLoading(false); });
+    }).finally(() => { if (mounted) setLoadingSavedModel(false); });
     return () => { mounted = false; };
-  }, [conversation?.id, projectId, models, defaultModel, hidden]);
+  }, [conversation?.id, projectId, modelScope, overridesSaved, models, defaultModel, hidden]);
 
   function updateResponseSettings(nextCapacity: CapacityChoice, nextEffort: ChatEffort | null) {
     setCapacity(nextCapacity);
@@ -642,7 +657,6 @@ export function ChatWorkspace({
   }, [generation?.requestId, generation?.conversationId, generation?.phase,
     generation?.finalMessageId, onConversationChanged, onHistoryChanged]);
 
-  const generating = generation !== null && isActive(generation.phase);
   useEffect(() => {
     onGenerationActivityChanged(generating && generation
       ? { projectId: generation.projectId, conversationId: generation.conversationId }
@@ -728,10 +742,12 @@ export function ChatWorkspace({
     };
     updateDraft("");
     followTranscript.current = true;
+    setSavedModel((current) => current?.scope === modelScope ? null : current);
     setGeneration({
       projectId,
       requestId: null,
       conversationId: conversation?.id ?? null,
+      requestedModel: { scope: modelScope, selection: selectedModel },
       phase: "preparing",
       status: "startingResponse",
       ...initialRoundFeedback(Date.now()),
@@ -753,16 +769,20 @@ export function ChatWorkspace({
       recordSendAccepted(sendStarted);
       setAttachments([]);
       setAttachmentError(null);
-      activeConversation.current = accepted.conversation;
-      onConversationChanged(accepted.conversation);
-      onHistoryChanged();
       setGeneration((current) => current && isActive(current.phase)
         ? {
             ...current,
             requestId: accepted.requestId,
             conversationId: accepted.conversation.id,
+            requestedModel: { scope: accepted.conversation.id, selection: selectedModel },
           }
         : current);
+      setPickedModel((current) => current?.scope === modelScope && current.selection === selectedModel
+        ? null
+        : current);
+      activeConversation.current = accepted.conversation;
+      onConversationChanged(accepted.conversation);
+      onHistoryChanged();
     } catch (error) {
       setGeneration((current) => ({
         ...emptyStreamOutput(),
@@ -1132,7 +1152,10 @@ export function ChatWorkspace({
             effort={effort}
             disabled={generating || dictation.active}
             loadingModel={modelLoading}
-            onModelChange={(choice) => { setSelectedModel(choice); setModelError(null); }}
+            onModelChange={(choice) => {
+              setPickedModel({ scope: modelScope, selection: choice });
+              setModelError(null);
+            }}
             onCapacityChange={(next) => updateResponseSettings(next, effort)}
             onEffortChange={(next) => updateResponseSettings(capacity, next)}
           />
