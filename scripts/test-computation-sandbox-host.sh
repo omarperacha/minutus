@@ -41,7 +41,8 @@ if [ "$MODE" != normal ] && [ "$MODE" != stress ]; then
   env -u CPATH -u CPLUS_INCLUDE_PATH xcrun clang \
     -std=c17 -Wall -Wextra -Wconversion -Werror \
     -isysroot "$SDK_ROOT" -mmacosx-version-min=13.3 -arch arm64 \
-    -DPROBE_MODE="\"$MODE\"" "$REPOSITORY_ROOT/src-tauri/computation-xpc/resource_probe.c" -o "$RUNNER"
+    -DPROBE_MODE="\"$MODE\"" \
+    "$REPOSITORY_ROOT/crates/computation-runtime/tests/fixtures/resource_probe.c" -o "$RUNNER"
 fi
 codesign --force --sign - --identifier com.flowzed.zeta.computation-runner \
   --entitlements "$REPOSITORY_ROOT/src-tauri/ComputationRunner.entitlements.plist" "$RUNNER"
