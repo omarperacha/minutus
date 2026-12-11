@@ -27,15 +27,17 @@ def build(archive: Path | None, output: Path, jobs: int) -> Path:
     with tempfile.TemporaryDirectory(prefix="qw4-build-", dir=output) as scratch:
         attempt = Path(scratch)
         source = extract(archive, attempt / "source")
+        # The bootstrap cache can live under Minutus's checkout. Stop Git from
+        # discovering it or git apply can silently skip the llama.cpp paths.
+        env = dict(os.environ, QWEN4_LLAMA_SOURCE=str(source),
+                   GIT_CEILING_DIRECTORIES=str(attempt), ZERO_AR_DATE="1",
+                   SOURCE_DATE_EPOCH="1")
         for relative, expected in pins["patches"].items():
             patch = ROOT / relative
             if digest(patch) != expected:
                 raise ValueError(f"the Qwen4 patch differs from its pin: {relative}")
-            run("git", "-C", source, "apply", "--whitespace=error", patch)
+            run("git", "-C", source, "apply", "--whitespace=error", patch, env=env)
         build_dir = attempt / "build"
-        env = dict(os.environ, QWEN4_LLAMA_SOURCE=str(source),
-                   GIT_CEILING_DIRECTORIES=str(attempt), ZERO_AR_DATE="1",
-                   SOURCE_DATE_EPOCH="1")
         # Clang's assertion strings otherwise contain the fresh CMake scratch root.
         roots = [str(attempt)]
         if str(attempt).startswith("/private/tmp/"):
