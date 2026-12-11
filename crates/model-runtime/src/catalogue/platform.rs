@@ -25,7 +25,10 @@ impl ModelPlatform {
     /// Preferred model identities in order, used only when no explicit choice exists.
     #[must_use]
     pub const fn preferred_model_ids(self) -> &'static [&'static str] {
-        &["qwen/qwen3.8-27b"]
+        match self {
+            Self::AppleSilicon => &["qwen/qwen4-35b-a3b", "qwen/qwen3.8-27b"],
+            Self::Other => &["qwen/qwen3.8-27b"],
+        }
     }
 }
 

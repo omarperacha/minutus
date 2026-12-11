@@ -135,9 +135,9 @@ pub(super) fn defer_preplan_calls(
     state: &mut GenerationToolState,
     generated: &mut ChatGenerationRound,
     round: usize,
-    cancellation: &AtomicBool,
+    cancellation: &ChatActivityLease,
 ) -> Result<bool, ChatTerminal> {
-    if cancellation.load(Ordering::Acquire) {
+    if cancellation.is_cancelled() {
         return Err(ChatTerminal::Cancelled);
     }
     if !requires_deferral(state, &generated.calls) {
@@ -166,7 +166,7 @@ pub(super) fn defer_preplan_calls(
         generated,
         exchanges.into_iter().map(Ok).collect(),
     )?;
-    if cancellation.load(Ordering::Acquire) {
+    if cancellation.is_cancelled() {
         return Err(ChatTerminal::Cancelled);
     }
     decision?;

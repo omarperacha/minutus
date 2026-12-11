@@ -44,7 +44,14 @@ impl RoundStreamDisplay {
                     text: text.clone(),
                 })
             }
-            ModelGenerationEvent::ContentPreviewReset => Some(self.reset(sequence)),
+            ModelGenerationEvent::ContentPreviewReset => {
+                let previewed = self.previewed;
+                let reset = self.reset(sequence);
+                // The canonical preamble may still be needed in assistant history.
+                // A display reset does not make it visible a second time.
+                self.previewed = previewed;
+                Some(reset)
+            }
             // Qwen has already displayed this text. The request's authoritative
             // Final event commits it once; Glimmer still streams directly here.
             ModelGenerationEvent::FinalContentDelta { text } if !self.previewed => {
@@ -58,6 +65,9 @@ impl RoundStreamDisplay {
         }
     }
 }
+
+#[cfg(all(test, unix))]
+mod qwen4_tests;
 
 #[cfg(test)]
 mod tests {

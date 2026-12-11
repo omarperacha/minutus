@@ -14,7 +14,7 @@ base64.workspace = true
 fs2.workspace = true
 getrandom.workspace = true
 reqwest.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["net"] }
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

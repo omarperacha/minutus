@@ -8,6 +8,7 @@ third-party dependencies or downloaded model weights.
 | Ollama | MIT; `src-tauri/ollama-runtime/OLLAMA-LICENSE` |
 | Accelerated Qwen adaptations | Apache-2.0; public dependency LICENSE and NOTICE, copied into generated runtime notices |
 | llama.cpp and ggml | MIT; notices retained by the native source and runtime builds |
+| Native Qwen4 worker | Pinned llama.cpp, ggml, mtmd and vendored components. See the [component list](src-tauri/qwen4-runtime/components.json) and [bundled notices](src-tauri/qwen4-runtime/NOTICE). |
 | whisper.cpp | MIT; `src-tauri/speech-runtime/WHISPER-CPP-LICENSE.txt` |
 | OpenAI Whisper | MIT; `src-tauri/speech-runtime/OPENAI-WHISPER-LICENSE.txt` |
 | UI fonts | SIL Open Font License 1.1; `public/fonts/OFL-*.txt` |

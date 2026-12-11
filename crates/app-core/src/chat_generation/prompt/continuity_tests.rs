@@ -560,6 +560,7 @@ fn provider_capsules_cannot_cross_request_conversation_or_project()
         &binding,
         None,
         ("request", &conversation),
+        ChatPromptScope::default(),
     )?;
     let continuation = continuation.ok_or("missing continuation")?;
     append(
@@ -585,6 +586,7 @@ fn provider_capsules_cannot_cross_request_conversation_or_project()
             &binding,
             Some(&continuation),
             (request_id, scope),
+            ChatPromptScope::default(),
         )?;
         let PreparedChatPrompt::Qwen(prompt) = prompt else {
             return Err("wrong adapter".into());

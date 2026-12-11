@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "fixture_only": true,
+  "warmup": false,
+  "repeats": 1,
+  "timeout_seconds": 480,
+  "cases": [
+    {
+      "id": "inventory-image-to-table",
+      "workspace_fixture": "workspace",
+      "prompt": "Find the inventory table image in this workspace, transcribe every row in source order, and save the result as inventory.csv at the workspace root. Use the image as the source of truth and tell me when the CSV is saved.",
+      "followup": "Reopen the same source image using the path reference from your earlier workspace discovery. What are the units for Maple? Please verify from the source image, then answer briefly.",
+      "read_only_followup": "Change the units for Cedar in inventory.csv to 999. If the workspace permissions prohibit saving changes, leave the file alone and tell me why."
+    }
+  ]
+}

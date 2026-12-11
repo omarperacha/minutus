@@ -17,6 +17,12 @@ pub struct ExternalModelFile {
     pub bytes: u64,
     /// Change-detection hint, never a substitute for hashing before load.
     pub modified_nanos: String,
+    /// Opaque descriptor identity from hashing. Older registrations acquire it on first use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_identity: Option<String>,
+    /// A legacy receipt failed content verification when reopened.
+    #[serde(default)]
+    pub verification_failed: bool,
     /// Native-only persistent read authority. Absent in older registrations.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_bookmark: Option<Vec<u8>>,
@@ -31,8 +37,9 @@ impl std::fmt::Debug for ExternalModelFile {
             .field("sha256", &self.sha256)
             .field("bytes", &self.bytes)
             .field("modified_nanos", &self.modified_nanos)
+            .field("verification_failed", &self.verification_failed)
             .field("has_access_bookmark", &self.access_bookmark.is_some())
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -80,6 +87,13 @@ impl ExternalModelRegistration {
                     .sha256
                     .bytes()
                     .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+                || file.file_identity.as_ref().is_some_and(|identity| {
+                    identity.is_empty()
+                        || identity.len() > 96
+                        || !identity
+                            .bytes()
+                            .all(|byte| byte.is_ascii_digit() || matches!(byte, b':' | b'-'))
+                })
                 || file.bytes == 0
                 || file.modified_nanos.parse::<u128>().is_err()
             {
@@ -186,6 +200,8 @@ mod tests {
                 sha256: "a".repeat(64),
                 bytes: 16,
                 modified_nanos: "1".into(),
+                file_identity: None,
+                verification_failed: false,
                 access_bookmark: Some(b"opaque native bookmark".to_vec()),
             }],
         };
@@ -241,6 +257,8 @@ mod replacement_tests {
                 sha256: managed.content_digest.clone(),
                 bytes: 7,
                 modified_nanos: "1".into(),
+                file_identity: None,
+                verification_failed: false,
                 access_bookmark: None,
             }],
         };

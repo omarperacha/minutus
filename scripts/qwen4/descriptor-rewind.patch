@@ -1,0 +1,17 @@
+diff --git a/ggml/src/gguf.cpp b/ggml/src/gguf.cpp
+--- a/ggml/src/gguf.cpp
++++ b/ggml/src/gguf.cpp
+@@ -1018,6 +1018,13 @@ struct gguf_context * gguf_init_from_file(const char * fname, struct gguf_init_par
+         return nullptr;
+     }
+ 
++    // Darwin /dev/fd opens duplicate the original open file description.
++    // The strict worker may read the same descriptor's header more than once.
++    if (strncmp(fname, "/dev/fd/", 8) == 0 && gguf_fseek(file, 0, SEEK_SET) != 0) {
++        fclose(file);
++        return nullptr;
++    }
++
+     struct gguf_context * result = gguf_init_from_file_ptr(file, params);
+     fclose(file);
+     return result;

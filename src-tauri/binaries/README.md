@@ -37,6 +37,13 @@ host/target or dynamic-library combinations. `../speech-runtime/runtime.lock`
 pins the build inputs, protocol, selected model identity, macOS deployment target,
 permission metadata, helper sandbox and bundled licence notices.
 
+`scripts/qwen4_worker.py --stage --output <directory>` builds the arm64-only
+`minutus-qwen4-worker` from the archive in
+[`qwen4-runtime/runtime.lock.json`](../qwen4-runtime/runtime.lock.json).
+The worker handles Qwen4 inference and exact output token counting over private
+channels and inherits the app sandbox. The release inspector records the sealed
+worker digest and its statically linked components in the native SBOM supplement.
+
 `scripts/stage_evm_workers.py` creates the separate target-suffixed
 `minutus-evm-simulator` and `minutus-base-offline-simulator` helpers. It builds
 Cargo-locked arm64-only binaries, rejects non-system dynamic libraries and signs

@@ -6,10 +6,7 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::ExitCode,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
 };
 
 use app_core::{AppCore, AppCoreError, CatalogueInstallProgress, MAX_IMAGE_IMPORT_BYTES};
@@ -63,11 +60,12 @@ mod filesystem_commands;
 mod image_commands;
 mod model_commands;
 mod model_file_access;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod native_qwen4;
 mod stage_recovery_qualification;
 use external_model_commands::{
     download_model_module, forget_external_model, register_external_model,
 };
-use model_file_access::ModelFileAccess;
 mod speech_commands;
 use speech_commands::{
     cancel_dictation, cancel_speech_download, dictation_events, finish_dictation,
@@ -206,7 +204,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         &tokenizer_executable,
         &native_executable,
     )?;
-    let core = core.with_external_model_access(Arc::new(ModelFileAccess::default()))?;
+    let core = model_file_access::configure(core, &native_executable)?;
     #[cfg(not(all(feature = "password-vault-prototype", target_os = "macos")))]
     let selected_wallet_id = core.latest_public_wallet()?.map(|wallet| wallet.id.0);
     #[cfg(all(feature = "password-vault-prototype", target_os = "macos"))]

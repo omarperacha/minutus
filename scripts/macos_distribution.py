@@ -9,7 +9,7 @@ import re
 import subprocess
 import tempfile
 
-from inspect_macos_release import ROOT, MACH_MAGICS, safe_files, digest
+from inspect_macos_release import ROOT, MACH_MAGICS, safe_files, digest, verify_dmg_payload
 
 SPEC = importlib.util.spec_from_file_location('wallet_signing', ROOT / 'scripts/macos-wallet-signing.py')
 wallet = importlib.util.module_from_spec(SPEC)
@@ -88,6 +88,7 @@ def verify(application, config):
     from stage_worker_brokers import verify_bundle as verify_brokers
     verify_compiler(application)
     verify_brokers(application)
+    subprocess.run(['sh', str(ROOT / 'scripts/verify-macos-bundle.sh'), str(application)], check=True)
     requirement = ('=anchor apple generic and certificate leaf = H"' + config['identity']
                    + '" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
     targets = [path for path, magic in safe_files(application / 'Contents')
@@ -142,6 +143,7 @@ def notarize(application, config):
         (stage / 'Applications').symlink_to('/Applications')
         subprocess.run(['hdiutil', 'create', '-volname', 'Minutus', '-srcfolder', str(stage),
                         '-format', 'UDZO', str(dmg)], check=True)
+    verify_dmg_payload(dmg, application)
     subprocess.run(['codesign', '--sign', config['identity'], '--timestamp', str(dmg)], check=True)
     subprocess.run(['codesign', '--verify', '--strict', str(dmg)], check=True)
     submit(dmg, config, output / 'dmg-notarization.json')

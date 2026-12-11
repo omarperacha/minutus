@@ -19,10 +19,12 @@ XPC_DIRECTORY="$CONTENTS/XPCServices"
 XPC_SERVICE="$XPC_DIRECTORY/com.flowzed.zeta.computation-service.xpc"
 BROKER="$CONTENTS/MacOS/zeta-computation-broker"
 WHISPER_HELPER="$CONTENTS/MacOS/zeta-whisper-helper"
+QWEN4_WORKER="$CONTENTS/MacOS/minutus-qwen4-worker"
 RAW_RUNNER="$CONTENTS/MacOS/zeta-computation-runner"
 SERVICE_RUNNER="$XPC_SERVICE/Contents/MacOS/zeta-computation-runner"
 SIGNED_MANIFEST="$CONTENTS/Resources/computation-service.sha256"
 SPEECH_SIGNED_MANIFEST="$CONTENTS/Resources/speech-runtime/helper.signed.sha256"
+QWEN4_SIGNED_MANIFEST="$CONTENTS/Resources/qwen4-runtime/worker.signed.sha256"
 
 case "$APPLICATION" in
   /*/Minutus.app|/*/Minutus\ Staging.app) ;;
@@ -31,6 +33,12 @@ case "$APPLICATION" in
     exit 2
     ;;
 esac
+
+QWEN4_PROTOCOL=$(/usr/bin/plutil -extract protocol raw -o - "$CONTENTS/Resources/qwen4-runtime/runtime.lock.json")
+if ! QWEN4_WORKER_PROTOCOL=$("$QWEN4_WORKER" --protocol-version) || [ "$QWEN4_WORKER_PROTOCOL" != "$QWEN4_PROTOCOL" ]; then
+  echo "The bundled Qwen4 worker protocol differs from the runtime lock. Rebuild the worker before signing." >&2
+  exit 1
+fi
 
 sign_file() {
   if [ "$IDENTITY" = "-" ]; then
@@ -82,6 +90,8 @@ done
 sign_file "$CONTENTS/MacOS/zeta-tokenizer"
 sign_with_policy com.flowzed.zeta.whisper-helper \
   "$REPOSITORY_ROOT/src-tauri/WhisperHelper.entitlements.plist" "$WHISPER_HELPER"
+sign_with_policy com.flowzed.minutus.qwen4-worker \
+  "$REPOSITORY_ROOT/src-tauri/Qwen4Worker.entitlements.plist" "$QWEN4_WORKER"
 sign_with_policy com.flowzed.zeta.computation-runner \
   "$REPOSITORY_ROOT/src-tauri/ComputationRunner.entitlements.plist" "$SERVICE_RUNNER"
 sign_with_policy com.flowzed.zeta.computation-service \
@@ -102,6 +112,9 @@ chmod 0644 "$SIGNED_MANIFEST"
 WHISPER_SHA256=$(shasum -a 256 "$WHISPER_HELPER" | awk '{print $1}')
 printf '%s  %s\n' "$WHISPER_SHA256" "MacOS/zeta-whisper-helper" > "$SPEECH_SIGNED_MANIFEST"
 chmod 0644 "$SPEECH_SIGNED_MANIFEST"
+QWEN4_SHA256=$(shasum -a 256 "$QWEN4_WORKER" | awk '{print $1}')
+printf '%s  %s\n' "$QWEN4_SHA256" "MacOS/minutus-qwen4-worker" > "$QWEN4_SIGNED_MANIFEST"
+chmod 0644 "$QWEN4_SIGNED_MANIFEST"
 python3 "$REPOSITORY_ROOT/scripts/stage_evm_workers.py" --verify-bundle "$APPLICATION"
 python3 "$REPOSITORY_ROOT/scripts/stage_solidity_compiler.py" --verify-bundle "$APPLICATION"
 python3 "$REPOSITORY_ROOT/scripts/stage_worker_brokers.py" --verify-bundle "$APPLICATION"

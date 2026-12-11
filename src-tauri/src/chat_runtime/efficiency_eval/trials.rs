@@ -9,12 +9,13 @@ use std::{
 };
 
 use app_core::AppCore;
-use ipc_types::{ChatRequest, ConversationId, RequestId, ValidateIpc};
+use ipc_types::{ChatRequest, ConversationId, ModelSelection, RequestId, ValidateIpc};
 use serde_json::{Value, json};
 use tauri::Listener;
 
 use super::{EvalResult, recording::Recording};
 use crate::app_state::{CHAT_GENERATION_EVENT, ChatGenerationControl};
+use crate::chat_runtime::generation::ChatGenerationSettings;
 
 pub(super) struct Suite {
     cases: Vec<Value>,
@@ -47,16 +48,25 @@ impl Suite {
             return Err("evaluation bounds exceeded".into());
         }
         for case in &cases {
+            case_context_tokens(case)?;
             if value["fixture_only"] == true && case["workspace_fixture"].as_str().is_none() {
                 return Err("local fixture cases require an isolated workspace fixture".into());
             }
             if case["id"].as_str().is_none() || case["prompt"].as_str().is_none() {
                 return Err("case needs id and prompt".into());
             }
-            for field in ["workspace_fixture", "image", "followup"] {
+            for field in [
+                "workspace_fixture",
+                "image",
+                "followup",
+                "read_only_followup",
+            ] {
                 if case.get(field).is_some_and(|value| !value.is_string()) {
                     return Err(format!("{field} must be text").into());
                 }
+            }
+            if case.get("read_only_followup").is_some() && case.get("workspace_fixture").is_none() {
+                return Err("a read-only follow-up requires an isolated workspace fixture".into());
             }
             if case.get("followups").is_some_and(|value| {
                 value.as_array().is_none_or(|items| {
@@ -87,6 +97,7 @@ pub(super) fn run(
     executable: &Path,
     directory: &Path,
     suite: &Suite,
+    selection: Option<&ModelSelection>,
 ) -> EvalResult<()> {
     let mut output = OpenOptions::new()
         .write(true)
@@ -97,12 +108,16 @@ pub(super) fn run(
     for block in usize::from(!suite.warmup)..=suite.repeats {
         for offset in 0..suite.cases.len() {
             let case = &suite.cases[(offset + block) % suite.cases.len()];
+            let context_tokens = case_context_tokens(case)?;
             let conversation = conversation_for_case(
                 core,
                 case,
                 &suite.fixture_directory,
                 &directory.join(format!("workspace-{block}-{offset}")),
             )?;
+            if let Some(model) = selection {
+                core.set_conversation_model(&conversation.id, model)?;
+            }
             let asset_ids = match case["image"].as_str() {
                 Some(path) => vec![
                     core.import_image(
@@ -113,19 +128,10 @@ pub(super) fn run(
                 ],
                 None => Vec::new(),
             };
-            let mut prompts = vec![("initial", case["prompt"].as_str().ok_or("prompt missing")?)];
-            if let Some(followup) = case["followup"].as_str() {
-                prompts.push(("continuation", followup));
-            }
-            if let Some(followups) = case["followups"].as_array() {
-                for followup in followups {
-                    prompts.push((
-                        "continuation",
-                        followup.as_str().ok_or("followup must be text")?,
-                    ));
+            for (phase, prompt) in case_prompts(case)? {
+                if phase == "read_only_continuation" {
+                    super::workspace::downgrade_to_read_only(core, &conversation.project_id)?;
                 }
-            }
-            for (phase, prompt) in prompts {
                 let started_at = timestamp()?;
                 ChatRequest {
                     project_id: conversation.project_id.clone(),
@@ -137,7 +143,7 @@ pub(super) fn run(
                         Vec::new()
                     },
                     model_selection: None,
-                    context_tokens: None,
+                    context_tokens,
                     effort: None,
                 }
                 .validate()
@@ -159,10 +165,15 @@ pub(super) fn run(
                     executable,
                     conversation,
                     suite.timeout_seconds,
+                    ChatGenerationSettings {
+                        context_tokens,
+                        ..Default::default()
+                    },
                 )?;
                 let completed = row["terminal"]["type"] == "final";
                 let row = json!({"schema_version": 1, "case": case["id"], "block": block,
                     "warmup": block == 0, "phase": phase, "started_at": started_at,
+                    "context_tokens": context_tokens,
                     "measurement": row});
                 writeln!(output, "{row}")?;
                 output.flush()?;
@@ -174,6 +185,34 @@ pub(super) fn run(
         }
     }
     Ok(())
+}
+
+fn case_context_tokens(case: &Value) -> EvalResult<Option<u32>> {
+    case.get("context_tokens")
+        .map(|value| {
+            let tokens = value.as_u64().ok_or("context_tokens must be an integer")?;
+            Ok(u32::try_from(tokens)?)
+        })
+        .transpose()
+}
+
+fn case_prompts(case: &Value) -> EvalResult<Vec<(&'static str, &str)>> {
+    let mut prompts = vec![("initial", case["prompt"].as_str().ok_or("prompt missing")?)];
+    if let Some(followup) = case["followup"].as_str() {
+        prompts.push(("continuation", followup));
+    }
+    if let Some(followups) = case["followups"].as_array() {
+        for followup in followups {
+            prompts.push((
+                "continuation",
+                followup.as_str().ok_or("followup must be text")?,
+            ));
+        }
+    }
+    if let Some(followup) = case["read_only_followup"].as_str() {
+        prompts.push(("read_only_continuation", followup));
+    }
+    Ok(prompts)
 }
 
 fn conversation_for_case(
@@ -198,6 +237,7 @@ fn trial(
     executable: &Path,
     conversation: ipc_types::Conversation,
     timeout_seconds: u64,
+    settings: ChatGenerationSettings,
 ) -> EvalResult<Value> {
     let request_id = RequestId(uuid::Uuid::now_v7().to_string());
     let conversation_id: ConversationId = conversation.id.clone();
@@ -232,7 +272,8 @@ fn trial(
         request_id.clone(),
         conversation,
         cancellation,
-        super::super::generation::ChatGenerationSettings::default(),
+        None,
+        settings,
     );
     let _ = finished.send(());
     let _ = watchdog.join();

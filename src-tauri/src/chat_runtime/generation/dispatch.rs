@@ -36,10 +36,9 @@ pub(super) fn execute_workspace_tool_round(
     telemetry: &mut RequestExecutionTelemetry,
     generated: ChatGenerationRound,
     round: usize,
-    cancellation_requested: &std::sync::Arc<AtomicBool>,
+    chat_activity: &std::sync::Arc<ChatActivityLease>,
 ) -> Option<ChatTerminal> {
-    let mut remaining_image_slots =
-        MAX_CHAT_ASSETS.saturating_sub(conversation_image_count(conversation));
+    let mut remaining_image_slots = tool_state.available_image_slots(conversation);
     let exchanges = execute_chat_tool_batch(
         app,
         core,
@@ -51,7 +50,7 @@ pub(super) fn execute_workspace_tool_round(
         &tool_state.operation_ledger,
         &mut tool_state.path_references,
         &mut remaining_image_slots,
-        cancellation_requested,
+        chat_activity.cancellation_flag(),
     );
     telemetry.record_exchanges(&exchanges);
     trace_tool_exchanges(core, request_id, conversation, round, &exchanges);
@@ -256,7 +255,7 @@ pub(super) fn execute_plan_prefixed_round(
     telemetry: &mut RequestExecutionTelemetry,
     generated: ChatGenerationRound,
     round: usize,
-    cancellation_requested: &std::sync::Arc<AtomicBool>,
+    chat_activity: &std::sync::Arc<ChatActivityLease>,
 ) -> Option<ChatTerminal> {
     let call = &generated.calls[0];
     let value = admit_plan_control(tool_state, call, all_tools, generated.calls.len());
@@ -273,7 +272,7 @@ pub(super) fn execute_plan_prefixed_round(
                 tool_state,
                 telemetry,
                 round,
-                cancellation_requested,
+                chat_activity,
                 &error,
                 generated,
             );
@@ -387,8 +386,7 @@ pub(super) fn execute_plan_prefixed_round(
                 &error,
             ));
         } else {
-            let mut remaining_image_slots =
-                MAX_CHAT_ASSETS.saturating_sub(conversation_image_count(conversation));
+            let mut remaining_image_slots = tool_state.available_image_slots(conversation);
             exchanges.extend(execute_chat_tool_batch(
                 app,
                 core,
@@ -400,7 +398,7 @@ pub(super) fn execute_plan_prefixed_round(
                 &tool_state.operation_ledger,
                 &mut tool_state.path_references,
                 &mut remaining_image_slots,
-                cancellation_requested,
+                chat_activity.cancellation_flag(),
             ));
         }
     }
@@ -417,10 +415,6 @@ pub(super) fn execute_plan_prefixed_round(
 }
 
 #[allow(clippy::too_many_arguments)]
-#[expect(
-    clippy::too_many_lines,
-    reason = "forecast acceptance and its optional initial operation form one ordered boundary"
-)]
 pub(super) fn execute_forecast_prefixed_round(
     app: &tauri::AppHandle,
     core: &AppCore,
@@ -433,7 +427,7 @@ pub(super) fn execute_forecast_prefixed_round(
     telemetry: &mut RequestExecutionTelemetry,
     generated: ChatGenerationRound,
     round: usize,
-    cancellation_requested: &std::sync::Arc<AtomicBool>,
+    chat_activity: &std::sync::Arc<ChatActivityLease>,
 ) -> Option<ChatTerminal> {
     let call = &generated.calls[0];
     let value = match tool_state.plan_policy.accept_forecast(call, all_tools) {
@@ -501,8 +495,7 @@ pub(super) fn execute_forecast_prefixed_round(
                 &error,
             ));
         } else {
-            let mut remaining_image_slots =
-                MAX_CHAT_ASSETS.saturating_sub(conversation_image_count(conversation));
+            let mut remaining_image_slots = tool_state.available_image_slots(conversation);
             exchanges.extend(execute_chat_tool_batch(
                 app,
                 core,
@@ -514,7 +507,7 @@ pub(super) fn execute_forecast_prefixed_round(
                 &tool_state.operation_ledger,
                 &mut tool_state.path_references,
                 &mut remaining_image_slots,
-                cancellation_requested,
+                chat_activity.cancellation_flag(),
             ));
         }
     }
@@ -554,7 +547,7 @@ pub(super) fn execute_positioned_stage_completion_round(
     telemetry: &mut RequestExecutionTelemetry,
     generated: ChatGenerationRound,
     round: usize,
-    cancellation_requested: &std::sync::Arc<AtomicBool>,
+    chat_activity: &std::sync::Arc<ChatActivityLease>,
 ) -> Option<ChatTerminal> {
     let (completion_index, completion_call) = match stage_completion_boundary(&generated.calls) {
         Ok(boundary) => boundary,
@@ -590,8 +583,7 @@ pub(super) fn execute_positioned_stage_completion_round(
         .plan_policy
         .validate_advisory_stage_completion(&completion_call);
 
-    let mut remaining_image_slots =
-        MAX_CHAT_ASSETS.saturating_sub(conversation_image_count(conversation));
+    let mut remaining_image_slots = tool_state.available_image_slots(conversation);
     let prefix_exchanges = execute_advisory_task_segment(
         app,
         core,
@@ -602,7 +594,7 @@ pub(super) fn execute_positioned_stage_completion_round(
         tool_state,
         &prefix_calls,
         &mut remaining_image_slots,
-        cancellation_requested,
+        chat_activity,
     );
     tool_state.trace_and_record_results(
         core,
@@ -681,7 +673,7 @@ pub(super) fn execute_positioned_stage_completion_round(
             tool_state,
             &suffix_calls,
             &mut remaining_image_slots,
-            cancellation_requested,
+            chat_activity,
         )
     } else {
         let error = IpcError::scope_correction(

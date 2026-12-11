@@ -1,5 +1,7 @@
 //! Tools-disabled semantic summarization and checkpoint reuse.
 
+use std::sync::atomic::Ordering;
+
 use agent_core::{
     ContextAdmissionController, ContextAdmissionPolicy, ContextTokenEstimate, ExecutionLedger,
     ModelLedgerProjection, SemanticCompactionCheckpoint, UntrustedWorkingContextSummary,
@@ -21,7 +23,7 @@ use input::semantic_prompt;
 use input::semantic_prompt_request;
 
 use super::WorkingConversation;
-use crate::{AppCore, AppCoreError};
+use crate::{AppCore, AppCoreError, chat_generation::ChatPromptScope};
 
 pub(super) const SUMMARY_POLICY_VERSION: u16 = 3;
 const SUMMARY_REASONING_TOKENS: u64 = 256;
@@ -61,6 +63,7 @@ pub(crate) fn semantic_summary(
     conversation: &Conversation,
     working: &WorkingConversation,
     profile: &ActiveInferenceProfile,
+    scope: ChatPromptScope<'_>,
 ) -> Result<SemanticCompactionDisposition, AppCoreError> {
     let Some(compacted_range) = working.compacted_message_range() else {
         return Ok(SemanticCompactionDisposition::NotNeeded);
@@ -77,6 +80,16 @@ pub(crate) fn semantic_summary(
         .map_err(|_| agent_core::WorkingContextError::InvalidCheckpoint)?;
 
     let persist = |summary: &UntrustedWorkingContextSummary| {
+        if profile.binding().adapter() == ModelAdapterKind::Qwen4Native
+            && (scope
+                .activity
+                .is_some_and(|activity| activity.is_cancelled())
+                || scope
+                    .cancellation
+                    .is_some_and(|cancel| cancel.load(Ordering::Acquire)))
+        {
+            return Err(InferenceError::Cancelled.into());
+        }
         checkpoint::save_narrative(
             core,
             conversation,
@@ -112,6 +125,9 @@ pub(crate) fn semantic_summary(
                 .ok_or(agent_core::WorkingContextError::InvalidCheckpoint)?,
         ));
     }
+    if scope.answer_recovery_output_limit.is_some() {
+        return Ok(SemanticCompactionDisposition::Fallback(fallback));
+    }
 
     let start = reusable.map_or(0, |checkpoint| checkpoint.covered_message_count() as usize);
     let prior = reusable.map(SemanticCompactionCheckpoint::summary);
@@ -122,24 +138,8 @@ pub(crate) fn semantic_summary(
         &fallback,
         profile.binding().adapter(),
     )?;
-    let prompt_tokens = semantic_prompt_tokens(core, profile, &prompt)?;
-    let policy = ContextAdmissionPolicy::new(
-        u64::from(profile.context_tokens()),
-        SUMMARY_REASONING_TOKENS,
-    )
-    .map_err(|_| agent_core::WorkingContextError::InvalidPolicy)?;
-    let admission = ContextAdmissionController::new(policy);
-    if admission
-        .admit_model_pass(
-            u64::from(profile.context_tokens()),
-            ContextTokenEstimate {
-                conversation_history: prompt_tokens,
-                ..ContextTokenEstimate::default()
-            },
-            SUMMARY_CONTENT_TOKENS,
-        )
-        .is_err()
-    {
+    let prompt = prepare_summary_prompt(profile, prompt, scope)?;
+    if !summary_prompt_fits(core, generation_id, profile, &prompt, scope)? {
         persist(&fallback)?;
         return Ok(SemanticCompactionDisposition::Fallback(fallback));
     }
@@ -162,19 +162,59 @@ pub(crate) fn semantic_summary(
     Ok(SemanticCompactionDisposition::Generated(summary))
 }
 
-fn semantic_prompt_tokens(
+fn summary_prompt_fits(
     core: &AppCore,
+    generation_id: &str,
     profile: &ActiveInferenceProfile,
-    prompt: &model_runtime::PromptRenderRequest,
-) -> Result<u64, AppCoreError> {
-    let prepared = match profile.binding().adapter() {
+    prompt: &crate::PreparedChatPrompt,
+    scope: ChatPromptScope<'_>,
+) -> Result<bool, AppCoreError> {
+    let prompt_tokens = match core.exact_prompt_tokens(
+        generation_id,
+        prompt,
+        SUMMARY_GENERATION_TOKENS,
+        profile,
+        scope.cancellation,
+    ) {
+        Ok(tokens) => tokens,
+        Err(AppCoreError::ContextAdmission(
+            agent_core::ContextAdmissionError::ContextLimitExceeded { .. },
+        )) => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let context = u64::from(profile.context_tokens());
+    let policy = ContextAdmissionPolicy::new(context, SUMMARY_REASONING_TOKENS)
+        .map_err(|_| agent_core::WorkingContextError::InvalidPolicy)?;
+    Ok(ContextAdmissionController::new(policy)
+        .admit_model_pass(
+            context,
+            ContextTokenEstimate {
+                conversation_history: prompt_tokens,
+                ..ContextTokenEstimate::default()
+            },
+            SUMMARY_CONTENT_TOKENS,
+        )
+        .is_ok())
+}
+
+fn prepare_summary_prompt(
+    profile: &ActiveInferenceProfile,
+    prompt: model_runtime::PromptRenderRequest,
+    #[cfg_attr(not(unix), allow(unused_variables))] scope: ChatPromptScope<'_>,
+) -> Result<crate::PreparedChatPrompt, AppCoreError> {
+    Ok(match profile.binding().adapter() {
         ModelAdapterKind::GlimmerAtem => crate::PreparedChatPrompt::Local {
-            rendered: model_runtime::render_model_prompt(ModelAdapterKind::GlimmerAtem, prompt)?,
+            rendered: model_runtime::render_model_prompt(ModelAdapterKind::GlimmerAtem, &prompt)?,
             tools: prompt.tools.clone(),
         },
-        ModelAdapterKind::QwenNative => crate::PreparedChatPrompt::Qwen(prompt.clone()),
-    };
-    core.exact_prompt_tokens(&prepared, 0, SUMMARY_GENERATION_TOKENS, profile)
+        ModelAdapterKind::QwenNative => crate::PreparedChatPrompt::Qwen(prompt),
+        #[cfg(unix)]
+        ModelAdapterKind::Qwen4Native => {
+            crate::PreparedChatPrompt::Qwen4(crate::Qwen4Prompt::new(prompt, scope.activity))
+        }
+        #[cfg(not(unix))]
+        ModelAdapterKind::Qwen4Native => return Err(AppCoreError::UnsupportedConversationContent),
+    })
 }
 
 pub(crate) fn fresh_ledger_projection(
@@ -199,16 +239,9 @@ pub(crate) fn fresh_ledger(
 fn generate_summary(
     core: &AppCore,
     generation_id: &str,
-    prompt: model_runtime::PromptRenderRequest,
+    prepared: crate::PreparedChatPrompt,
     profile: &ActiveInferenceProfile,
 ) -> Result<String, AppCoreError> {
-    let prepared = match profile.binding().adapter() {
-        ModelAdapterKind::GlimmerAtem => crate::PreparedChatPrompt::Local {
-            rendered: model_runtime::render_model_prompt(ModelAdapterKind::GlimmerAtem, &prompt)?,
-            tools: prompt.tools.clone(),
-        },
-        ModelAdapterKind::QwenNative => crate::PreparedChatPrompt::Qwen(prompt),
-    };
     let mut content = String::new();
     let mut completed = false;
     let mut invalid = false;

@@ -20,14 +20,14 @@ projector, for example. The module list shows **Imported · Verified** or
 **Downloaded · Verified** after each successful operation. Verification of a
 large local file can take time without a download.
 
-Both Qwen and Glimmer require their main GGUF and image projector.
-Glimmer’s faster generation draft is optional. **Download required modules**
+Qwen3.8 and Glimmer require their main GGUF and image projector. Glimmer’s
+faster generation draft is optional. **Download required modules**
 downloads any missing required files; **Download all modules** includes optional
 files too. Already verified files are retained. The main button becomes
 **Finish setup** once every required module is verified; optional modules can be
 added later in Settings: choose **Manage modules** on the installed model
 card to open the module list. Setup completes automatically
-when every module is ready. Image projectors remain unloaded until image understanding needs them.
+when every required module is ready.
 
 External files remain yours: Minutus does not copy, move or delete them.
 **Remove from Minutus** in Settings forgets their registration and app-owned runtime references.
@@ -47,6 +47,29 @@ imported with an older build that stored only a path, use **Import local files**
 then **Locate local files** for each unavailable module once. Verification saves
 the persistent access grant without copying or moving the weights. Files on a
 disconnected drive, or access revoked by macOS, can still require locating again.
+
+### Qwen4 on Apple Silicon
+
+Minutus uses [`Qwen/Qwen4-35B-A3B`](https://huggingface.co/Qwen/Qwen4-35B-A3B/tree/849378c8db0d4537b7c6731738147378729d8920)
+through the pinned [`ggml-org/Qwen4-35B-A3B-GGUF`](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/tree/06c1bf24df22f0045948928730f4ac8169a81f30)
+Apache-2.0 conversion. The complete bundle is 33,512,032,704 bytes (31.21 GiB)
+of download and installed model data. All four files are required for setup.
+
+- `Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf`
+- `Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf`
+- `Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf`
+- `mmproj-Qwen4-35B-A3B-Q8_0.gguf`
+
+Use 32 GiB of unified memory as a starting recommendation for this profile.
+Streaming text, reasoning, structured tools and static image input were tested
+with Metal on an M1 Pro with 32 GiB of unified memory and macOS 26.7.3. Qwen4
+defaults to 32k and offers 16k, 64k, 128k, 256k, 512k and 1M in the chat capacity
+selector. The worker sizes its native cache to the admitted prompt and response
+allowance. Near-limit prompts can require substantially more memory than the
+32 GiB starting recommendation. Minutus allows up to 4,096 generated tokens and
+one image per message. Reasoning and tool calls share the output allowance.
+Audio and video input are outside the Qwen4 profile. Qwen4 draft acceleration is
+deferred, so the setup list contains the four ordinary generation files.
 
 ## Projects and files
 

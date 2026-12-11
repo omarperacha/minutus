@@ -135,6 +135,7 @@ fn model_round_trace_reports_shape_and_limit_without_model_content() {
         updated_at: "2026-08-19T00:00:00Z".to_owned(),
     };
     let generated = ChatGenerationRound {
+        adapter: ModelAdapterKind::QwenNative,
         activities: Vec::new(),
         reasoning: "private reasoning".to_owned(),
         content: "private answer".to_owned(),
@@ -142,6 +143,7 @@ fn model_round_trace_reports_shape_and_limit_without_model_content() {
         reason: GenerationCompletion::Length,
         image_ids: Vec::new(),
         binding_sha256: "a".repeat(64),
+        output_tokens: 1024,
         timing: RoundTiming::default(),
     };
     let admission = RoundAdmissionTelemetry {
@@ -239,6 +241,7 @@ fn assert_round_prefix_telemetry(value: &serde_json::Value) {
 fn request_telemetry_uses_verified_digest_counts_not_asset_ids() {
     let mut telemetry = RequestExecutionTelemetry::new();
     let round = |image_ids| ChatGenerationRound {
+        adapter: ModelAdapterKind::QwenNative,
         activities: Vec::new(),
         reasoning: "bounded extraction".to_owned(),
         content: String::new(),
@@ -246,6 +249,7 @@ fn request_telemetry_uses_verified_digest_counts_not_asset_ids() {
         reason: GenerationCompletion::Stop,
         image_ids,
         binding_sha256: "a".repeat(64),
+        output_tokens: 1024,
         timing: RoundTiming::default(),
     };
     telemetry.record_round(&round(vec![ipc_types::AssetId("asset".to_owned())]));

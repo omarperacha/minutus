@@ -5,8 +5,8 @@ use crate::{ArtifactFormat, bundled_catalogue};
 use super::*;
 
 #[test]
-fn gguf_is_recommended_and_mlx_requires_an_apple_silicon_experiment() -> Result<(), Box<dyn Error>>
-{
+fn qwen38_remains_portable_and_mlx_requires_an_apple_silicon_experiment()
+-> Result<(), Box<dyn Error>> {
     let catalogue = bundled_catalogue()?;
     let mlx = catalogue
         .models()
@@ -19,7 +19,7 @@ fn gguf_is_recommended_and_mlx_requires_an_apple_silicon_experiment() -> Result<
         .find(|m| m.key().id() == "qwen/qwen3.8-27b")
         .ok_or("missing GGUF")?;
     assert!(!mlx.is_recommended(ModelPlatform::AppleSilicon));
-    assert!(gguf.is_recommended(ModelPlatform::AppleSilicon));
+    assert!(!gguf.is_recommended(ModelPlatform::AppleSilicon));
     for platform in [ModelPlatform::AppleSilicon, ModelPlatform::Other] {
         assert!(gguf.supports_runtime(platform, false));
         assert!(gguf.supports_runtime(platform, true));
@@ -57,11 +57,11 @@ fn gguf_is_recommended_and_mlx_requires_an_apple_silicon_experiment() -> Result<
 #[test]
 fn mutated_tensor_manifest_and_gguf_tensor_mismatch_are_rejected() -> Result<(), Box<dyn Error>> {
     let mut document: serde_json::Value =
-        serde_json::from_str(include_str!("../../../catalogue/v4.json"))?;
+        serde_json::from_str(include_str!("../../../catalogue/v5.json"))?;
     document["models"][2]["backend"]["ollama"]["tensorBundleManifest"] = serde_json::json!("{}");
     assert!(crate::ModelCatalogue::parse_json(&document.to_string()).is_err());
     let mut document: serde_json::Value =
-        serde_json::from_str(include_str!("../../../catalogue/v4.json"))?;
+        serde_json::from_str(include_str!("../../../catalogue/v5.json"))?;
     document["models"][2]["artifact"]["format"] = serde_json::json!("gguf");
     assert!(crate::ModelCatalogue::parse_json(&document.to_string()).is_err());
     Ok(())

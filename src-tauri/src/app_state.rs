@@ -1,9 +1,8 @@
 //! Process-local controls for model downloads and chat generation.
 
-use super::{
-    Arc, AtomicBool, DownloadCancellation, IpcError, IpcErrorCode, Mutex, Ordering, PathBuf,
-    RequestId,
-};
+use app_core::ChatActivityLease;
+
+use super::{Arc, DownloadCancellation, IpcError, IpcErrorCode, Mutex, PathBuf, RequestId};
 
 pub(crate) const MODEL_DOWNLOAD_PROGRESS_EVENT: &str = "model-download-progress";
 pub(crate) const CHAT_GENERATION_EVENT: &str = "chat-generation-event";
@@ -18,8 +17,7 @@ pub(crate) struct SpeechInferenceExecutable(pub(crate) PathBuf);
 
 pub(crate) struct ActiveChatGeneration {
     request_id: RequestId,
-    cancellation_requested: Arc<AtomicBool>,
-    _activity: app_core::ChatActivityLease,
+    activity: Arc<ChatActivityLease>,
 }
 
 pub(crate) struct ChatGenerationControl {
@@ -36,8 +34,8 @@ impl ChatGenerationControl {
     pub(crate) fn begin(
         &self,
         request_id: RequestId,
-        activity: app_core::ChatActivityLease,
-    ) -> Result<Arc<AtomicBool>, IpcError> {
+        activity: ChatActivityLease,
+    ) -> Result<Arc<ChatActivityLease>, IpcError> {
         let mut active = self.active.lock().map_err(|_| IpcError::internal())?;
         if active.is_some() {
             return Err(IpcError {
@@ -46,26 +44,25 @@ impl ChatGenerationControl {
                 retryable: true,
             });
         }
-        let cancellation_requested = Arc::new(AtomicBool::new(false));
+        let activity = Arc::new(activity);
         *active = Some(ActiveChatGeneration {
             request_id,
-            cancellation_requested: Arc::clone(&cancellation_requested),
-            _activity: activity,
+            activity: Arc::clone(&activity),
         });
-        Ok(cancellation_requested)
+        Ok(activity)
     }
 
     pub(crate) fn cancel(
         &self,
         request_id: &RequestId,
-    ) -> Result<Option<Arc<AtomicBool>>, IpcError> {
+    ) -> Result<Option<Arc<ChatActivityLease>>, IpcError> {
         let active = self.active.lock().map_err(|_| IpcError::internal())?;
         Ok(active
             .as_ref()
             .filter(|active| active.request_id == *request_id)
             .map(|active| {
-                active.cancellation_requested.store(true, Ordering::Release);
-                Arc::clone(&active.cancellation_requested)
+                active.activity.cancel();
+                Arc::clone(&active.activity)
             }))
     }
 
@@ -83,7 +80,7 @@ impl ChatGenerationControl {
         if let Ok(active) = self.active.lock()
             && let Some(active) = active.as_ref()
         {
-            active.cancellation_requested.store(true, Ordering::Release);
+            active.activity.cancel();
         }
     }
 

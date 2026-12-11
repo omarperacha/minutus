@@ -1,13 +1,22 @@
 //! Persistent read-only model-file scopes owned by the native desktop host.
-use app_core::ExternalModelAccess;
+use app_core::{AppCore, AppCoreError, ExternalModelAccess};
 use model_runtime::ExternalModelError;
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
 };
 
 use crate::workspace_bookmark::{self, SecurityScopedWorkspace};
+
+pub(crate) fn configure(core: AppCore, application: &Path) -> Result<AppCore, AppCoreError> {
+    let core = core.with_external_model_access(Arc::new(ModelFileAccess::default()))?;
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let core = crate::native_qwen4::configure(core, application);
+    #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+    let _ = application;
+    Ok(core)
+}
 
 /// Scopes live while registered files may be used by inherited runtime children.
 /// Replacement/removal stops those children before releasing the corresponding

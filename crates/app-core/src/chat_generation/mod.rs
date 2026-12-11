@@ -4,6 +4,8 @@ mod continuation;
 mod history;
 mod presentation;
 mod prompt;
+#[cfg(unix)]
+mod qwen4;
 mod runtime;
 mod scheduling;
 mod support;
@@ -11,6 +13,9 @@ mod support;
 pub use continuation::ChatPromptContinuation;
 pub(crate) use presentation::ResolvedRichInputPresentationPolicy;
 pub use presentation::{RichInputIdentity, RichInputPresentationPolicy};
+pub(crate) use prompt::ChatPromptScope;
+#[cfg(unix)]
+pub use qwen4::Qwen4Prompt;
 pub use scheduling::ToolScheduleLimits;
 
 #[cfg(test)]
