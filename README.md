@@ -111,13 +111,15 @@ three Q4_K_M weight shards and the matching Q8_0 vision projector. Qwen4 draft
 acceleration is deferred. [Pinned GGUF bundle](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/tree/06c1bf24df22f0045948928730f4ac8169a81f30) ·
 [Required files and setup](docs/usage.md#qwen4-on-apple-silicon).
 
-In the chat composer, **Capacity** offers 16k, **Default · 32k**, 64k, 128k,
-**Super · 256k**, **Ultra · 512k** and **Max · 1M**. The selected window
-includes the prompt and reserved output. Longer prompts need more memory and
-take longer to process.
+In the chat composer, **Capacity** offers **Small · 16k**, **Default · 32k**,
+**Large · 64k**, **Extra large · 128k**, **Super · 256k**, **Ultra · 512k** and
+**Max · 1M**. The selected window includes the prompt and reserved output.
+Longer prompts need more memory and take longer to process.
 
 At 64k or above, choose **Output limit > Extended · 8,192** to raise the
-per-round ceiling. Effort can set a lower allowance for an individual round.
+per-round ceiling. Deep effort can use the full allowance. If Qwen4 hits the
+limit mid-answer in a regular chat, Minutus saves the partial reply and ends
+the turn. Send a follow-up to continue from where it stopped.
 
 An M1 Pro with 32 GiB unified memory and macOS 26.7.3 completed near-limit
 synthetic prompts at 64k and 128k. The 256k, 512k and 1M settings passed
