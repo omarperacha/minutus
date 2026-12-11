@@ -76,9 +76,11 @@ pub(super) fn execute_chat_generation_round(
         &tool_state.prompt_continuation,
     )?;
     let preparation_ms = preparation_started.elapsed().as_millis();
-    tool_state
-        .contract_report
-        .bind(&prepared.binding, prepared.context_tokens);
+    tool_state.contract_report.bind(
+        &prepared.binding,
+        prepared.context_tokens,
+        settings.extended_output,
+    );
     #[cfg(debug_assertions)]
     let admitted_prompt_tokens = prepared.admitted_prompt_tokens;
     #[cfg(debug_assertions)]

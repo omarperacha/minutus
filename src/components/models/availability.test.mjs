@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { capacityForModel, contextOptionsForModel, contextTokensForModel, modelAvailabilityLabel, localFileActionLabel, savedContextCapacity } from "./availability.ts";
+import { capacityForModel, contextOptionsForModel, contextTokensForModel, modelAvailabilityLabel, localFileActionLabel, savedContextCapacity, supportsExtendedQwen4Output } from "./availability.ts";
 
 test("first presentation offers import while missing registered files offer locate", () => {
   assert.equal(modelAvailabilityLabel({ registrationState: "notInstalled" }), "Not installed");
@@ -27,6 +27,18 @@ test("a saved Qwen4 capacity respects the selected legacy model's limit", () => 
   assert.equal(contextTokensForModel("512k", qwen38), 262_144);
   assert.equal(contextTokensForModel("max", qwen38), 262_144);
   assert.equal(capacityForModel("1m", { id: "small-model", contextLimitTokens: 32_768 }), "default");
+});
+
+test("extended output is available to Qwen4 at 64k and above", () => {
+  const qwen4 = { id: "qwen/qwen4-35b-a3b", contextLimitTokens: 1_048_576 };
+  for (const capacity of ["large", "extraLarge", "256k", "512k", "1m"]) {
+    assert.equal(supportsExtendedQwen4Output(capacity, qwen4), true);
+  }
+  for (const capacity of ["small", "default"]) {
+    assert.equal(supportsExtendedQwen4Output(capacity, qwen4), false);
+  }
+  assert.equal(supportsExtendedQwen4Output("1m", { ...qwen4, id: "qwen/qwen3.8-27b" }), false);
+  assert.equal(supportsExtendedQwen4Output("1m", { ...qwen4, contextLimitTokens: 32_768 }), false);
 });
 
 test("changed files offer recovery while available models do not offer import", () => {

@@ -11,15 +11,20 @@ const MAX_RETAINED_EXCHANGES: usize = 32;
 
 #[derive(Default)]
 pub(super) struct ContractReportState {
-    binding: Option<(GenerationBinding, u32)>,
+    binding: Option<(GenerationBinding, u32, bool)>,
     revision: Option<usize>,
     exchanges: Vec<ChatToolExchange>,
     excluded: bool,
 }
 
 impl ContractReportState {
-    pub(super) fn bind(&mut self, binding: &GenerationBinding, context_tokens: u32) {
-        self.binding = Some((binding.clone(), context_tokens));
+    pub(super) fn bind(
+        &mut self,
+        binding: &GenerationBinding,
+        context_tokens: u32,
+        extended_output: bool,
+    ) {
+        self.binding = Some((binding.clone(), context_tokens, extended_output));
     }
 
     pub(super) fn record(
@@ -170,11 +175,11 @@ impl ContractReportState {
         profile: ExecutionProfileDecision,
         request: (&str, &ChatActivityLease),
     ) -> Option<ChatTerminal> {
-        let (binding, context_tokens) = self.binding.as_ref()?;
+        let (binding, context_tokens, extended_output) = self.binding.as_ref()?;
         if !core
             .admit_host_final_report(
                 conversation,
-                (binding, *context_tokens),
+                (binding, *context_tokens, *extended_output),
                 &rendered,
                 profile,
                 request,

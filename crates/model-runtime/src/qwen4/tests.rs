@@ -128,6 +128,51 @@ fn selected_capacity_bounds_prompt_positions_and_output_together() {
 }
 
 #[test]
+fn extended_output_requires_a_compatible_context_and_reserves_its_full_budget() {
+    use protocol::validate_context_admission as admit;
+
+    for context in [16_384, 32_768] {
+        assert!(admit(1, 4_096, context).is_ok());
+        assert_eq!(
+            admit(1, 4_097, context),
+            Err(Qwen4WorkerError::InvalidAdmission)
+        );
+    }
+    for context in [65_536, 131_072, 262_144, 524_288, 1_048_576] {
+        let maximum_prompt = context as usize - 8_192;
+        assert!(admit(maximum_prompt, 8_192, context).is_ok());
+        assert_eq!(
+            admit(maximum_prompt + 1, 8_192, context),
+            Err(Qwen4WorkerError::InvalidAdmission)
+        );
+        assert_eq!(
+            admit(1, 8_193, context),
+            Err(Qwen4WorkerError::InvalidAdmission)
+        );
+    }
+}
+
+#[test]
+fn extended_output_stream_requires_its_exact_terminal_count() -> Result<(), Qwen4WorkerError> {
+    let mut generation = Generation::new(1, 8_192, 1);
+    generation.accept(event(2, 1, 0)?, &[], |_| {})?;
+    generation.accept(event(9, 1, 4)?, &1_u32.to_le_bytes(), |_| {})?;
+    generation.accept(event(3, 1, 0)?, &[], |_| {})?;
+    for _ in 0..8_192 {
+        generation.accept(event(4, 1, 5)?, &[0, 0, 0, 0, b'x'], |_| {})?;
+    }
+    assert_eq!(
+        generation.accept(event(5, 1, 5)?, &[1, 0xff, 0x1f, 0, 0], |_| {}),
+        Err(Qwen4WorkerError::InvalidResponse)
+    );
+    assert_eq!(
+        generation.accept(event(5, 1, 5)?, &[1, 0, 0x20, 0, 0], |_| {})?,
+        Some(Qwen4Finish::OutputLimit)
+    );
+    Ok(())
+}
+
+#[test]
 fn worker_must_confirm_the_selected_capacity() -> Result<(), Box<dyn Error>> {
     let fixture = Fixture::worker(
         "#!/bin/sh\n\

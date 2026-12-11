@@ -20,6 +20,9 @@ using namespace qw4;
 
 constexpr uint32_t batch_tokens = 256;
 constexpr uint32_t default_context = 32768;
+constexpr uint32_t default_output = 4096;
+constexpr uint32_t extended_output = 8192;
+constexpr uint32_t extended_context_minimum = 65536;
 using Model = std::unique_ptr<llama_model, decltype(&llama_model_free)>;
 using Context = std::unique_ptr<llama_context, decltype(&llama_free)>;
 using Projector = std::unique_ptr<mtmd_context, decltype(&mtmd_free)>;
@@ -124,11 +127,12 @@ llama_pos evaluate_chat(mtmd_context * projector, llama_context * context, uint3
     return position;
 }
 
-Sampler chat_sampler(const llama_vocab * vocab, bool thinking) {
+Sampler chat_sampler(const llama_vocab * vocab, bool thinking, uint32_t limit) {
     Sampler sampler(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
     if (!thinking) {
         llama_sampler_chain_add(sampler.get(),
-            llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), max_output, 1.0f, 0.0f, 1.5f));
+            llama_sampler_init_penalties(llama_vocab_n_tokens(vocab),
+                static_cast<int32_t>(std::max(default_output, limit)), 1.0f, 0.0f, 1.5f));
     }
     llama_sampler_chain_add(sampler.get(), llama_sampler_init_temp(thinking ? 1.0f : 0.7f));
     llama_sampler_chain_add(sampler.get(), llama_sampler_init_top_k(20));
@@ -174,6 +178,7 @@ void ready(uint32_t context_tokens) {
 void serve(llama_model * model, mtmd_context * projector, uint32_t capacity) {
     const auto * vocab = llama_model_get_vocab(model);
     const auto initial_context = std::min(default_context, capacity);
+    const auto max_output = capacity >= extended_context_minimum ? extended_output : default_output;
     Context context(nullptr, llama_free);
     if (capacity <= default_context) {
         prepare_context(context, model, initial_context);
@@ -203,7 +208,7 @@ void serve(llama_model * model, mtmd_context * projector, uint32_t capacity) {
                 const auto position = evaluate_chat(projector, context.get(), id, chat.chunks);
                 chat.chunks.reset();
                 emit(Event::Prefilled, id);
-                generate(context.get(), vocab, id, position, value, chat_sampler(vocab, chat.thinking));
+                generate(context.get(), vocab, id, position, value, chat_sampler(vocab, chat.thinking, value));
             }
             continue;
         }
@@ -266,7 +271,7 @@ uint32_t requested_context(std::string_view value) {
     if (result.ec != std::errc{} || result.ptr != value.data() + value.size()) {
         return 0;
     }
-    if ((capacity >= 4096 && capacity <= default_context) || capacity == 65536 || capacity == 131072
+    if ((capacity >= 4096 && capacity <= default_context) || capacity == extended_context_minimum || capacity == 131072
         || capacity == 262144 || capacity == 524288 || capacity == 1048576) {
         return capacity;
     }

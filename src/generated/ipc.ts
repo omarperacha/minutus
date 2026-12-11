@@ -1991,6 +1991,10 @@ modelSelection: ModelSelection | null,
  */
 contextTokens: number | null,
 /**
+ * Opts in to the extended Qwen4 output ceiling for a compatible context.
+ */
+extendedOutput: boolean,
+/**
  * Explicit per-round reasoning and output policy; absent uses host selection.
  */
 effort: ChatEffort | null, };

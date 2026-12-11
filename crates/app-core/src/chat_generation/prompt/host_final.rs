@@ -16,7 +16,7 @@ impl AppCore {
     pub fn admit_host_final_report(
         &self,
         conversation: &Conversation,
-        selected_profile: (&GenerationBinding, u32),
+        selected_profile: (&GenerationBinding, u32, bool),
         text: &str,
         decision: ExecutionProfileDecision,
         request: (&str, &ChatActivityLease),
@@ -27,7 +27,7 @@ impl AppCore {
         if text.trim().is_empty() || text.len() > 8 * 1024 || request.1.is_cancelled() {
             return Ok(false);
         }
-        let (binding, context_tokens) = selected_profile;
+        let (binding, context_tokens, extended_output) = selected_profile;
         let selection = self.conversation_model(&conversation.id)?;
         if !selection.is_some_and(|selection| {
             selection.model_id == binding.model_id()
@@ -46,13 +46,22 @@ impl AppCore {
             let _ = context_tokens;
             self.model_for_binding(binding)?
         };
+        let maximum_output = if extended_output {
+            #[cfg(unix)]
+            if binding.adapter() == model_runtime::ModelAdapterKind::Qwen4Native
+                && model_runtime::qwen4::supports_extended_output(context_tokens)
+            {
+                model_runtime::qwen4::QWEN4_EXTENDED_OUTPUT_TOKENS
+            } else {
+                return Ok(false);
+            }
+            #[cfg(not(unix))]
+            return Ok(false);
+        } else {
+            product_output_tokens(model)
+        };
         let ledger = working_context::semantic::fresh_ledger(self, conversation)?;
-        let (budget, _) = selected_round_budget(
-            ledger.as_ref(),
-            decision,
-            product_output_tokens(model),
-            None,
-        );
+        let (budget, _) = selected_round_budget(ledger.as_ref(), decision, maximum_output, None);
         #[cfg(unix)]
         if binding.adapter() == model_runtime::ModelAdapterKind::Qwen4Native {
             return Ok(self.count_qwen4_output(model.key(), request, text)? <= budget.output_tokens);

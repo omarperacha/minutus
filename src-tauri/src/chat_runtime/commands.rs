@@ -74,6 +74,7 @@ fn start_chat_generation_blocking(
     let selection = request.model_selection;
     let settings = ChatGenerationSettings {
         context_tokens: request.context_tokens,
+        extended_output: request.extended_output,
         effort: request.effort,
     };
     let conversation = match core.append_user_message(

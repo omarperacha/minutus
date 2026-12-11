@@ -50,7 +50,7 @@ import { resolveComposerModel } from "./chat/modelSelection";
 import type { ScopedModelSelection } from "./chat/modelSelection";
 import { DictationButton, DictationStatus } from "./chat/ComposerDictation";
 import { ComposerSettings } from "./chat/ComposerSettings";
-import { contextTokensForModel, EXTRA_LARGE_CONTEXT_TOKENS, savedContextCapacity } from "./models/availability";
+import { contextTokensForModel, EXTRA_LARGE_CONTEXT_TOKENS, savedContextCapacity, supportsExtendedQwen4Output } from "./models/availability";
 import type { CapacityChoice } from "./models/availability";
 import { shouldSubmitComposerKey } from "./chat/dictation";
 import { useDictation } from "./chat/useDictation";
@@ -389,6 +389,7 @@ export function ChatWorkspace({
   const [modelError, setModelError] = useState<string | null>(null);
   const [capacity, setCapacity] = useState<CapacityChoice>("default");
   const [effort, setEffort] = useState<ChatEffort | null>("quick");
+  const [extendedOutput, setExtendedOutput] = useState(false);
   const textarea = useRef<HTMLTextAreaElement | null>(null);
   const draftRevision = useRef(0);
   const activeConversation = useRef(conversation);
@@ -425,16 +426,17 @@ export function ChatWorkspace({
   }, [conversation?.id]);
 
   useEffect(() => {
-    let parsed: { capacity?: CapacityChoice | number; effort?: string | null } | null = null;
+    let parsed: { capacity?: CapacityChoice | number; effort?: string | null; extendedOutput?: boolean } | null = null;
     try {
       const saved = window.localStorage.getItem(settingsKey);
-      parsed = saved ? JSON.parse(saved) as { capacity?: CapacityChoice | number; effort?: string | null } : null;
+      parsed = saved ? JSON.parse(saved) : null;
     } catch {
       parsed = null;
     }
     setCapacity(savedContextCapacity(parsed?.capacity));
     setEffort(parsed?.effort === null ? null
       : parsed?.effort === "balanced" || parsed?.effort === "deep" ? parsed.effort : "quick");
+    setExtendedOutput(parsed?.extendedOutput === true);
   }, [settingsKey]);
 
   useEffect(() => {
@@ -471,10 +473,15 @@ export function ChatWorkspace({
     return () => { mounted = false; };
   }, [conversation?.id, projectId, modelScope, overridesSaved, models, defaultModel, hidden]);
 
-  function updateResponseSettings(nextCapacity: CapacityChoice, nextEffort: ChatEffort | null) {
+  function updateResponseSettings(
+    nextCapacity: CapacityChoice, nextEffort: ChatEffort | null, nextExtendedOutput = extendedOutput,
+  ) {
     setCapacity(nextCapacity);
     setEffort(nextEffort);
-    window.localStorage.setItem(settingsKey, JSON.stringify({ capacity: nextCapacity, effort: nextEffort }));
+    setExtendedOutput(nextExtendedOutput);
+    window.localStorage.setItem(settingsKey, JSON.stringify({
+      capacity: nextCapacity, effort: nextEffort, extendedOutput: nextExtendedOutput,
+    }));
   }
 
   useEffect(() => {
@@ -738,6 +745,7 @@ export function ChatWorkspace({
       assetIds: attachments.map(({ receipt }) => receipt.assetId),
       modelSelection: selectedModel,
       contextTokens: contextTokensForModel(capacity, selectedCatalogue),
+      extendedOutput: extendedOutput && supportsExtendedQwen4Output(capacity, selectedCatalogue),
       effort,
     };
     updateDraft("");
@@ -763,7 +771,7 @@ export function ChatWorkspace({
       if (conversation === null) {
         window.localStorage.setItem(
           `minutus-response-settings:${accepted.conversation.id}`,
-          JSON.stringify({ capacity, effort }),
+          JSON.stringify({ capacity, effort, extendedOutput: request.extendedOutput }),
         );
       }
       recordSendAccepted(sendStarted);
@@ -1150,14 +1158,19 @@ export function ChatWorkspace({
             model={selectedModel}
             capacity={capacity}
             effort={effort}
+            extendedOutput={extendedOutput}
             disabled={generating || dictation.active}
             loadingModel={modelLoading}
             onModelChange={(choice) => {
               setPickedModel({ scope: modelScope, selection: choice });
               setModelError(null);
+              if (extendedOutput) updateResponseSettings(capacity, effort, false);
             }}
-            onCapacityChange={(next) => updateResponseSettings(next, effort)}
+            onCapacityChange={(next) => updateResponseSettings(
+              next, effort, extendedOutput && supportsExtendedQwen4Output(next, selectedCatalogue),
+            )}
             onEffortChange={(next) => updateResponseSettings(capacity, next)}
+            onExtendedOutputChange={(next) => updateResponseSettings(capacity, effort, next)}
           />
         </div>
         <DictationStatus

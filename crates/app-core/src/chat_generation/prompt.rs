@@ -516,7 +516,8 @@ impl AppCore {
         let selection = self
             .conversation_model(&conversation.id)?
             .ok_or(AppCoreError::InstalledModelNotFound)?;
-        let profile = self.inference_profile_for_selection(&selection, context_tokens_override)?;
+        let limits = (context_tokens_override, maximum_output_tokens);
+        let profile = self.inference_profile_for_selection(&selection, limits)?;
         let scope = scope.bind_answer_recovery(
             orchestration.answer_recovery(),
             profile.binding(),
@@ -736,9 +737,10 @@ impl AppCore {
     fn inference_profile_for_selection(
         &self,
         selection: &ModelSelection,
-        context_tokens_override: Option<u32>,
+        limits: (Option<u32>, u32),
     ) -> Result<model_runtime::ActiveInferenceProfile, AppCoreError> {
         let model = self.validated_chat_selection(selection)?;
+        let (context_tokens_override, maximum_output_tokens) = limits;
         let context_tokens = context_tokens_override.unwrap_or(model.defaults().context_tokens());
         if context_tokens < model.defaults().output_tokens()
             || context_tokens > model.capabilities().context_limit_tokens()
@@ -747,16 +749,24 @@ impl AppCore {
         }
         #[cfg(unix)]
         if self.qwen4_chat_supported(model) {
-            if !model_runtime::qwen4::supports_context(context_tokens) {
+            let standard = product_output_tokens(model);
+            if !model_runtime::qwen4::supports_context(context_tokens)
+                || (maximum_output_tokens > standard
+                    && !(model_runtime::qwen4::supports_extended_output(context_tokens)
+                        && maximum_output_tokens
+                            == model_runtime::qwen4::QWEN4_EXTENDED_OUTPUT_TOKENS))
+            {
                 return Err(AppCoreError::InvalidInferenceLimits);
             }
             return Ok(model_runtime::ActiveInferenceProfile::verified(
                 self.qwen4_binding(model, context_tokens)?,
                 context_tokens,
-                product_output_tokens(model),
+                standard.max(maximum_output_tokens),
                 None,
             ));
         }
+        #[cfg(not(unix))]
+        let _ = maximum_output_tokens;
         if context_tokens > crate::MAX_PRODUCT_CONTEXT_TOKENS {
             return Err(AppCoreError::InvalidInferenceLimits);
         }

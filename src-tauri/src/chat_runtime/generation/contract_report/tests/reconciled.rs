@@ -212,7 +212,7 @@ fn qwen4_direct_and_after_model_reports_use_the_same_verified_output() -> TestRe
     let context = model.defaults().context_tokens();
     let binding = GenerationBinding::qwen4_native(model, &digest, context).ok_or("binding")?;
     let mut state = replay()?;
-    state.contract_report.bind(&binding, context);
+    state.contract_report.bind(&binding, context, false);
     let profile = ExecutionProfileDecision {
         profile: ExecutionProfile::Latency,
         work: ExecutionWorkKind::Evidence,
@@ -256,7 +256,7 @@ fn qwen4_direct_and_after_model_reports_use_the_same_verified_output() -> TestRe
         matches!(direct, Some(ChatTerminal::Final { text, .. }) if text == include_str!("reconciled_report.md"))
     );
 
-    state.contract_report.bind(&binding, context / 2);
+    state.contract_report.bind(&binding, context / 2, false);
     assert!(
         state
             .contract_report

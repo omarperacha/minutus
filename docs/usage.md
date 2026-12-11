@@ -66,8 +66,11 @@ with Metal on an M1 Pro with 32 GiB of unified memory and macOS 26.7.3. Qwen4
 defaults to 32k and offers 16k, 64k, 128k, 256k, 512k and 1M in the chat capacity
 selector. The worker sizes its native cache to the admitted prompt and response
 allowance. Near-limit prompts can require substantially more memory than the
-32 GiB starting recommendation. Minutus allows up to 4,096 generated tokens and
-one image per message. Reasoning and tool calls share the output allowance.
+32 GiB starting recommendation. Qwen4 allows one image per message and defaults
+to a 4,096-token output ceiling per model round. With capacity set to 64k or above,
+choose **Output limit > Extended · 8,192** to raise that ceiling. Effort can set a
+lower allowance for a round. Reasoning, answers and tool calls share the
+allowance, which is reserved from the selected context.
 Audio and video input are outside the Qwen4 profile. Qwen4 draft acceleration is
 deferred, so the setup list contains the four ordinary generation files.
 

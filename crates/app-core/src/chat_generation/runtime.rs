@@ -85,11 +85,40 @@ impl AppCore {
         selection: &ModelSelection,
         require_multimodal: bool,
     ) -> Result<u32, AppCoreError> {
+        self.ensure_selected_chat_model_loaded_with_output(
+            executable,
+            selection,
+            require_multimodal,
+            None,
+        )
+    }
+
+    /// Loads the selected chat model and authorises its request-level output ceiling.
+    ///
+    /// # Errors
+    /// Rejects an unavailable model or an extended output context unsupported by its runtime.
+    pub fn ensure_selected_chat_model_loaded_with_output(
+        &self,
+        executable: impl AsRef<Path>,
+        selection: &ModelSelection,
+        require_multimodal: bool,
+        extended_output_context: Option<u32>,
+    ) -> Result<u32, AppCoreError> {
         let model = self.validated_chat_selection(selection)?;
         #[cfg(unix)]
         if self.qwen4_chat_supported(model) {
-            self.qwen4_binding(model, model.defaults().context_tokens())?;
+            let context = extended_output_context.unwrap_or(model.defaults().context_tokens());
+            self.qwen4_binding(model, context)?;
+            if extended_output_context.is_some() {
+                if !model_runtime::qwen4::supports_extended_output(context) {
+                    return Err(AppCoreError::InvalidInferenceLimits);
+                }
+                return Ok(model_runtime::qwen4::QWEN4_EXTENDED_OUTPUT_TOKENS);
+            }
             return Ok(product_output_tokens(model));
+        }
+        if extended_output_context.is_some() {
+            return Err(AppCoreError::InvalidInferenceLimits);
         }
         #[cfg(unix)]
         let _legacy = self.qwen4.legacy_admission()?;

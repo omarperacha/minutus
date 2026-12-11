@@ -50,6 +50,10 @@ export function capacityForModel(capacity: CapacityChoice, model: ContextModel |
   return contextOptionsForModel(model).find((item) => item.tokens === tokens)?.key ?? "default";
 }
 
+export function supportsExtendedQwen4Output(capacity: CapacityChoice, model: ContextModel | undefined): boolean {
+  return isQwen4(model) && (contextTokensForModel(capacity, model) ?? 0) >= 65_536;
+}
+
 export function modelAvailabilityLabel(model: Pick<CatalogueModel, "registrationState">): string {
   switch (model.registrationState) {
     case "incomplete": return "Setup incomplete — required modules missing";

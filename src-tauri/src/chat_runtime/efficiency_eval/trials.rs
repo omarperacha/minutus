@@ -48,7 +48,7 @@ impl Suite {
             return Err("evaluation bounds exceeded".into());
         }
         for case in &cases {
-            case_context_tokens(case)?;
+            case_settings(case)?;
             if value["fixture_only"] == true && case["workspace_fixture"].as_str().is_none() {
                 return Err("local fixture cases require an isolated workspace fixture".into());
             }
@@ -108,7 +108,7 @@ pub(super) fn run(
     for block in usize::from(!suite.warmup)..=suite.repeats {
         for offset in 0..suite.cases.len() {
             let case = &suite.cases[(offset + block) % suite.cases.len()];
-            let context_tokens = case_context_tokens(case)?;
+            let settings = case_settings(case)?;
             let conversation = conversation_for_case(
                 core,
                 case,
@@ -143,8 +143,9 @@ pub(super) fn run(
                         Vec::new()
                     },
                     model_selection: None,
-                    context_tokens,
-                    effort: None,
+                    context_tokens: settings.context_tokens,
+                    extended_output: settings.extended_output,
+                    effort: settings.effort,
                 }
                 .validate()
                 .map_err(|error| format!("invalid fixture: {error:?}"))?;
@@ -165,15 +166,12 @@ pub(super) fn run(
                     executable,
                     conversation,
                     suite.timeout_seconds,
-                    ChatGenerationSettings {
-                        context_tokens,
-                        ..Default::default()
-                    },
+                    settings,
                 )?;
                 let completed = row["terminal"]["type"] == "final";
                 let row = json!({"schema_version": 1, "case": case["id"], "block": block,
                     "warmup": block == 0, "phase": phase, "started_at": started_at,
-                    "context_tokens": context_tokens,
+                    "context_tokens": settings.context_tokens, "extended_output": settings.extended_output,
                     "measurement": row});
                 writeln!(output, "{row}")?;
                 output.flush()?;
@@ -187,13 +185,28 @@ pub(super) fn run(
     Ok(())
 }
 
-fn case_context_tokens(case: &Value) -> EvalResult<Option<u32>> {
-    case.get("context_tokens")
-        .map(|value| {
+fn case_settings(case: &Value) -> EvalResult<ChatGenerationSettings> {
+    let context_tokens = case
+        .get("context_tokens")
+        .map(|value| -> EvalResult<u32> {
             let tokens = value.as_u64().ok_or("context_tokens must be an integer")?;
             Ok(u32::try_from(tokens)?)
         })
-        .transpose()
+        .transpose()?;
+    let extended_output = case
+        .get("extended_output")
+        .map(|value| value.as_bool().ok_or("extended_output must be boolean"))
+        .transpose()?
+        .unwrap_or_default();
+    let effort = case
+        .get("effort")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()?;
+    Ok(ChatGenerationSettings {
+        context_tokens,
+        extended_output,
+        effort,
+    })
 }
 
 fn case_prompts(case: &Value) -> EvalResult<Vec<(&'static str, &str)>> {

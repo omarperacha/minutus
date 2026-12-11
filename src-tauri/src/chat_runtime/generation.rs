@@ -129,6 +129,7 @@ const STREAM_PROGRESS_INTERVAL: Duration = Duration::from_secs(30);
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct ChatGenerationSettings {
     pub(super) context_tokens: Option<u32>,
+    pub(super) extended_output: bool,
     pub(super) effort: Option<ChatEffort>,
 }
 
@@ -1108,10 +1109,11 @@ pub(super) fn prepare_chat_generation(
         .conversation_model(&conversation.id)
         .and_then(|selection| selection.ok_or(AppCoreError::InstalledModelNotFound))
         .and_then(|selection| {
-            core.ensure_selected_chat_model_loaded_for_assets(
+            core.ensure_selected_chat_model_loaded_with_output(
                 executable,
                 &selection,
                 conversation_image_count(conversation) > 0,
+                settings.context_tokens.filter(|_| settings.extended_output),
             )
         })
         .map_err(|error| {

@@ -20,13 +20,8 @@ in this repository or app bundle.
 
 ## Run from source (release build)
 
-> **Early source beta — `0.1.0-beta.1`.** Features may fail,
-> compatibility is still being validated, and breaking changes are expected.
-> Not recommended for production use.
-
-The initial beta is distributed as source on GitHub. A signed, notarised Apple
-Silicon DMG will follow developer validation. The release
-configuration below produces a local build but does not indicate a stable release.
+Minutus is in beta. The instructions below build an optimised app from your
+checkout. See [release and distribution details](docs/releases.md).
 
 Requires Apple Silicon macOS 13.3+, Xcode command-line tools, CMake 3.24+,
 Python 3.12+, Node.js 22.23.4, pnpm 10.2.0, and Rust via rustup. The Rust toolchain and
@@ -49,10 +44,9 @@ On subsequent builds, run the script and then `open`. The script selects the
 pinned Node version with nvm when available, checks prerequisites and stops on
 the first failure. It does not launch the app or install system prerequisites.
 
-Bootstrap downloads hash-verified public runtime sources and native runtime
-archives, then builds the tokeniser, speech helper and computation service.
-It does not download model weights. Choose Download or Import local files in
-the app during model setup.
+Bootstrap downloads hash-verified runtime sources and archives, then builds
+the Qwen4 inference worker, tokeniser, speech helper and computation service.
+Download or import the model weights separately in the app.
 
 The local app is signed ad hoc and works without an Apple developer account or
 certificate, including its wallet. Official distribution signing and notarisation
@@ -64,7 +58,7 @@ are separate. See [build instructions](docs/build.md) for troubleshooting and
 | Use case | What Minutus currently supports |
 | --- | --- |
 | Chat and reasoning | Local text conversations, streamed replies, project chat history, and Quick/Balanced/Deep effort controls. |
-| Image understanding | Questions about static PNG, JPEG and WebP images, including images in a granted workspace. Vision requires the matching model projector; at most four images per model request. |
+| Image understanding | Questions about static PNG, JPEG and WebP images, including images in a granted workspace. Vision requires the model’s matching projector. Image limits depend on the selected model. |
 | Workspace assistance | Find, search and read granted files; create folders and edit text, code, CSV and TSV with write permission. File edits have diffs and explicit undo. Credential and execution-control paths are protected. |
 | Computation and data tasks | Bounded JavaScript computation in an isolated native service, including calculations over explicitly bound project inputs. It has no general shell, Python environment or ambient filesystem/network access. |
 | Web research (search requires configuration) | Brave Search with a configured API key, and bounded public HTTPS retrieval. Native approval shows the search query or full retrieval URL. This is retrieval, not interactive browser automation. |
@@ -105,18 +99,32 @@ for every task or context size. Weights are installed separately from the app.
 | **Muse Glimmer 30B · GGUF (Q4_K_M)** | Integrated alternative | Text, reasoning, image understanding with its projector, and structured tool calls for the same app workflows | About 18.4 GiB complete bundle; 24 GiB memory recommended |
 | **Whisper large-v3-turbo Q5_0** | Separate optional dictation model | Speech-to-text input for chat | About 547 MiB; installed independently |
 
-Chat profiles default to a 32,768-token context. Qwen4 offers 16k, 32k, 64k,
-128k, 256k, 512k and 1M. Catalogue maxima are 131,072 for Glimmer and 262,144
-for Qwen3.8. Longer prompts require more memory and prefill time.
-Configured output ceilings are 4,096 tokens for Glimmer and Qwen4 and 8,192 for
-Qwen3.8. Reasoning, text and tool calls share those allowances. Execution
-profiles can use less.
+Chat profiles default to a 32,768-token context. Catalogue maxima are 131,072
+for Glimmer and 262,144 for Qwen3.8. Per-round output defaults to a 4,096-token
+ceiling for Glimmer and Qwen4. Qwen3.8 has an 8,192-token ceiling.
+Text, reasoning and tool calls share that allowance.
 
-The Qwen4 recommendation is based on native Metal testing on an M1 Pro with
-32 GiB of unified memory and macOS 26.7.3. Use [the exact catalogue
-bundle](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/tree/06c1bf24df22f0045948928730f4ac8169a81f30).
-Speculative decoding with the Qwen4 MTP draft is deferred. See
-[model requirements](docs/usage.md#qwen4-on-apple-silicon) for setup details.
+### Qwen4 setup and context
+
+Qwen4 runs locally using the bundled llama.cpp Metal worker. Setup requires
+three Q4_K_M weight shards and the matching Q8_0 vision projector. Qwen4 draft
+acceleration is deferred. [Pinned GGUF bundle](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/tree/06c1bf24df22f0045948928730f4ac8169a81f30) ·
+[Required files and setup](docs/usage.md#qwen4-on-apple-silicon).
+
+In the chat composer, **Capacity** offers 16k, **Default · 32k**, 64k, 128k,
+**Super · 256k**, **Ultra · 512k** and **Max · 1M**. The selected window
+includes the prompt and reserved output. Longer prompts need more memory and
+take longer to process.
+
+At 64k or above, choose **Output limit > Extended · 8,192** to raise the
+per-round ceiling. Effort can set a lower allowance for an individual round.
+
+An M1 Pro with 32 GiB unified memory and macOS 26.7.3 completed near-limit
+synthetic prompts at 64k and 128k. The 256k, 512k and 1M settings passed
+boundary admission and short generation. Tests allocating those full windows
+hit Metal memory limits on that Mac.
+
+### Importing local weights
 
 Already have the weights? **Import from local files** verifies the exact catalogue
 revision and quantisation and uses the files in place. It never copies, moves or
@@ -133,10 +141,10 @@ MLX profile is hidden and disabled in release builds. Image/video/audio
 generation, spoken responses and live voice/video conversations are not current
 app capabilities; image understanding and dictation are separate input features.
 
-## Accelerated Qwen
+## Accelerated Qwen3.8
 
 Minutus bundles [Accelerated Qwen](https://github.com/omarperacha/accelerated-qwen-3.8),
-a Metal-optimised local inference backend for the supported Qwen 27B configuration
+a Metal-optimised local inference backend for the supported Qwen3.8 27B configuration
 on Apple Silicon. It optimises token generation and internal model-state handling
 while using the same model weights and image projector. It runs on your Mac,
 and Minutus manages it alongside the standard runtime, so no separate Ollama
@@ -149,11 +157,11 @@ alone does not promise acceleration or the same performance on every Mac.
 ## Qwen agent behaviour
 
 Minutus follows Qwen's structured assistant/tool conversation pattern, with
-separate thinking, visible content and tool-call channels. Quick disables thinking;
-Balanced and Deep use medium and high effort. Minutus retains its own context
-limits, tool controller, permissions and payment approvals. It does not claim
-identical prompts or benchmark parity with Qwen-Agent. See the
-[technical comparison](docs/qwen-agent-alignment.md).
+separate thinking, visible content and tool-call channels. In Qwen4, Quick,
+Balanced and Deep map to low, high and extra-high reasoning effort. In Qwen3.8,
+Quick disables thinking, and Balanced and Deep use medium and high effort.
+Minutus applies its own context limits, tool controller, permissions and
+payment approvals. [Qwen-Agent technical comparison](docs/qwen-agent-alignment.md).
 
 ## Development
 

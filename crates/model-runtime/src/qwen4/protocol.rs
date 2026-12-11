@@ -1,15 +1,23 @@
 use super::Qwen4WorkerError as Failure;
 
-pub(super) const HANDSHAKE: [u8; 4] = *b"QW4\x04";
+pub(super) const HANDSHAKE: [u8; 4] = *b"QW4\x05";
 pub(super) const FRAME_HEADER: usize = 9;
 pub(super) const MAX_PIECE: usize = 32 * 1024;
 pub(super) const MAX_REPORT_BYTES: usize = 8 * 1024;
-const MAX_OUTPUT_TOKENS: u32 = 4096;
+const DEFAULT_OUTPUT_TOKENS: u32 = 4_096;
 const MAX_STREAM_BYTES: usize = 16 * 1024 * 1024;
 const MAX_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 
 /// Default native context capacity.
 pub const QWEN4_CONTEXT_TOKENS: u32 = 32_768;
+/// Extended output ceiling for compatible native contexts.
+pub const QWEN4_EXTENDED_OUTPUT_TOKENS: u32 = 8_192;
+
+/// Whether the context can admit a request using the extended output ceiling.
+#[must_use]
+pub const fn supports_extended_output(context: u32) -> bool {
+    context >= 65_536 && supports_context(context)
+}
 
 /// Whether the native runtime supports this product context.
 #[must_use]
@@ -83,9 +91,14 @@ pub(super) fn validate_context_admission(
     context: u32,
 ) -> Result<(), Failure> {
     let count = u32::try_from(prompt_tokens).map_err(|_| Failure::InvalidAdmission)?;
+    let maximum = if supports_extended_output(context) {
+        QWEN4_EXTENDED_OUTPUT_TOKENS
+    } else {
+        DEFAULT_OUTPUT_TOKENS
+    };
     if count == 0
         || !supports_context(context)
-        || !(1..=MAX_OUTPUT_TOKENS).contains(&output)
+        || !(1..=maximum).contains(&output)
         || count > context - output
     {
         return Err(Failure::InvalidAdmission);
