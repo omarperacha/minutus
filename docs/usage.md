@@ -125,7 +125,7 @@ silent migration from older wallet storage. See [security](security.md#wallet-re
 | ETH and native USDC transfers on Base Sepolia and Ethereum Sepolia | Available for testing, with the same approval requirements | Available through `wallet.request_transfer`, with the same native controls |
 | x402 exact USDC payments on Base mainnet | Initiated through chat | Available for supported public HTTPS services; separate request and payment approval |
 | Bounded unsigned contract reads/runtime metadata | Not available | Available with separate native outbound approval; reads require a semantic plan |
-| Source-qualified contract writes and declared workflows | Not available | `contract.request_workflow` only in qualification builds when packaged isolated-worker admission succeeds; release availability is disabled pending native interaction and final security review; version2 ABI calls with independently reproduced source and complete structural effects, separate native review and fresh password for each write |
+| Source-qualified contract writes and declared workflows | Not available | `contract.request_workflow` is available in the packaged app when the compiler and execution helpers pass admission. Version 2 requires independently reproduced source and complete structural effects, separate native review and a fresh password for each write. |
 | Unknown source/proxy writes, swaps and bridges | Not available | Not available |
 | Arbitrary typed-data or message signing | Not available | Not available |
 

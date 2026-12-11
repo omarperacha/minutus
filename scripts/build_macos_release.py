@@ -72,6 +72,7 @@ def main():
         else:
             run(['sh', str(ROOT / 'scripts/sign-macos-bundle.sh'), str(APPLICATION), '-'], log)
         run(['sh', str(ROOT / 'scripts/verify-macos-bundle.sh'), str(APPLICATION)], log)
+        run([str(APPLICATION / 'Contents/MacOS/zeta-desktop'), '--qualify-contract-release'], log)
         packaged = inspect(APPLICATION)
         packaged['unsigned_report_sha256'] = hashlib.sha256(
             (OUTPUT / 'unsigned-package.json').read_bytes()).hexdigest()

@@ -23,6 +23,7 @@ pub(super) struct Suite {
     repeats: usize,
     timeout_seconds: u64,
     warmup: bool,
+    pub(super) empty_wallet_contract: bool,
 }
 
 impl Suite {
@@ -39,6 +40,12 @@ impl Suite {
             None => true,
             Some(value) => value.as_bool().ok_or("warmup must be boolean")?,
         };
+        let empty_wallet_contract = match value.get("empty_wallet_contract") {
+            None => false,
+            Some(value) => value
+                .as_bool()
+                .ok_or("empty_wallet_contract must be boolean")?,
+        };
         let cases = value["cases"].as_array().ok_or("cases missing")?.clone();
         if !(1..=40).contains(&repeats)
             || !(1..=3_600).contains(&timeout_seconds)
@@ -46,6 +53,15 @@ impl Suite {
             || cases.len() > 16
         {
             return Err("evaluation bounds exceeded".into());
+        }
+        if empty_wallet_contract
+            && (value["synthetic_only"] != true
+                || value["fixture_only"] == true
+                || cases
+                    .iter()
+                    .any(|case| case.get("workspace_fixture").is_some()))
+        {
+            return Err("empty-wallet contract evaluation requires a synthetic suite without a workspace fixture".into());
         }
         for case in &cases {
             case_settings(case)?;
@@ -82,6 +98,7 @@ impl Suite {
             repeats: usize::try_from(repeats)?,
             timeout_seconds,
             warmup,
+            empty_wallet_contract,
         })
     }
 }
@@ -317,6 +334,7 @@ mod tests {
         fs::write(&path, serde_json::to_vec(&suite)?)?;
         let parsed = Suite::read(&path)?;
         assert!(!parsed.warmup);
+        assert!(!parsed.empty_wallet_contract);
         assert_eq!(parsed.timeout_seconds, 1800);
         for (key, invalid) in [
             ("synthetic_only", json!(false)),
@@ -338,6 +356,35 @@ mod tests {
         fs::write(&path, serde_json::to_vec(&suite)?)?;
         assert!(Suite::read(&path).is_ok());
         suite["cases"][0]["followups"] = json!(["first reply", 42]);
+        fs::write(&path, serde_json::to_vec(&suite)?)?;
+        assert!(Suite::read(&path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn empty_wallet_contract_scope_requires_an_explicit_synthetic_suite() -> EvalResult<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("suite.json");
+        let mut suite = json!({"schema_version":1,"synthetic_only":true,"repeats":1,
+            "timeout_seconds":300,"empty_wallet_contract":true,
+            "cases":[{"id":"contract","prompt":"OK"}]});
+        fs::write(&path, serde_json::to_vec(&suite)?)?;
+        assert!(Suite::read(&path)?.empty_wallet_contract);
+
+        for (field, invalid) in [
+            ("empty_wallet_contract", json!("yes")),
+            ("fixture_only", json!(true)),
+            (
+                "cases",
+                json!([{"id":"contract","prompt":"OK","workspace_fixture":"source"}]),
+            ),
+        ] {
+            let mut invalid_suite = suite.clone();
+            invalid_suite[field] = invalid;
+            fs::write(&path, serde_json::to_vec(&invalid_suite)?)?;
+            assert!(Suite::read(&path).is_err());
+        }
+        suite["synthetic_only"] = json!(false);
         fs::write(&path, serde_json::to_vec(&suite)?)?;
         assert!(Suite::read(&path).is_err());
         Ok(())

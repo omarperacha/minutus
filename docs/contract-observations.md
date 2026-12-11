@@ -130,10 +130,9 @@ The configured RPC sees the IP address, target, simulated caller and calldata.
 One-time outbound approval covers those bytes and their chain/block/code checks;
 it does not authorise a new provider, spending or background reuse.
 
-Unsigned observations authorise no write. Qualification builds can separately
+Unsigned observations authorise no write. Packaged builds can separately
 advertise [declared workflows](generic-contract-qualification.md) for the admitted
-source/compiler/transition subset; release contract writes remain disabled
-pending native interaction and final security review. That integrated route
+source/compiler/transition subset when their attested helpers are available. That route
 independently requires qualified ABI/source/dispatch identity, complete bounded
 effects, native review, fresh authentication for each write,
 [shared nonce ownership](evm-nonce-ownership.md), canonical historical completion

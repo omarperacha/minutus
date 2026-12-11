@@ -47,9 +47,10 @@ pub(crate) fn run() -> EvalResult<()> {
     let worker_outcome = Arc::clone(&outcome);
     let mut context = crate::app_context();
     context.config_mut().app.windows.clear();
+    let workspace_tools = selection.is_some() && !suite.empty_wallet_contract;
     let app = tauri::Builder::default()
         .manage(Arc::clone(&core))
-        .manage(tool_scope::RestrictedTools::new(selection.is_some()))
+        .manage(tool_scope::RestrictedTools::new(workspace_tools))
         .manage(
             WalletControl::initialize(directory.join("wallets"), None)
                 .map_err(|error| error.to_string())?,

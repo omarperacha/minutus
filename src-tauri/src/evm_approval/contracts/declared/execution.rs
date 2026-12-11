@@ -19,7 +19,8 @@ use std::sync::{Arc, atomic::AtomicBool};
 use tauri::Manager as _;
 
 pub(crate) fn available() -> bool {
-    super::super::available() && solidity_compilation::TrustedCompiler::packaged().is_ok()
+    evm_simulation::TrustedSimulationWorkers::packaged().is_ok()
+        && solidity_compilation::TrustedCompiler::packaged().is_ok()
 }
 pub(crate) fn execute(
     app: &tauri::AppHandle,

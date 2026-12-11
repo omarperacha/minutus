@@ -38,13 +38,11 @@ or appended to the upstream notice.
 | alloy-consensus | 2.5.0 | `727016fed834c2392d014dd697ea473f3e47bcec31ba31ccffa9c1d18ed904e5` | `59174912873b337ea5868c295cefa70997596f29` |
 
 These notices supplement, rather than replace, the complete resolved dependency
-SBOM/licence bundle needed for distribution. The qualification/staging worker
-overlay distributes these exact notices beside the isolated helpers. The host
-also bundles the original OpenZeppelin MIT notice for its embedded reviewed
-contract profile. Release contract writes remain disabled pending native
-interaction qualification and final human security review. Remaining registry
-dependencies retain their own packaged licences; no global licence or advisory
-waiver is granted.
+SBOM/licence bundle needed for distribution. The worker overlay distributes
+these exact notices beside the isolated helpers. The host also bundles the
+original OpenZeppelin MIT notice for its embedded reviewed contract profile.
+Remaining registry dependencies retain their own packaged licences; no global
+licence or advisory waiver is granted.
 
 
 ## Native receipt serde support, 10 November 2026

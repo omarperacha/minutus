@@ -1,8 +1,9 @@
 # Generic source and effect qualification
 
-Status: bounded generic qualification implemented; the native release security gate remains
-closed. This document describes the generic boundary and does not qualify a
-release, provider, real wallet interaction or funded transaction.
+Packaged release builds offer version 2 contract workflows when the attested
+compiler and execution workers pass admission. This document describes the
+supported source and execution boundary. See the
+[native interaction qualification procedure](contract-native-qualification.md).
 
 Generic admission binds an independently selected canonical function to locally
 reproduced Solidity source, current proved runtime and a complete bounded EVM

@@ -423,18 +423,7 @@ fn main() -> ExitCode {
 
     if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("--qualify-contract-release")) {
         #[cfg(not(debug_assertions))]
-        return match chat_runtime::qualify_contract_release_surface() {
-            Ok(()) => {
-                println!(
-                    "contract release surface: writes disabled; catalogue, startup and forecast schemas absent; no app setup, vault, RPC, native review or signing executed"
-                );
-                ExitCode::SUCCESS
-            }
-            Err(error) => {
-                eprintln!("Contract release qualification failed: {error}");
-                ExitCode::FAILURE
-            }
-        };
+        return chat_runtime::qualify_contract_release_surface();
         #[cfg(debug_assertions)]
         {
             eprintln!("Contract release qualification requires a release executable");

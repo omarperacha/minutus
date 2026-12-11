@@ -9,7 +9,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 RESOURCE_NAME = "third-party-notices"
-MANIFEST_SHA256 = "cb98d2b9ff094fb24cd5005c0dc68eaa285141f2a7fe69857a74a2974b0a54d4"
+MANIFEST_SHA256 = "8526934c9111180e3cf2cc29c4aee06b34e053e30aa18bc4fdf77989961ad032"
 NOTICES = (
     ('contract-profiles/erc20-oz-5.7.0/OpenZeppelin-MIT.txt',
      'crates/chain-evm/profiles/erc20-oz-5.7.0/OpenZeppelin-MIT.txt',
@@ -31,7 +31,7 @@ NOTICES = (
      'ff8f68cb076caf8cefe7a6430d4ac086ce6af2ca8ce2c4e5a2004d4552ef52a2'),
     ('local-simulation/README.md',
      'docs/third-party/local-simulation/README.md',
-     '7c8a507d909dc54a9f593fc80fc611016fda240f5ca3317ac8b8a6ae45db3dc6'),
+     '0b60f378b63550c07c8097995c91f1c62cef25028d58123f7fe1ccca17a5c79e'),
     ('local-simulation/Revm-MIT.txt',
      'docs/third-party/local-simulation/Revm-MIT.txt',
      '8946bedbf7b19245da61f429ac90b03dd6b6c69e1e2b98988aa1793958c54e2f'),

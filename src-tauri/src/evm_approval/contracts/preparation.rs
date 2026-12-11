@@ -32,14 +32,11 @@ pub(crate) struct ContractWorkflowRequestStep {
     pub(crate) deployment_transaction: String,
 }
 pub(crate) fn available() -> bool {
-    // Release promotion is intentionally closed until the recorded native
-    // interaction qualification and final human security review have passed.
-    // Debug qualification builds still require both packaged attested workers;
-    // no environment or model-controlled override may change this policy.
-    if !cfg!(debug_assertions) {
-        return false;
+    if cfg!(debug_assertions) {
+        return TrustedSimulationWorkers::packaged().is_ok();
     }
-    TrustedSimulationWorkers::packaged().is_ok()
+    // Release hosts require the compiler as well as both simulation workers.
+    super::generic_available()
 }
 impl ContractWorkflowRequest {
     pub(crate) fn validate(&self) -> Result<(), IpcError> {

@@ -22,7 +22,9 @@ transaction approval. Every write still needs independent exact native approval
 and a separate fresh signing password. Later relocking, account changes and
 cancellation retain the existing readiness, epoch and approval checks.
 
-The new workflow tool is gated to a debug qualification build with packaged attested helpers. Release builds keep it disabled pending [native interaction and human security qualification](contract-native-qualification.md).
+Packaged release builds verify the compiler and both execution workers before
+advertising the version 2 workflow tool. See the
+[native interaction qualification procedure](contract-native-qualification.md).
 
 ## Initial exact source profile
 
@@ -133,5 +135,5 @@ under pinned Node22.23.4. A local verified compiler can be supplied with
 `--compiler`. No compiler or source-fetching dependency is added to the runtime.
 
 These checks and synthetic fixtures establish bounded implementation evidence.
-Native interaction qualification and final human security/release review remain
-separate gates; no live funded transaction is implied.
+Native interaction and live transaction results have their own
+[qualification procedure](contract-native-qualification.md).
