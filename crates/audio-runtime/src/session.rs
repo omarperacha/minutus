@@ -153,17 +153,34 @@ impl CaptureSession {
     /// Returns the next event without waiting.
     #[must_use]
     pub fn try_event(&mut self) -> Option<CaptureEvent> {
+        self.poll_event(|events| events.try_recv().ok())
+    }
+
+    fn poll_event(
+        &mut self,
+        receive: impl FnOnce(&Receiver<CaptureEvent>) -> Option<CaptureEvent>,
+    ) -> Option<CaptureEvent> {
         if self.terminal_delivered {
             return None;
         }
-        if let Ok(event) = self.events.try_recv() {
+        // Observe terminal publication before polling the queue. An acquired duration
+        // flag guarantees its final frame was already queued. A terminal published
+        // during an empty poll waits until the next call instead of overtaking it.
+        let terminal = self.pending_terminal();
+        if let Some(event) = receive(&self.events) {
             if matches!(event, CaptureEvent::Failed(_) | CaptureEvent::Stopped(_)) {
                 self.terminal_delivered = true;
             }
             return Some(event);
         }
-        if self.duration_limited.load(Ordering::Acquire) {
+        if terminal.is_some() {
             self.terminal_delivered = true;
+        }
+        terminal
+    }
+
+    fn pending_terminal(&self) -> Option<CaptureEvent> {
+        if self.duration_limited.load(Ordering::Acquire) {
             return Some(CaptureEvent::Stopped(CaptureStopReason::DurationLimit));
         }
         let error = if self.overflowed.load(Ordering::Acquire) {
@@ -177,9 +194,6 @@ impl CaptureSession {
                 0 => None,
             }
         };
-        if error.is_some() {
-            self.terminal_delivered = true;
-        }
         error.map(CaptureEvent::Failed)
     }
 
@@ -426,6 +440,58 @@ mod tests {
         );
         session.join();
         assert_eq!(drops.load(Ordering::Acquire), 1);
+    }
+
+    #[test]
+    fn terminal_publication_during_empty_poll_cannot_skip_queued_frames() {
+        for terminal in [
+            CaptureEvent::Stopped(CaptureStopReason::DurationLimit),
+            CaptureEvent::Failed(CaptureError::Overflow),
+            CaptureEvent::Failed(CaptureError::DeviceLost),
+        ] {
+            let (sender, events) = mpsc::sync_channel(2);
+            let duration_limited = Arc::new(AtomicBool::new(false));
+            let overflowed = Arc::new(AtomicBool::new(false));
+            let error = Arc::new(AtomicU8::new(0));
+            let mut session = CaptureSession {
+                events,
+                stopped: Arc::new(AtomicBool::new(false)),
+                overflowed: Arc::clone(&overflowed),
+                duration_limited: Arc::clone(&duration_limited),
+                error: Arc::clone(&error),
+                terminal_delivered: false,
+                worker: None,
+                stream_owner: None,
+            };
+            let samples = vec![0.25; 4];
+            let frame = CaptureEvent::Frame {
+                level: InputLevel::from_samples(&samples),
+                frame: NormalizedAudioFrame {
+                    sequence: 0,
+                    samples,
+                },
+            };
+            // Publish just after an empty receive, rather than relying on scheduler timing.
+            let event = session.poll_event(|events| {
+                assert!(events.try_recv().is_err());
+                assert!(sender.try_send(frame.clone()).is_ok());
+                match terminal {
+                    CaptureEvent::Stopped(_) => duration_limited.store(true, Ordering::Release),
+                    CaptureEvent::Failed(CaptureError::Overflow) => {
+                        overflowed.store(true, Ordering::Release);
+                    }
+                    _ => error.store(1, Ordering::Release),
+                }
+                None
+            });
+            assert_eq!(
+                event, None,
+                "a newly published terminal must wait for the next poll"
+            );
+            assert_eq!(session.try_event(), Some(frame));
+            assert_eq!(session.try_event(), Some(terminal));
+            assert_eq!(session.try_event(), None);
+        }
     }
 
     #[test]
