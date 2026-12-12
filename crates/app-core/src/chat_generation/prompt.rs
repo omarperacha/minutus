@@ -205,8 +205,8 @@ fn selected_round_budget(
         maximum_output_tokens,
         final_response_reserve,
     );
-    // More answer/tool capacity must not increase private reasoning in default 32k mode.
-    if selected_profile == (ModelAdapterKind::Qwen4Native, 32_768) {
+    // More answer/tool capacity must not increase private reasoning at 32k or above.
+    if selected_profile.0 == ModelAdapterKind::Qwen4Native && selected_profile.1 >= 32_768 {
         budget.reasoning_reserve_tokens = execution_profile
             .profile
             .reasoning_reserve(maximum_output_tokens.min(4_096));

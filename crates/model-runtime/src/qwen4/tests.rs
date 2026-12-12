@@ -151,11 +151,11 @@ fn extended_output_requires_a_compatible_context_and_reserves_its_full_budget() 
 }
 
 #[test]
-fn default_output_changes_only_for_the_default_32k_context() -> Result<(), Box<dyn Error>> {
-    for context in [16_384, 65_536, 131_072, 262_144, 524_288, 1_048_576] {
-        assert_eq!(protocol::default_output_tokens(context), 4_096);
+fn default_output_is_8k_at_32k_and_above() -> Result<(), Box<dyn Error>> {
+    assert_eq!(protocol::default_output_tokens(16_384), 4_096);
+    for context in [32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576] {
+        assert_eq!(protocol::default_output_tokens(context), 8_192);
     }
-    assert_eq!(protocol::default_output_tokens(32_768), 8_192);
     let catalogue = crate::bundled_catalogue()?;
     let model = catalogue
         .models()

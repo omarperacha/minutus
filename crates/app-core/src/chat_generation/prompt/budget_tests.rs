@@ -15,29 +15,39 @@ fn default_qwen4_doubles_output_without_increasing_reasoning() {
             bounded_action: false,
             bulk_arguments: false,
         };
-        let (budget, _, strength) = ChatPromptScope::default().prompt_budget(
-            None,
-            decision,
-            (ModelAdapterKind::Qwen4Native, 32_768),
-            8_192,
-        );
-        assert_eq!(budget.output_tokens, output);
-        assert_eq!(budget.reasoning_reserve_tokens, reasoning);
-        assert_eq!(
-            strength,
-            provider_reasoning_strength(ModelAdapterKind::Qwen4Native, decision)
-        );
-        for (adapter, context) in [
-            (ModelAdapterKind::Qwen4Native, 65_536),
-            (ModelAdapterKind::QwenNative, 32_768),
-        ] {
-            let (unchanged, _) =
-                selected_round_budget(None, decision, 8_192, None, (adapter, context));
+        for context in [32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576] {
+            let (budget, _, strength) = ChatPromptScope::default().prompt_budget(
+                None,
+                decision,
+                (ModelAdapterKind::Qwen4Native, context),
+                8_192,
+            );
+            assert_eq!(budget.output_tokens, output);
+            assert_eq!(budget.reasoning_reserve_tokens, reasoning);
             assert_eq!(
-                unchanged.reasoning_reserve_tokens,
-                profile.reasoning_reserve(8_192)
+                strength,
+                provider_reasoning_strength(ModelAdapterKind::Qwen4Native, decision)
             );
         }
+        let (legacy, _) = selected_round_budget(
+            None,
+            decision,
+            8_192,
+            None,
+            (ModelAdapterKind::QwenNative, 32_768),
+        );
+        assert_eq!(
+            legacy.reasoning_reserve_tokens,
+            profile.reasoning_reserve(8_192)
+        );
+        let (small, _) = selected_round_budget(
+            None,
+            decision,
+            4_096,
+            None,
+            (ModelAdapterKind::Qwen4Native, 16_384),
+        );
+        assert_eq!(small.reasoning_reserve_tokens, reasoning);
     }
 }
 

@@ -1158,7 +1158,6 @@ export function ChatWorkspace({
             model={selectedModel}
             capacity={capacity}
             effort={effort}
-            extendedOutput={extendedOutput}
             disabled={generating || dictation.active}
             loadingModel={modelLoading}
             onModelChange={(choice) => {
@@ -1170,7 +1169,6 @@ export function ChatWorkspace({
               next, effort, extendedOutput && supportsExtendedQwen4Output(next, selectedCatalogue),
             )}
             onEffortChange={(next) => updateResponseSettings(capacity, next)}
-            onExtendedOutputChange={(next) => updateResponseSettings(capacity, effort, next)}
           />
         </div>
         <DictationStatus

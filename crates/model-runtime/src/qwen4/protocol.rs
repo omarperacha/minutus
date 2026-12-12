@@ -22,7 +22,7 @@ pub const fn supports_extended_output(context: u32) -> bool {
 /// Standard output allowance for the selected context, before per-round effort policy.
 #[must_use]
 pub const fn default_output_tokens(context: u32) -> u32 {
-    if context == QWEN4_CONTEXT_TOKENS {
+    if context >= QWEN4_CONTEXT_TOKENS {
         QWEN4_EXTENDED_OUTPUT_TOKENS
     } else {
         DEFAULT_OUTPUT_TOKENS

@@ -1,5 +1,5 @@
 import type { ChatEffort, CatalogueModel, ModelSelection } from "../../generated/ipc";
-import { capacityForModel, contextOptionsForModel, supportsExtendedQwen4Output } from "../models/availability";
+import { capacityForModel, contextOptionsForModel } from "../models/availability";
 import type { CapacityChoice } from "../models/availability";
 
 type ComposerSettingsProps = {
@@ -7,18 +7,16 @@ type ComposerSettingsProps = {
   model: ModelSelection | null;
   capacity: CapacityChoice;
   effort: ChatEffort | null;
-  extendedOutput: boolean;
   disabled: boolean;
   loadingModel: boolean;
   onModelChange: (model: ModelSelection) => void;
   onCapacityChange: (capacity: CapacityChoice) => void;
   onEffortChange: (effort: ChatEffort | null) => void;
-  onExtendedOutputChange: (extended: boolean) => void;
 };
 
 export function ComposerSettings({
-  models, model, capacity, effort, extendedOutput, disabled, loadingModel,
-  onModelChange, onCapacityChange, onEffortChange, onExtendedOutputChange,
+  models, model, capacity, effort, disabled, loadingModel,
+  onModelChange, onCapacityChange, onEffortChange,
 }: ComposerSettingsProps) {
   const installed = models.filter((candidate) => candidate.installed && candidate.chatSelectable);
   const selected = models.find((candidate) => candidate.id === model?.modelId && candidate.version === model.modelVersion);
@@ -74,21 +72,6 @@ export function ComposerSettings({
           <option value="deep">Deep</option>
         </select>
       </label>
-      {supportsExtendedQwen4Output(capacity, selected) ? (
-        <label className="composer-setting">
-          <span>Output limit</span>
-          <select
-            aria-label="Output token ceiling for each model round"
-            value={extendedOutput ? "extended" : "standard"}
-            disabled={disabled || loadingModel || !selected?.installed}
-            onChange={(event) => onExtendedOutputChange(event.target.value === "extended")}
-            title="Reasoning, answers and tool calls share this ceiling. Effort can set a lower allowance for a round."
-          >
-            <option value="standard">Default · 4,096</option>
-            <option value="extended">Extended · 8,192</option>
-          </select>
-        </label>
-      ) : null}
     </div>
   );
 }

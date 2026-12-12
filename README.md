@@ -105,8 +105,8 @@ for every task or context size. Weights are installed separately from the app.
 
 Chat profiles default to a 32,768-token context. Catalogue maxima are 131,072
 for Glimmer and 262,144 for Qwen3.8. Per-round output defaults to a 4,096-token
-ceiling for Glimmer. Qwen3.8 and Qwen4 at Default · 32k have an 8,192-token ceiling.
-Qwen4 at 16k or 64k and above retains a 4,096-token default.
+ceiling for Glimmer. Qwen3.8 has an 8,192-token ceiling. Qwen4 defaults to
+8,192 tokens at 32k and above, and 4,096 tokens at 16k.
 Text, reasoning and tool calls share that allowance.
 
 ### Qwen4 setup and context
@@ -121,8 +121,8 @@ In the chat composer, **Capacity** offers **Small · 16k**, **Default · 32k**,
 **Max · 1M**. The selected window includes the prompt and reserved output.
 Longer prompts need more memory and take longer to process.
 
-At 64k or above, choose **Output limit > Extended · 8,192** to raise the
-per-round ceiling. Deep effort can use the full allowance. If Qwen4 hits the
+At 32k and above, the per-round output ceiling is 8,192 tokens. Reasoning
+allowances retain their previous baseline. Deep effort can use the full output allowance. If Qwen4 hits the
 limit mid-answer in a regular chat, Minutus saves the partial reply and ends
 the turn. Send a follow-up to continue from where it stopped.
 
