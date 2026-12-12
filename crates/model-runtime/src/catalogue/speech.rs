@@ -214,7 +214,7 @@ mod tests {
         let mut doc = valid.clone();
         doc["profiles"][0]["captureDevice"] = "microphone".into();
         assert!(SpeechCatalogue::parse_json(&doc.to_string()).is_err());
-        let mut chat: Value = serde_json::from_str(include_str!("../../catalogue/v4.json"))?;
+        let mut chat: Value = serde_json::from_str(include_str!("../../catalogue/v5.json"))?;
         chat["models"][0]["artifact"]["format"] = "whisper-ggml".into();
         assert!(crate::ModelCatalogue::parse_json(&chat.to_string()).is_err());
         let mut duplicate = valid.clone();

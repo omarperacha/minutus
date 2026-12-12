@@ -2,6 +2,7 @@
 mod access;
 mod availability;
 mod modules;
+pub(super) mod multipart;
 mod registration;
 mod runtime;
 

@@ -18,6 +18,56 @@ mod final_answer_tests;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ChatPromptScope<'a> {
+    pub(crate) activity: Option<&'a Arc<ChatActivityLease>>,
+    pub(crate) cancellation: Option<&'a AtomicBool>,
+    pub(crate) answer_recovery_output_limit: Option<u32>,
+}
+
+impl ChatPromptScope<'_> {
+    fn bind_answer_recovery(
+        mut self,
+        recovery: Option<(&str, u32)>,
+        binding: &GenerationBinding,
+        tools: &[PromptToolDefinition],
+        maximum_output_tokens: u32,
+    ) -> Result<Self, AppCoreError> {
+        if let Some((expected, limit)) = recovery {
+            if self.activity.is_none()
+                || !tools.is_empty()
+                || !(2..=maximum_output_tokens).contains(&limit)
+                || binding.adapter() != ModelAdapterKind::Qwen4Native
+                || binding.identity_sha256() != expected
+            {
+                return Err(InferenceError::ProfileBindingMismatch.into());
+            }
+            self.answer_recovery_output_limit = Some(limit);
+        }
+        Ok(self)
+    }
+
+    fn prompt_budget(
+        self,
+        ledger: Option<&ExecutionLedger>,
+        profile: ExecutionProfileDecision,
+        adapter: ModelAdapterKind,
+        maximum_output_tokens: u32,
+    ) -> (ExecutionRoundBudget, u64, ReasoningStrength) {
+        let (budget, final_response) = selected_round_budget(
+            ledger,
+            profile,
+            maximum_output_tokens,
+            self.answer_recovery_output_limit,
+        );
+        let strength = self.answer_recovery_output_limit.map_or_else(
+            || provider_reasoning_strength(adapter, profile),
+            |_| ReasoningStrength::Disabled,
+        );
+        (budget, final_response, strength)
+    }
+}
+
 struct WorkingPromptContext<'a> {
     working: &'a working_context::WorkingConversation,
     summary: Option<&'a agent_core::UntrustedWorkingContextSummary>,
@@ -93,6 +143,7 @@ fn prepare_provider_prompt(
     binding: &GenerationBinding,
     continuation: Option<&crate::ChatPromptContinuation>,
     request_scope: (&str, &Conversation),
+    #[cfg_attr(not(unix), allow(unused_variables))] scope: ChatPromptScope<'_>,
 ) -> Result<(PreparedChatPrompt, Option<crate::ChatPromptContinuation>), AppCoreError> {
     match binding.adapter() {
         ModelAdapterKind::GlimmerAtem => Ok((
@@ -102,7 +153,7 @@ fn prepare_provider_prompt(
             },
             None,
         )),
-        ModelAdapterKind::QwenNative => {
+        ModelAdapterKind::QwenNative | ModelAdapterKind::Qwen4Native => {
             let (generation_id, conversation) = request_scope;
             // Bind replay to the host request and conversation as well as the
             // runtime; identical text in another project cannot reuse capsules.
@@ -115,6 +166,19 @@ fn prepare_provider_prompt(
             .map_err(|_| AppCoreError::UnsupportedConversationContent)?;
             let continuation =
                 continue_native_prompt(&mut request, identity, asset_ids, continuation)?;
+            #[cfg(unix)]
+            if binding.adapter() == ModelAdapterKind::Qwen4Native {
+                let prompt = crate::Qwen4Prompt::new(request, scope.activity);
+                let prompt = if scope.answer_recovery_output_limit.is_some() {
+                    prompt.for_answer_only_recovery()
+                } else {
+                    prompt
+                };
+                return Ok((PreparedChatPrompt::Qwen4(prompt), Some(continuation)));
+            }
+            if binding.adapter() == ModelAdapterKind::Qwen4Native {
+                return Err(AppCoreError::UnsupportedConversationContent);
+            }
             Ok((PreparedChatPrompt::Qwen(request), Some(continuation)))
         }
     }
@@ -124,20 +188,23 @@ fn selected_round_budget(
     ledger: Option<&ExecutionLedger>,
     execution_profile: ExecutionProfileDecision,
     maximum_output_tokens: u32,
+    answer_recovery_output_limit: Option<u32>,
 ) -> (ExecutionRoundBudget, u64) {
     let default_final_response = u64::from(maximum_output_tokens)
         .saturating_sub(u64::from(maximum_output_tokens / 4).max(1));
     let final_response_reserve = ledger.map_or(default_final_response, |ledger| {
         ledger.budgets().final_response_tokens
     });
-    (
-        execution_round_budget(
-            execution_profile,
-            maximum_output_tokens,
-            final_response_reserve,
-        ),
-        default_final_response,
-    )
+    let mut budget = execution_round_budget(
+        execution_profile,
+        maximum_output_tokens,
+        final_response_reserve,
+    );
+    if let Some(limit) = answer_recovery_output_limit {
+        budget.output_tokens = budget.output_tokens.min(limit);
+        budget.final_answer_output_override = budget.output_tokens > budget.profile_output_tokens;
+    }
+    (budget, default_final_response)
 }
 
 impl AppCore {
@@ -362,11 +429,104 @@ impl AppCore {
         context_tokens_override: Option<u32>,
         continuation: Option<&crate::ChatPromptContinuation>,
     ) -> Result<PreparedChatGeneration, AppCoreError> {
-        let continuation = continuation.filter(|value| value.has_history());
+        self.prepare_chat_prompt_scoped(
+            generation_id,
+            conversation,
+            current_date,
+            tools,
+            maximum_output_tokens,
+            orchestration,
+            execution_profile,
+            presentation,
+            ChatPromptScope {
+                cancellation,
+                ..ChatPromptScope::default()
+            },
+            context_tokens_override,
+            continuation,
+        )
+    }
+
+    /// Prepares a chat round under the existing foreground request lease.
+    ///
+    /// # Errors
+    /// Rejects a foreign or cancelled lease and the same admission failures as ordinary assembly.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the desktop passes its existing request lease alongside trusted prompt inputs"
+    )]
+    pub fn prepare_chat_prompt_for_activity(
+        &self,
+        generation_id: &str,
+        conversation: &Conversation,
+        current_date: &str,
+        tools: Vec<PromptToolDefinition>,
+        maximum_output_tokens: u32,
+        orchestration: ToolOrchestrationContext,
+        execution_profile: ExecutionProfileDecision,
+        presentation: &RichInputPresentationPolicy,
+        activity: &Arc<ChatActivityLease>,
+        context_tokens_override: Option<u32>,
+        continuation: Option<&crate::ChatPromptContinuation>,
+    ) -> Result<PreparedChatGeneration, AppCoreError> {
+        self.foreground_activity.validate_chat(activity)?;
+        self.prepare_chat_prompt_scoped(
+            generation_id,
+            conversation,
+            current_date,
+            tools,
+            maximum_output_tokens,
+            orchestration,
+            execution_profile,
+            presentation,
+            ChatPromptScope {
+                activity: Some(activity),
+                cancellation: Some(activity.cancellation_flag()),
+                ..ChatPromptScope::default()
+            },
+            context_tokens_override,
+            continuation,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "both preparation entry points share the same trusted admission inputs"
+    )]
+    fn prepare_chat_prompt_scoped(
+        &self,
+        generation_id: &str,
+        conversation: &Conversation,
+        current_date: &str,
+        tools: Vec<PromptToolDefinition>,
+        maximum_output_tokens: u32,
+        orchestration: ToolOrchestrationContext,
+        execution_profile: ExecutionProfileDecision,
+        presentation: &RichInputPresentationPolicy,
+        scope: ChatPromptScope<'_>,
+        context_tokens_override: Option<u32>,
+        continuation: Option<&crate::ChatPromptContinuation>,
+    ) -> Result<PreparedChatGeneration, AppCoreError> {
+        if scope
+            .cancellation
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            return Err(InferenceError::Cancelled.into());
+        }
         let selection = self
             .conversation_model(&conversation.id)?
             .ok_or(AppCoreError::InstalledModelNotFound)?;
-        let profile = self.inference_profile_for_selection(&selection, context_tokens_override)?;
+        let limits = (context_tokens_override, maximum_output_tokens);
+        let profile = self.inference_profile_for_selection(&selection, limits)?;
+        let scope = scope.bind_answer_recovery(
+            orchestration.answer_recovery(),
+            profile.binding(),
+            &tools,
+            maximum_output_tokens,
+        )?;
+        // Rebuild from selected evidence without replaying capsules from tool-capable rounds.
+        let continuation = continuation
+            .filter(|value| scope.answer_recovery_output_limit.is_none() && value.has_history());
         let working = working_context::continuity::prepare(self, conversation)?;
         let prepare = |working: &working_context::WorkingConversation,
                        compact_completed_exchanges,
@@ -383,7 +543,7 @@ impl AppCore {
                 &profile,
                 working,
                 compact_completed_exchanges,
-                cancellation,
+                scope,
                 continuation,
             )
         };
@@ -430,7 +590,7 @@ impl AppCore {
                         &profile,
                         &candidate,
                         compact_completed_exchanges,
-                        cancellation,
+                        scope,
                         None,
                     )
                     .map_err(|error| match error {
@@ -469,7 +629,7 @@ impl AppCore {
         profile: &model_runtime::ActiveInferenceProfile,
         working: &working_context::WorkingConversation,
         compact_completed_exchanges: bool,
-        cancellation: Option<&AtomicBool>,
+        scope: ChatPromptScope<'_>,
         continuation: Option<&crate::ChatPromptContinuation>,
     ) -> Result<PreparedChatGeneration, AppCoreError> {
         let semantic = working_context::semantic::semantic_summary(
@@ -478,11 +638,15 @@ impl AppCore {
             conversation,
             working,
             profile,
+            scope,
         )?;
         let ledger = working_context::semantic::fresh_ledger(self, conversation)?;
-        let reasoning_strength = round_reasoning_strength(execution_profile);
-        let (budget, default_final_response) =
-            selected_round_budget(ledger.as_ref(), execution_profile, maximum_output_tokens);
+        let (budget, default_final_response, reasoning_strength) = scope.prompt_budget(
+            ledger.as_ref(),
+            execution_profile,
+            profile.binding().adapter(),
+            maximum_output_tokens,
+        );
         let rich_evidence = working_context::rich_evidence::prompt_checkpoint(
             self,
             conversation,
@@ -498,7 +662,7 @@ impl AppCore {
             working.message_range(),
             focused_call_ids.as_ref(),
             compact_completed_exchanges,
-            profile.binding().adapter() == ModelAdapterKind::QwenNative,
+            uses_native_history(profile.binding().adapter()),
         );
         let presentation = presentation.resolve_for_candidates(
             self,
@@ -531,17 +695,18 @@ impl AppCore {
             profile.binding(),
             continuation,
             (generation_id, conversation),
+            scope,
         )?;
         let (admitted_prompt_tokens, rendered_provider_prompt, prompt_preparation_timing) = self
             .admit_chat_prompt(
                 &prompt,
-                asset_ids.len(),
+                (generation_id, &asset_ids),
                 budget.output_tokens,
                 profile,
                 ledger.as_ref().map(ExecutionLedger::budgets),
                 budget.reasoning_reserve_tokens,
                 default_final_response,
-                cancellation,
+                scope.cancellation,
             )?;
         Ok(PreparedChatGeneration {
             prompt_continuation,
@@ -572,14 +737,37 @@ impl AppCore {
     fn inference_profile_for_selection(
         &self,
         selection: &ModelSelection,
-        context_tokens_override: Option<u32>,
+        limits: (Option<u32>, u32),
     ) -> Result<model_runtime::ActiveInferenceProfile, AppCoreError> {
-        let model = self.validated_selection(selection)?;
+        let model = self.validated_chat_selection(selection)?;
+        let (context_tokens_override, maximum_output_tokens) = limits;
         let context_tokens = context_tokens_override.unwrap_or(model.defaults().context_tokens());
         if context_tokens < model.defaults().output_tokens()
             || context_tokens > model.capabilities().context_limit_tokens()
-            || context_tokens > crate::MAX_PRODUCT_CONTEXT_TOKENS
         {
+            return Err(AppCoreError::InvalidInferenceLimits);
+        }
+        #[cfg(unix)]
+        if self.qwen4_chat_supported(model) {
+            let standard = product_output_tokens(model);
+            if !model_runtime::qwen4::supports_context(context_tokens)
+                || (maximum_output_tokens > standard
+                    && !(model_runtime::qwen4::supports_extended_output(context_tokens)
+                        && maximum_output_tokens
+                            == model_runtime::qwen4::QWEN4_EXTENDED_OUTPUT_TOKENS))
+            {
+                return Err(AppCoreError::InvalidInferenceLimits);
+            }
+            return Ok(model_runtime::ActiveInferenceProfile::verified(
+                self.qwen4_binding(model, context_tokens)?,
+                context_tokens,
+                standard.max(maximum_output_tokens),
+                None,
+            ));
+        }
+        #[cfg(not(unix))]
+        let _ = maximum_output_tokens;
+        if context_tokens > crate::MAX_PRODUCT_CONTEXT_TOKENS {
             return Err(AppCoreError::InvalidInferenceLimits);
         }
         match model.backend() {
@@ -658,14 +846,14 @@ impl AppCore {
         let mut asset_ids = Vec::new();
         let mut focused_call_ids = history_focus(conversation, orchestration.as_ref());
         presentation.extend_focus(conversation, &mut focused_call_ids);
-        let instructions = build_agent_system_instructions(
-            current_date,
-            latest_user_selection_text(conversation),
-        )?;
         let mut host_tail = Vec::new();
         let mut messages = Vec::with_capacity(working.message_range().len().saturating_add(1));
-        let mut system_content = vec![PromptContent::Text(instructions.content().to_owned())];
-        if let Some(ledger) = ledger {
+        let system_content =
+            working_system_content(conversation, current_date, adapter, orchestration.as_ref())?;
+        let answer_recovery = orchestration
+            .as_ref()
+            .is_some_and(|context| context.answer_recovery().is_some());
+        if let Some(ledger) = ledger.filter(|_| !answer_recovery) {
             let encoded = serde_json::to_string(ledger)
                 .map_err(|_| WorkingContextError::InvalidCheckpoint)?;
             host_tail.push(format!(
@@ -673,13 +861,6 @@ impl AppCore {
             ));
         }
         if let Some(orchestration) = orchestration {
-            system_content.push(PromptContent::Text(format!(
-                "\n{}",
-                orchestration.stable_policy()
-            )));
-            if let Some(category_index) = orchestration.stable_catalogue_index() {
-                system_content.push(PromptContent::Text(format!("\n{category_index}")));
-            }
             let tail = orchestration.render_tail();
             if !tail.is_empty() {
                 host_tail.push(format!("\n{tail}"));
@@ -693,9 +874,9 @@ impl AppCore {
             working.message_range(),
             focused_call_ids.as_ref(),
             compact_completed_exchanges,
-            adapter == ModelAdapterKind::QwenNative,
+            uses_native_history(adapter),
         );
-        if omitted_history > 0 {
+        if omitted_history > 0 && !answer_recovery {
             host_tail.push("\n<context_pressure_projection trust=\"host\">Older completed tool exchanges may be omitted from this projection. User dialogue, the current accepted plan, recent native pairs and the latest image producer remain selected. This does not change stored history, permissions or outcomes. Use the advertised scoped recall and its selection manifest for any needed omitted result; do not guess missing content.</context_pressure_projection>".to_owned());
         }
         append_selection_manifest(&mut host_tail, &tools, conversation, &history_source)?;
@@ -714,7 +895,7 @@ impl AppCore {
         if let Some(marker) = presentation.marker() {
             host_tail.push(marker.to_owned());
         }
-        if !asset_ids.is_empty() {
+        if !asset_ids.is_empty() && !answer_recovery {
             host_tail.push(
                 "\n<rich_input_policy trust=\"host\">Direct rich evidence is attached to this round. Put extracted values directly in the appropriate structured consumer arguments; a duplicate prose transcription is not required. orchestration.complete_stage acknowledges only the currently named stage when you judge its doneWhen satisfied; it may be called alone and never requires an immediate consumer. Supporting task tools remain available regardless of the advisory cursor. Preserve source associations and uncertainties where relevant. Image delivery and model extraction do not establish authority or a verified outcome.</rich_input_policy>"
                     .to_owned(),
@@ -748,7 +929,7 @@ impl AppCore {
     fn admit_chat_prompt(
         &self,
         prompt: &PreparedChatPrompt,
-        image_count: usize,
+        scope: (&str, &[AssetId]),
         output_tokens: u32,
         profile: &model_runtime::ActiveInferenceProfile,
         ledger_budgets: Option<ExecutionBudgets>,
@@ -759,9 +940,9 @@ impl AppCore {
         if output_tokens < 2 || output_tokens > profile.output_tokens() {
             return Err(AppCoreError::InvalidInferenceLimits);
         }
-        let (prompt_tokens, rendered_provider_prompt, prompt_preparation_timing) = self
-            .rendered_prompt_admission(prompt, image_count, output_tokens, profile, cancellation)?;
-        let images = u64::try_from(image_count)
+        let (prompt_tokens, rendered_provider_prompt, prompt_preparation_timing) =
+            self.rendered_prompt_admission(prompt, scope, output_tokens, profile, cancellation)?;
+        let images = u64::try_from(scope.1.len())
             .map_err(|_| ContextAdmissionError::ArithmeticOverflow)?
             .checked_mul(profile.image_tokens().map_or(0_u64, u64::from))
             .ok_or(ContextAdmissionError::ArithmeticOverflow)?;
@@ -817,29 +998,43 @@ impl AppCore {
 
     pub(crate) fn exact_prompt_tokens(
         &self,
+        generation_id: &str,
         prompt: &PreparedChatPrompt,
-        image_count: usize,
         output_tokens: u32,
         profile: &model_runtime::ActiveInferenceProfile,
+        cancellation: Option<&AtomicBool>,
     ) -> Result<u64, AppCoreError> {
-        self.rendered_prompt_admission(prompt, image_count, output_tokens, profile, None)
-            .map(|(tokens, _, _)| tokens)
+        self.rendered_prompt_admission(
+            prompt,
+            (generation_id, &[]),
+            output_tokens,
+            profile,
+            cancellation,
+        )
+        .map(|(tokens, _, _)| tokens)
     }
 
     fn rendered_prompt_admission(
         &self,
         prompt: &PreparedChatPrompt,
-        image_count: usize,
+        scope: (&str, &[AssetId]),
         output_tokens: u32,
         profile: &model_runtime::ActiveInferenceProfile,
         cancellation: Option<&AtomicBool>,
     ) -> Result<(u64, String, PromptPreparationTiming), AppCoreError> {
+        let image_count = scope.1.len();
         match prompt {
+            #[cfg(unix)]
+            PreparedChatPrompt::Qwen4(prompt) => self.exact_qwen4_admission(
+                scope.0,
+                prompt,
+                scope.1,
+                output_tokens,
+                profile,
+                cancellation,
+            ),
             PreparedChatPrompt::Local { rendered, tools } => {
                 let model = self.model_for_binding(profile.binding())?;
-                let primary = self
-                    .with_storage(|storage| storage.model(&model.artifact().key().to_string()))?
-                    .ok_or(AppCoreError::InstalledModelNotFound)?;
                 let prompt = glimmer_ollama_image_markers(rendered.clone(), image_count)?;
                 let verified = self.ensure_glimmer_ollama_model(model)?;
                 let placeholder_images =
@@ -861,9 +1056,7 @@ impl AppCore {
                 })?;
                 let provider_prompt_render_ms = elapsed_millis(render_started);
                 let tokenization_started = Instant::now();
-                let tokens = self
-                    .exact_tokenizer
-                    .count(Path::new(&primary.local_path), &rendered)?;
+                let tokens = self.count_model_text_tokens(model, &rendered)?;
                 let exact_tokenization_ms = elapsed_millis(tokenization_started);
                 Ok((
                     tokens,
@@ -904,6 +1097,49 @@ impl AppCore {
             }
         }
     }
+}
+
+const fn uses_native_history(adapter: ModelAdapterKind) -> bool {
+    matches!(
+        adapter,
+        ModelAdapterKind::QwenNative | ModelAdapterKind::Qwen4Native
+    )
+}
+
+const fn provider_reasoning_strength(
+    adapter: ModelAdapterKind,
+    execution: ExecutionProfileDecision,
+) -> ReasoningStrength {
+    match (adapter, round_reasoning_strength(execution)) {
+        (ModelAdapterKind::Qwen4Native, ReasoningStrength::Disabled) => ReasoningStrength::Low,
+        (_, strength) => strength,
+    }
+}
+
+fn working_system_content(
+    conversation: &Conversation,
+    current_date: &str,
+    adapter: ModelAdapterKind,
+    orchestration: Option<&ToolOrchestrationContext>,
+) -> Result<Vec<PromptContent>, AppCoreError> {
+    let instructions =
+        build_agent_system_instructions(current_date, latest_user_selection_text(conversation))?;
+    let mut content = vec![PromptContent::Text(instructions.content().to_owned())];
+    if adapter == ModelAdapterKind::Qwen4Native {
+        content.push(PromptContent::Text(
+            "\n<active_model trust=\"host\">Minutus is running Qwen4 35B-A3B in its local GGUF profile. This profile supports text, static image understanding and structured tool calls, with separate reasoning. Audio and video are outside the chat model's input types.</active_model>".to_owned(),
+        ));
+    }
+    if let Some(orchestration) = orchestration {
+        content.push(PromptContent::Text(format!(
+            "\n{}",
+            orchestration.stable_policy()
+        )));
+        if let Some(category_index) = orchestration.stable_catalogue_index() {
+            content.push(PromptContent::Text(format!("\n{category_index}")));
+        }
+    }
+    Ok(content)
 }
 
 fn elapsed_millis(started: Instant) -> u64 {

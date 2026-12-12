@@ -125,15 +125,29 @@ fn host_wall_watchdog_terminates_a_stalled_runner() -> Result<(), Box<dyn std::e
 #[test]
 fn host_memory_watchdog_terminates_a_process_above_the_physical_limit()
 -> Result<(), Box<dyn std::error::Error>> {
-    use std::{fs, os::unix::fs::PermissionsExt};
+    use std::process::Command;
 
     let directory = tempfile::tempdir()?;
     let allocator = directory.path().join("allocating-runner");
-    fs::write(
-        &allocator,
-        "#!/bin/sh\nexec /usr/bin/python3 -c 'x=[]\nwhile True: x.append(bytearray(1048576))'\n",
-    )?;
-    fs::set_permissions(&allocator, fs::Permissions::from_mode(0o700))?;
+    // Start the native probe directly, with compilation outside the watchdog.
+    // It writes to every page of a bounded allocation and waits for the host.
+    let source = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/fixtures/resource_probe.c"
+    );
+    let compiled = Command::new("/usr/bin/clang")
+        .args([
+            "-std=c17",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-DPROBE_MODE=\"memory\"",
+            "-o",
+        ])
+        .arg(&allocator)
+        .arg(source)
+        .status()?;
+    assert!(compiled.success(), "native memory probe did not compile");
     let request = request(
         "host-memory-limit",
         "export default function compute() { return 42; }",

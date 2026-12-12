@@ -5,10 +5,7 @@ use std::time::Duration;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::Instant,
 };
 
@@ -17,7 +14,7 @@ use agent_core::{
     ExecutionRisk, ExecutionWorkKind,
 };
 use app_core::{
-    AppCore, AppCoreError, GenerationFailureCategory, PreparedChatGeneration,
+    AppCore, AppCoreError, ChatActivityLease, GenerationFailureCategory, PreparedChatGeneration,
     RichInputPresentationPolicy, ToolExecutionState, ToolOperationBudget, ToolOrchestrationContext,
     ToolOrchestrationPhase, ToolPhaseScope,
 };
@@ -26,6 +23,8 @@ use ipc_types::{
     IpcErrorCode, MAX_CHAT_ASSETS, MessagePart, MessageRole, RequestId, TaskActivity,
     TaskActivityKind, TaskActivityStatus, ToolOutcome,
 };
+#[cfg(all(test, debug_assertions))]
+use model_runtime::ModelAdapterKind;
 #[cfg(any(debug_assertions, test))]
 use model_runtime::PromptAdapterFailureKind;
 use model_runtime::{
@@ -41,6 +40,8 @@ mod contract_report;
 mod direct_transfer_tests;
 mod dispatch;
 mod images;
+#[cfg(test)]
+mod native_tool_admission_tests;
 mod plan_pending;
 mod recall_scope;
 mod recovery_flow;
@@ -90,18 +91,22 @@ use crate::{
     app_state::{ChatGenerationControl, MAX_CHAT_TOOL_CALLS, MAX_CHAT_TOOL_ROUNDS},
     chat_tools::{
         ChatToolExchange, OperationLedger, PathReferenceLedger, SEARCH_TOOLS_TOOL, ToolActionClass,
-        applied_changes_verified, applied_paths, chat_tool_definitions, chat_tool_workspaces,
-        complete_control_call, conversation_image_count, exact_argument_repair_error,
-        execute_chat_tool_batch, inactive_tool_batch_repairable, invalid_tool_batch_repairable,
-        mixed_read_only_invalid_batch_repairable, normalize_artifact_arguments,
-        persist_tool_exchanges, plan_prefixed_invalid_operation_batch_repairable,
-        reject_final_response_tool_batch, reject_inactive_tool_batch, reject_invalid_tool_batch,
-        reject_plan_deviation_batch, reject_unknown_tool_batch, search_tool_definitions,
-        tool_action_class, tool_batch_completed, tool_category_index,
-        unknown_tool_batch_repairable, validated_chat_tool_request,
+        applied_changes_verified, applied_paths, chat_tool_definitions_for_vision,
+        chat_tool_workspaces, complete_control_call, conversation_image_count,
+        exact_argument_repair_error, execute_chat_tool_batch, inactive_tool_batch_repairable,
+        invalid_tool_batch_repairable, mixed_read_only_invalid_batch_repairable,
+        normalize_artifact_arguments, persist_tool_exchanges,
+        plan_prefixed_invalid_operation_batch_repairable, reject_final_response_tool_batch,
+        reject_inactive_tool_batch, reject_invalid_tool_batch, reject_plan_deviation_batch,
+        reject_unknown_tool_batch, search_tool_definitions, tool_action_class,
+        tool_batch_completed, tool_category_index, unknown_tool_batch_repairable,
+        validated_chat_tool_request,
     },
     error_mapping::{current_timestamp, generation_error, stream_error},
 };
+
+#[cfg(test)]
+use crate::chat_tools::chat_tool_definitions;
 
 #[cfg(debug_assertions)]
 use super::plan::ForecastDiagnosticMatch;
@@ -124,6 +129,7 @@ const STREAM_PROGRESS_INTERVAL: Duration = Duration::from_secs(30);
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct ChatGenerationSettings {
     pub(super) context_tokens: Option<u32>,
+    pub(super) extended_output: bool,
     pub(super) effort: Option<ChatEffort>,
 }
 
@@ -152,7 +158,8 @@ pub(super) fn run_chat_generation(
     executable: PathBuf,
     request_id: RequestId,
     conversation: Conversation,
-    cancellation_requested: Arc<AtomicBool>,
+    chat_activity: Arc<ChatActivityLease>,
+    selection: Option<ipc_types::ModelSelection>,
     settings: ChatGenerationSettings,
 ) {
     let conversation_id = conversation.id.clone();
@@ -171,9 +178,10 @@ pub(super) fn run_chat_generation(
         &executable,
         &request_id,
         &conversation,
-        &cancellation_requested,
+        &chat_activity,
         &mut sequence,
         &mut model_passes,
+        selection.as_ref(),
         settings,
     );
     let event = match terminal {
@@ -319,17 +327,36 @@ pub(super) fn latest_user_text(conversation: &Conversation) -> Option<&str> {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn execute_chat_generation(
+fn execute_chat_generation(
     app: &tauri::AppHandle,
     core: &AppCore,
     executable: &Path,
     request_id: &RequestId,
     conversation: &Conversation,
-    cancellation_requested: &Arc<AtomicBool>,
+    chat_activity: &Arc<ChatActivityLease>,
     sequence: &mut u32,
     model_passes: &mut Vec<TaskActivity>,
+    selection: Option<&ipc_types::ModelSelection>,
     settings: ChatGenerationSettings,
 ) -> ChatTerminal {
+    if let Some(selection) = selection
+        && let Err(error) = core.activate_conversation_model(
+            executable,
+            &conversation.id,
+            selection,
+            &request_id.0,
+            chat_activity,
+        )
+    {
+        return if chat_activity.is_cancelled() {
+            ChatTerminal::Cancelled
+        } else {
+            terminal_error(
+                generation_error(error),
+                GenerationFailureCategory::PromptPreparation,
+            )
+        };
+    }
     let mut telemetry = RequestExecutionTelemetry::new();
     let mut tool_state = GenerationToolState {
         recall_scope: recall_scope::RecallScope::for_conversation(conversation),
@@ -341,12 +368,17 @@ pub(super) fn execute_chat_generation(
         executable,
         request_id,
         conversation,
-        cancellation_requested,
+        chat_activity,
         sequence,
         model_passes,
         &mut telemetry,
         &mut tool_state,
         settings,
+    );
+    let terminal = terminal_after_mutation(
+        terminal,
+        tool_state.answer_recovery.is_some()
+            && tool_state.operation_ledger.workspace_mutation_verified(),
     );
     let terminal = plan_pending::annotate_terminal(terminal, tool_state.plan_pending.as_ref());
     telemetry.finish(core, request_id, conversation, &terminal);
@@ -361,7 +393,7 @@ fn execute_chat_generation_inner(
     executable: &Path,
     request_id: &RequestId,
     conversation: &Conversation,
-    cancellation_requested: &Arc<AtomicBool>,
+    chat_activity: &Arc<ChatActivityLease>,
     sequence: &mut u32,
     model_passes: &mut Vec<TaskActivity>,
     telemetry: &mut RequestExecutionTelemetry,
@@ -375,7 +407,37 @@ fn execute_chat_generation_inner(
         }
     };
     tool_state.path_references = PathReferenceLedger::for_conversation(conversation, &workspaces);
-    let all_tools = match chat_tool_definitions(&workspaces) {
+    let image_limit = match core.conversation_image_limit(&conversation.id) {
+        Ok(limit) => limit,
+        Err(error) => {
+            return terminal_error(
+                generation_error(error),
+                GenerationFailureCategory::PromptPreparation,
+            );
+        }
+    };
+    let attached_images = conversation
+        .messages
+        .iter()
+        .rev()
+        .find(|message| message.role == MessageRole::User)
+        .map_or(0, |message| {
+            message
+                .parts
+                .iter()
+                .filter(|part| matches!(part, MessagePart::Asset { .. }))
+                .count()
+        });
+    if attached_images > image_limit as usize {
+        return terminal_error(
+            IpcError::invalid_request(format!(
+                "The selected model accepts up to {image_limit} images in one message. Remove extra attachments or select another model."
+            )),
+            GenerationFailureCategory::PromptPreparation,
+        );
+    }
+    tool_state.image_retention_limit = if image_limit == 0 { 0 } else { MAX_CHAT_ASSETS };
+    let all_tools = match chat_tool_definitions_for_vision(&workspaces, image_limit != 0) {
         Ok(tools) => tools,
         Err(error) => return terminal_error(error, GenerationFailureCategory::ToolValidation),
     };
@@ -384,7 +446,8 @@ fn execute_chat_generation_inner(
     let mut conversation = conversation.clone();
     let mut provider_prefix = ProviderPromptPrefixTracker::default();
     for round in 0..=MAX_CHAT_TOOL_ROUNDS {
-        if cancellation_requested.load(Ordering::Acquire) {
+        let answer_recovery = tool_state.answer_recovery.clone();
+        if chat_activity.is_cancelled() {
             return ChatTerminal::Cancelled;
         }
         if let Err(terminal) = workspace_access::require_planned_write_access(
@@ -399,14 +462,18 @@ fn execute_chat_generation_inner(
         tool_state.observe_recovery_checkpoint();
         tool_state.select_bounded_stage_contract(&all_tools, workspace_mutation_tools_available);
         let projected_tools = tool_state.projected_tools(&all_tools);
-        let tools = if tool_state.plan_policy.uses_advisory_stages() {
+        let tools = if answer_recovery.is_some() {
+            Vec::new()
+        } else if tool_state.plan_policy.uses_advisory_stages() {
             // V6 keeps one stable, permissive execution catalogue. The bounded
             // stage remains host-validated but narrows guidance, not exposure.
             projected_tools
         } else {
             bounded_stage_tools(projected_tools, tool_state.active_stage_contract.as_ref())
         };
-        if let Err(terminal) = tool_state.admit_stable_execution_prefix(&tools) {
+        if answer_recovery.is_none()
+            && let Err(terminal) = tool_state.admit_stable_execution_prefix(&tools)
+        {
             return terminal;
         }
         let provisional_profile = tool_state.execution_profile(&conversation, 0, false);
@@ -416,35 +483,46 @@ fn execute_chat_generation_inner(
             provisional_profile
         };
         let provisional_profile = settings.apply_effort(provisional_profile);
-        if tools.is_empty()
-            && let Some(terminal) = tool_state.contract_report.terminal(
+        if answer_recovery.is_none() && tools.is_empty() {
+            let report = tool_state.contract_report.terminal(
                 core,
                 &conversation,
                 &tool_state.plan_policy,
                 provisional_profile,
-            )
-        {
-            if cancellation_requested.load(Ordering::Acquire) {
+                (&request_id.0, chat_activity),
+            );
+            if chat_activity.is_cancelled() {
                 return ChatTerminal::Cancelled;
             }
-            #[cfg(debug_assertions)]
-            core.record_development_tool_trace(&serde_json::json!({
-                "event":"host_terminal_report","requestId":request_id.0,
-                "conversationId":conversation.id.0,"source":"nativeContractOutcome",
-                "modelPassStarted":false
-            }));
-            return terminal;
+            if let Some(terminal) = report {
+                #[cfg(debug_assertions)]
+                core.record_development_tool_trace(&serde_json::json!({
+                    "event":"host_terminal_report","requestId":request_id.0,
+                    "conversationId":conversation.id.0,"source":"nativeContractOutcome",
+                    "modelPassStarted":false
+                }));
+                return terminal;
+            }
         }
-        let provisional_orchestration = tool_state
-            .context(
-                round,
-                suggested_execution_reserve,
-                workspace_mutation_tools_available,
-                provisional_profile,
-                &all_tools,
-                &tools,
-            )
-            .with_active_task_references(crate::chat_tools::active_task_references(&conversation));
+        let context_for = |state: &GenerationToolState, profile| {
+            let context = state
+                .context(
+                    round,
+                    suggested_execution_reserve,
+                    workspace_mutation_tools_available,
+                    profile,
+                    &all_tools,
+                    &tools,
+                )
+                .with_active_task_references(crate::chat_tools::active_task_references(
+                    &conversation,
+                ));
+            match &answer_recovery {
+                Some((binding, limit)) => context.for_answer_only_recovery(binding.clone(), *limit),
+                None => context,
+            }
+        };
+        let provisional_orchestration = context_for(tool_state, provisional_profile);
         let presentation = tool_state.image_presentation_policy();
         let projected_image_ids = match core.projected_chat_image_ids(
             &conversation,
@@ -474,30 +552,32 @@ fn execute_chat_generation_inner(
         if tool_state.active_stage_contract.is_some() {
             execution_profile = execution_profile.for_bounded_action();
         }
-        execution_profile = settings.apply_effort(execution_profile);
+        execution_profile = if answer_recovery.is_some() {
+            ExecutionProfileDecision {
+                profile: ExecutionProfile::Latency,
+                work: ExecutionWorkKind::FinalResponse,
+                bounded_action: false,
+                ..execution_profile
+            }
+        } else {
+            settings.apply_effort(execution_profile)
+        };
         execution_profile.bulk_arguments = tools
             .iter()
             .any(|tool| crate::chat_tools::tool_has_bulk_arguments(&tool.name));
-        if let Err(terminal) =
-            tool_state.admit_inference(&conversation, &tools, image_count, execution_profile)
-        {
+        if let Err(terminal) = tool_state.admit_inference(
+            &conversation,
+            &tools,
+            image_count,
+            execution_profile,
+            answer_recovery.is_some(),
+        ) {
             return terminal;
         }
         let orchestration = if execution_profile == provisional_profile {
             provisional_orchestration
         } else {
-            tool_state
-                .context(
-                    round,
-                    suggested_execution_reserve,
-                    workspace_mutation_tools_available,
-                    execution_profile,
-                    &all_tools,
-                    &tools,
-                )
-                .with_active_task_references(crate::chat_tools::active_task_references(
-                    &conversation,
-                ))
+            context_for(tool_state, execution_profile)
         };
         let generation_started = Instant::now();
         let mut generated = match execute_chat_generation_round(
@@ -508,7 +588,7 @@ fn execute_chat_generation_inner(
             &conversation,
             tools.clone(),
             &presentation,
-            cancellation_requested,
+            chat_activity,
             sequence,
             model_passes,
             round,
@@ -552,6 +632,9 @@ fn execute_chat_generation_inner(
                     elapsed_ms(generation_started),
                     &terminal,
                 );
+                if answer_recovery.is_some() {
+                    return terminal;
+                }
                 let recoverable = match &terminal {
                     ChatTerminal::Error { error, category }
                         if error.retryable
@@ -585,6 +668,19 @@ fn execute_chat_generation_inner(
                 continue;
             }
         };
+        if answer_recovery.is_some()
+            && (!generated.calls.is_empty() || generated.content.trim().is_empty())
+        {
+            return terminal_error(
+                IpcError {
+                    code: IpcErrorCode::Internal,
+                    message: "The local model could not finish its answer. You can try again."
+                        .to_owned(),
+                    retryable: true,
+                },
+                GenerationFailureCategory::Inference,
+            );
+        }
         if !generated.calls.is_empty() {
             emit_chat_phase(
                 app,
@@ -607,7 +703,7 @@ fn execute_chat_generation_inner(
             tool_state,
             &mut generated,
             round,
-            cancellation_requested,
+            chat_activity,
         ) {
             Ok(true) => {
                 telemetry.finish_round_post(
@@ -701,19 +797,39 @@ fn execute_chat_generation_inner(
             );
             continue;
         }
+        if tool_state.schedule_answer_recovery(&generated, round) {
+            #[cfg(debug_assertions)]
+            core.record_development_tool_trace(&serde_json::json!({
+                "event":"qwen4_answer_only_recovery","requestId":request_id.0,
+                "conversationId":conversation.id.0,"round":round
+            }));
+            telemetry.finish_round_post(
+                core,
+                request_id,
+                &conversation,
+                round,
+                post_round_started,
+                false,
+                true,
+            );
+            continue;
+        }
+        let unfilled_qwen4_answer = generated.qwen4_answer_exhausted();
         if let Some(mut terminal) =
             terminal_without_tool_calls(&mut generated, &tool_state.plan_policy)
         {
-            if let Some(report) = tool_state.contract_report.after_model_final(
+            let report = tool_state.contract_report.after_model_final(
                 core,
                 &conversation,
                 &tool_state.plan_policy,
                 &terminal,
                 execution_profile,
-            ) {
-                if cancellation_requested.load(Ordering::Acquire) {
-                    return ChatTerminal::Cancelled;
-                }
+                (&request_id.0, chat_activity),
+            );
+            if chat_activity.is_cancelled() {
+                return ChatTerminal::Cancelled;
+            }
+            if let Some(report) = report {
                 terminal = report;
                 #[cfg(debug_assertions)]
                 core.record_development_tool_trace(&serde_json::json!({
@@ -731,7 +847,10 @@ fn execute_chat_generation_inner(
                 false,
                 false,
             );
-            return terminal;
+            return terminal_after_mutation(
+                terminal,
+                unfilled_qwen4_answer && tool_state.operation_ledger.workspace_mutation_verified(),
+            );
         }
         trace_emitted_tool_calls(core, request_id, &conversation, round, &generated.calls);
         if generated.reason != GenerationCompletion::Stop
@@ -760,7 +879,7 @@ fn execute_chat_generation_inner(
             tool_state,
             &mut generated,
             round,
-            cancellation_requested,
+            chat_activity,
         ) {
             Ok(true) => {
                 telemetry.finish_round_post(
@@ -827,7 +946,7 @@ fn execute_chat_generation_inner(
                 telemetry,
                 generated,
                 round,
-                cancellation_requested,
+                chat_activity,
             );
             telemetry.finish_round_post(
                 core,
@@ -884,7 +1003,7 @@ fn execute_chat_generation_inner(
                 telemetry,
                 generated,
                 round,
-                cancellation_requested,
+                chat_activity,
             );
             let recovered = tool_state.argument_corrections > corrections_before;
             telemetry.set_plan_revision(tool_state.plan_policy.revision());
@@ -916,7 +1035,7 @@ fn execute_chat_generation_inner(
                 telemetry,
                 generated,
                 round,
-                cancellation_requested,
+                chat_activity,
             );
             let recovered = tool_state.argument_corrections > corrections_before;
             telemetry.finish_round_post(
@@ -944,7 +1063,7 @@ fn execute_chat_generation_inner(
             telemetry,
             generated,
             round,
-            cancellation_requested,
+            chat_activity,
         );
         telemetry.finish_round_post(
             core,
@@ -974,7 +1093,7 @@ pub(super) fn prepare_chat_generation(
     conversation: &Conversation,
     tools: Vec<PromptToolDefinition>,
     presentation: &RichInputPresentationPolicy,
-    cancellation_requested: &AtomicBool,
+    chat_activity: &Arc<ChatActivityLease>,
     round: usize,
     orchestration: ToolOrchestrationContext,
     execution_profile: ExecutionProfileDecision,
@@ -982,7 +1101,7 @@ pub(super) fn prepare_chat_generation(
     settings: ChatGenerationSettings,
     continuation: &app_core::ChatPromptContinuation,
 ) -> Result<(PreparedChatGeneration, u128), ChatTerminal> {
-    if cancellation_requested.load(Ordering::Acquire) {
+    if chat_activity.is_cancelled() {
         return Err(ChatTerminal::Cancelled);
     }
     let model_admission_started = Instant::now();
@@ -990,10 +1109,11 @@ pub(super) fn prepare_chat_generation(
         .conversation_model(&conversation.id)
         .and_then(|selection| selection.ok_or(AppCoreError::InstalledModelNotFound))
         .and_then(|selection| {
-            core.ensure_selected_chat_model_loaded_for_assets(
+            core.ensure_selected_chat_model_loaded_with_output(
                 executable,
                 &selection,
                 conversation_image_count(conversation) > 0,
+                settings.context_tokens.filter(|_| settings.extended_output),
             )
         })
         .map_err(|error| {
@@ -1019,12 +1139,12 @@ pub(super) fn prepare_chat_generation(
         sequence,
         ChatGenerationPhase::PreparingConversationContext,
     );
-    if cancellation_requested.load(Ordering::Acquire) {
+    if chat_activity.is_cancelled() {
         return Err(ChatTerminal::Cancelled);
     }
     let duplicate_tool_definition = has_duplicate_tool_names(&tools);
     let prepared = core
-        .prepare_chat_prompt_with_continuation(
+        .prepare_chat_prompt_for_activity(
             &request_id.0,
             conversation,
             &OffsetDateTime::now_utc().date().to_string(),
@@ -1033,7 +1153,7 @@ pub(super) fn prepare_chat_generation(
             orchestration,
             execution_profile,
             presentation,
-            Some(cancellation_requested),
+            chat_activity,
             settings.context_tokens,
             Some(continuation),
         )
@@ -1060,7 +1180,7 @@ pub(super) fn prepare_chat_generation(
                 )
             }
         })?;
-    if cancellation_requested.load(Ordering::Acquire) {
+    if chat_activity.is_cancelled() {
         return Err(ChatTerminal::Cancelled);
     }
     Ok((prepared, model_admission_ms))

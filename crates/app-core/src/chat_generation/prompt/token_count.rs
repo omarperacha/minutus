@@ -10,6 +10,9 @@ impl AppCore {
         model: &ModelManifest,
         text: &str,
     ) -> Result<u64, AppCoreError> {
+        if model.multipart().is_some() {
+            return Err(AppCoreError::UnsupportedConversationContent);
+        }
         if let Some(metadata) = self.external_primary(model)? {
             return self
                 .exact_tokenizer

@@ -20,7 +20,7 @@ dependencies = [
 
 [[package]]
 name = "agent-core"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "base64 0.22.1",
  "model-runtime",
@@ -555,7 +555,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "app-core"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "agent-core",
  "app-storage",
@@ -587,7 +587,7 @@ dependencies = [
 
 [[package]]
 name = "app-storage"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "agent-core",
  "ipc-types",
@@ -982,7 +982,7 @@ checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
 
 [[package]]
 name = "asset-store"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "app-storage",
  "image",
@@ -1024,14 +1024,14 @@ checksum = "1505bd5d3d116872e7271a6d4e16d81d0c8570876c8de68093a09ac269d8aac0"
 
 [[package]]
 name = "audio-runtime"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "cpal",
 ]
 
 [[package]]
 name = "audit-log"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -1704,7 +1704,7 @@ dependencies = [
 
 [[package]]
 name = "chain-evm"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "alloy-consensus",
  "alloy-dyn-abi",
@@ -1781,7 +1781,7 @@ dependencies = [
 
 [[package]]
 name = "computation-runtime"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
@@ -1851,9 +1851,9 @@ dependencies = [
 
 [[package]]
 name = "cookie"
-version = "0.18.2"
+version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1a373e3602691c3cdea496d2f0ee5935151e6168fe87739483c463db1b2f2f87"
+checksum = "d55f2d6c30eeec7d5c6f98bd4395d4abb1895629eab97ee6522d340623615f8a"
 dependencies = [
  "time",
  "version_check",
@@ -2390,7 +2390,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-lifecycle"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "block2",
  "objc2",
@@ -2581,13 +2581,13 @@ dependencies = [
 
 [[package]]
 name = "ecdsa"
-version = "0.17.0"
+version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c0681a4fc24c767085329728d8dfba959af91228aa4610cca4f8ce317ba46ae0"
+checksum = "b31635845eb6b8be1cc614f7362b617641f5cac177e88da15cc759461c832d53"
 dependencies = [
  "der 0.8.2",
  "digest 0.11.3",
- "elliptic-curve 0.14.1",
+ "elliptic-curve 0.14.3",
  "rfc6979 0.6.0",
  "signature 3.0.0",
  "zeroize",
@@ -2637,9 +2637,9 @@ dependencies = [
 
 [[package]]
 name = "elliptic-curve"
-version = "0.14.1"
+version = "0.14.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d65aa39b3a5c1c9c1b745c9a019234bb7a21b77abcb4f4d266d706e2d577d65"
+checksum = "900f37e7e18d74a2347389af6cd69e3a30d5cc9e697f40004865679aa75e9c7c"
 dependencies = [
  "base16ct 1.0.0",
  "crypto-bigint 0.7.9",
@@ -2729,7 +2729,7 @@ checksum = "d817e038c30374a4bcb22f94d0a8a0e216958d4c3dcde369b1439fec4bdda6e6"
 
 [[package]]
 name = "evm-simulation"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "alloy-consensus",
  "alloy-primitives",
@@ -2838,7 +2838,7 @@ dependencies = [
 
 [[package]]
 name = "filesystem-tools"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "libc",
  "permissions",
@@ -2948,9 +2948,9 @@ checksum = "aa9a19cbb55df58761df49b23516a86d432839add4af60fc256da840f66ed35b"
 
 [[package]]
 name = "form_urlencoded"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
+checksum = "afa489199eaffb1211795df1c6236ce1ad0d41a6fa45250add73e3b02420f06e"
 dependencies = [
  "percent-encoding",
 ]
@@ -3822,7 +3822,7 @@ dependencies = [
 
 [[package]]
 name = "ipc-types"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "serde",
  "serde_json",
@@ -4083,8 +4083,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "93f50113171a713f4a4231ef82eb26703607139b35dcb56241f0ceab2ae1f7d8"
 dependencies = [
  "cpubits",
- "ecdsa 0.17.0",
- "elliptic-curve 0.14.1",
+ "ecdsa 0.17.1",
+ "elliptic-curve 0.14.3",
  "primeorder 0.14.0",
  "sha2 0.11.1",
  "wnaf",
@@ -4345,7 +4345,7 @@ dependencies = [
 
 [[package]]
 name = "model-runtime"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "base64 0.22.1",
  "fs2",
@@ -5091,7 +5091,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "permissions"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "ipc-types",
 ]
@@ -5225,9 +5225,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkcs8"
@@ -5369,7 +5369,7 @@ version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c9f42978c78a00e3d68f69fc03e57a234debae69da4020a4fb588fcdcd07b06"
 dependencies = [
- "elliptic-curve 0.14.1",
+ "elliptic-curve 0.14.3",
  "primefield",
  "wnaf",
 ]
@@ -6699,9 +6699,9 @@ dependencies = [
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -6721,18 +6721,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -6752,10 +6752,11 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.151"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
+ "foldhash 0.2.0",
  "indexmap 2.14.0",
  "itoa",
  "memchr",
@@ -7032,7 +7033,7 @@ dependencies = [
 
 [[package]]
 name = "solidity-compilation"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "libc",
  "mach2",
@@ -8075,7 +8076,7 @@ dependencies = [
 
 [[package]]
 name = "transaction-policy"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "getrandom 0.4.3",
  "serde",
@@ -8270,9 +8271,9 @@ dependencies = [
 
 [[package]]
 name = "url"
-version = "2.5.8"
+version = "2.5.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff67a8a4397373c3ef660812acab3268222035010ab8680ec4215f38ba3d0eed"
+checksum = "f00cd2407bb42c0ef17be88d4cf020f5cceffd121665bac9b8b9493a369b3b1a"
 dependencies = [
  "form_urlencoded",
  "idna",
@@ -8367,7 +8368,7 @@ dependencies = [
 
 [[package]]
 name = "wallet-core"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -8484,7 +8485,7 @@ dependencies = [
 
 [[package]]
 name = "web-retrieval"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "base64 0.22.1",
  "dom_query",
@@ -9129,7 +9130,7 @@ dependencies = [
 
 [[package]]
 name = "worker-transport"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "getrandom 0.4.3",
  "libc",
@@ -9219,7 +9220,7 @@ dependencies = [
 
 [[package]]
 name = "x402-client"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "base64 0.22.1",
  "chain-evm",
@@ -9361,7 +9362,7 @@ dependencies = [
 
 [[package]]
 name = "zeta-desktop"
-version = "0.1.0-beta.1"
+version = "0.1.0-beta.3"
 dependencies = [
  "agent-core",
  "app-core",

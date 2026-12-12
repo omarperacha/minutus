@@ -1,4 +1,4 @@
-// Test-only substitute for a fully compromised interpreter. Deliberately applies
+// Test-only native substitute for the interpreter. Deliberately applies
 // no self resource limits and has no cooperative interrupt handler.
 #include <stdint.h>
 #include <stdlib.h>

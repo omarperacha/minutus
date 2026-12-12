@@ -218,11 +218,10 @@ preserving later possible sends, nonce/dispatch fences and attempt tombstones.
 It never creates a completion certificate, verifies current goals, resumes writes
 or grants retry/cleanup authority. Canonical-at-observation does not mean finality.
 
-Qualification builds passing packaged compiler and isolated-worker admission can
-separately advertise [version 2 declared contract workflows](generic-contract-qualification.md).
-Release availability remains disabled pending native interaction qualification
-and final human security review. Packaging pins alone cannot promote this
-capability. The earlier bundled-profile API remains compatible.
+Packaged release builds advertise
+[version 2 declared contract workflows](generic-contract-qualification.md) after
+the compiler and both isolated execution workers pass admission. The earlier
+bundled-profile API remains compatible.
 
 Contract workflows consume their current-turn attempt before initial native
 wallet readiness. A locked selected account prompts unlock in chat through the

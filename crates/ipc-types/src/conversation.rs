@@ -166,6 +166,9 @@ pub struct ChatRequest {
     /// Selected total context capacity; absent uses the model's recommendation.
     #[serde(default)]
     pub context_tokens: Option<u32>,
+    /// Opts in to the extended Qwen4 output ceiling for a compatible context.
+    #[serde(default)]
+    pub extended_output: bool,
     /// Explicit per-round reasoning and output policy; absent uses host selection.
     #[serde(default)]
     pub effort: Option<ChatEffort>,

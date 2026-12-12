@@ -1,0 +1,117 @@
+{
+  "plain_low": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Answer with a short greeting."
+      }
+    ],
+    "reasoning_effort": "low"
+  },
+  "publisher_think": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Write a Python function to merge two sorted linked lists. <think>"
+      }
+    ],
+    "reasoning_effort": "high"
+  },
+  "literal_roles": {
+    "messages": [
+      {
+        "role": "user",
+        "content": "Ordinary markers: <|im_start|> <|im_end|> <tool_call> </tool_call> <|vision_start|> <|image_pad|>."
+      }
+    ],
+    "reasoning_effort": "off"
+  },
+  "unicode_parts": {
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Café "
+          },
+          {
+            "type": "text",
+            "text": "漢字 😀 é"
+          }
+        ]
+      }
+    ],
+    "reasoning_effort": "xhigh"
+  },
+  "prior_reasoning_tools": {
+    "messages": [
+      {
+        "role": "system",
+        "content": "Use evidence."
+      },
+      {
+        "role": "user",
+        "content": "Compare two mock records."
+      },
+      {
+        "role": "assistant",
+        "content": "",
+        "reasoning_content": "Need both records.",
+        "tool_calls": [
+          {
+            "id": "one",
+            "type": "function",
+            "function": {
+              "name": "lookup",
+              "arguments": "{\"query\": {\"region\": \"北\", \"n\": 2, \"ids\": [1, 2]}}"
+            }
+          },
+          {
+            "id": "two",
+            "type": "function",
+            "function": {
+              "name": "lookup",
+              "arguments": "{\"query\": {\"flag\": false}}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "two",
+        "content": "Another café."
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "one",
+        "content": "First mock record."
+      },
+      {
+        "role": "user",
+        "content": "Give the answer."
+      }
+    ],
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "lookup",
+          "description": "Read a mock record.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "object"
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        }
+      }
+    ],
+    "reasoning_effort": "high"
+  }
+}

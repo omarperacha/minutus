@@ -2,6 +2,9 @@
 
 mod web;
 
+#[cfg(unix)]
+pub use chat_generation::Qwen4Prompt;
+
 pub use web::{
     AuthorizedSearchRequest, AuthorizedWebRequest, PreparedSearchToolResult, PreparedWebToolResult,
     RemoteAssetProvenance, RemoteAssetReceipt, StartedSearchRequest, StartedWebRequest,
@@ -234,6 +237,9 @@ pub struct AppCore {
     foreground_activity: Arc<dictation::ForegroundActivityGate>,
     dictation_sessions: Arc<dictation::DictationSessions>,
     model_catalogue: ModelCatalogue,
+    multipart_setup_enabled: bool,
+    #[cfg(unix)]
+    qwen4: models::Qwen4Service,
     model_downloads: ModelDownloadManager,
     model_imports: ModelImportManager,
     model_runtime: LocalInferenceRuntime,
@@ -446,6 +452,14 @@ impl AppCore {
             foreground_activity: Arc::new(dictation::ForegroundActivityGate::new()),
             dictation_sessions: Arc::new(dictation::DictationSessions::new()),
             model_catalogue,
+            #[cfg(unix)]
+            qwen4: models::Qwen4Service::default(),
+            multipart_setup_enabled: cfg!(all(
+                debug_assertions,
+                target_os = "macos",
+                target_arch = "aarch64"
+            )) && std::env::var_os("ZETA_DEV_QW4_SETUP")
+                .is_some_and(|value| value == "1"),
             model_downloads,
             model_imports,
             model_runtime: LocalInferenceRuntime::new()?,

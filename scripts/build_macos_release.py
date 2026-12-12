@@ -72,12 +72,15 @@ def main():
         else:
             run(['sh', str(ROOT / 'scripts/sign-macos-bundle.sh'), str(APPLICATION), '-'], log)
         run(['sh', str(ROOT / 'scripts/verify-macos-bundle.sh'), str(APPLICATION)], log)
+        run([str(APPLICATION / 'Contents/MacOS/zeta-desktop'), '--qualify-contract-release'], log)
         packaged = inspect(APPLICATION)
         packaged['unsigned_report_sha256'] = hashlib.sha256(
             (OUTPUT / 'unsigned-package.json').read_bytes()).hexdigest()
         packaged['local_ad_hoc_seal_verified'] = distribution is None
         packaged['distribution_signed'] = distribution is not None
         (OUTPUT / 'package-inspection.json').write_text(json.dumps(packaged, indent=2) + '\n')
+        (OUTPUT / 'qwen4-native.cdx.json').write_text(
+            json.dumps(packaged['qwen4_native_sbom'], indent=2) + '\n')
     print(f'Apple Silicon package prepared: {APPLICATION}')
     print('Developer ID signatures verified; notarization remains required.' if distribution
           else 'Local ad-hoc seal verified; wallet functionality needs no Apple developer credentials. Public distribution signing/notarization is a separate step.')

@@ -6,8 +6,8 @@ use ipc_types::{AssetId, JsonValue, TaskActivityStatus, ToolOutcome, ToolResultP
 use model_runtime::ParsedToolCall;
 
 use super::{
-    ChatToolExchange, OperationAdmissionRecord, execution::PreparedChatTool,
-    find_paths_result_resolves_all_queries,
+    ChatToolExchange, OperationAdmissionRecord, applied_changes_verified, applied_paths,
+    execution::PreparedChatTool, find_paths_result_resolves_all_queries,
 };
 
 const MAX_ADMISSION_RECORDS: usize = 256;
@@ -35,6 +35,7 @@ pub(crate) struct OperationLedger {
     workspace_revision: u64,
     useful_result_sequence: u64,
     x402_attempt_consumed: bool,
+    verified_workspace_mutation: bool,
     semantic_stage: Option<String>,
     image_inspections: BTreeMap<(Option<String>, String), u8>,
     pending_image_inspections: BTreeMap<(Option<String>, String), AssetId>,
@@ -44,6 +45,10 @@ pub(crate) struct OperationLedger {
 }
 
 impl OperationLedger {
+    pub(crate) const fn workspace_mutation_verified(&self) -> bool {
+        self.verified_workspace_mutation
+    }
+
     pub(crate) fn set_semantic_stage(&mut self, stage: Option<&str>) {
         self.semantic_stage = stage.map(str::to_owned);
     }
@@ -185,6 +190,10 @@ impl OperationLedger {
         calls: &[ParsedToolCall],
         exchanges: &[Result<ChatToolExchange, ipc_types::IpcError>],
     ) {
+        self.verified_workspace_mutation |= exchanges.iter().any(|exchange| {
+            let single = std::slice::from_ref(exchange);
+            !applied_paths(single).is_empty() && applied_changes_verified(single)
+        });
         for (call, exchange) in calls.iter().zip(exchanges) {
             if call.name == "x402.request"
                 && call

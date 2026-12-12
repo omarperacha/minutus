@@ -1,11 +1,10 @@
 //! Project current availability without erasing prior successful registration.
 use crate::{AppCore, AppCoreError};
-use app_storage::ExternalModelRegistration;
+use app_storage::{ExternalModelFile, ExternalModelRegistration};
 use ipc_types::ModelRegistrationState;
-use model_runtime::{ExternalModelError, ModelKey, ModelManifest, external_file_stamp};
-use std::path::Path;
+use model_runtime::{ExternalModelError, ModelKey, ModelManifest, open_verified_model_file};
+use std::{collections::HashSet, path::Path};
 
-use super::runtime::bundle_artifacts;
 impl AppCore {
     /// Durable registration plus current availability; missing files never erase history.
     ///
@@ -58,51 +57,29 @@ pub(super) fn external_state(
     registration: &ExternalModelRegistration,
     access: &dyn super::ExternalModelAccess,
 ) -> ModelRegistrationState {
-    let artifacts = bundle_artifacts(model);
-    if registration.selection.model_id != model.key().id()
-        || registration.selection.model_version != model.key().version()
-        || registration.verification_failed
-    {
+    if !registration_matches(model, registration) {
         return ModelRegistrationState::VerificationFailed;
     }
-    let has_primary = registration
-        .files
-        .iter()
-        .any(|file| file.artifact_id == model.artifact().key().id());
-    let missing_required = !has_primary
-        || model
-            .companions()
+    let missing_required = model.required_artifacts().any(|artifact| {
+        !registration
+            .files
             .iter()
-            .filter(|companion| companion.required_for_setup())
-            .any(|companion| {
-                !registration
-                    .files
-                    .iter()
-                    .any(|file| file.artifact_id == companion.artifact().key().id())
-            });
+            .any(|file| file.artifact_id == artifact.key().id())
+    });
     let mut state = ModelRegistrationState::Available;
     for file in &registration.files {
-        let Some(artifact) = artifacts
-            .iter()
-            .find(|artifact| artifact.key().id() == file.artifact_id)
-        else {
-            return ModelRegistrationState::VerificationFailed;
-        };
-        if artifact.sha256() != file.sha256 || artifact.installed_bytes() != file.bytes {
-            return ModelRegistrationState::VerificationFailed;
-        }
         if super::access::restore_file(access, file).is_err() {
             state = ModelRegistrationState::Unavailable;
             continue;
         }
-        match external_file_stamp(Path::new(&file.path)) {
-            Err(_) => state = ModelRegistrationState::Unavailable,
-            Ok((bytes, modified)) if bytes != file.bytes || modified != file.modified_nanos => {
-                if state != ModelRegistrationState::Unavailable {
-                    state = ModelRegistrationState::VerificationFailed;
-                }
+        match registered_file_state(file) {
+            ModelRegistrationState::Unavailable => state = ModelRegistrationState::Unavailable,
+            ModelRegistrationState::VerificationFailed
+                if state != ModelRegistrationState::Unavailable =>
+            {
+                state = ModelRegistrationState::VerificationFailed;
             }
-            Ok(_) => {}
+            _ => {}
         }
     }
     if state == ModelRegistrationState::Available && missing_required {
@@ -111,3 +88,54 @@ pub(super) fn external_state(
         state
     }
 }
+
+pub(super) fn registered_file_state(file: &ExternalModelFile) -> ModelRegistrationState {
+    if file.verification_failed {
+        return ModelRegistrationState::VerificationFailed;
+    }
+    match open_verified_model_file(
+        Path::new(&file.path),
+        file.bytes,
+        &file.modified_nanos,
+        file.file_identity.as_deref(),
+    ) {
+        Ok(_) => ModelRegistrationState::Available,
+        Err(ExternalModelError::Changed) => ModelRegistrationState::VerificationFailed,
+        Err(_) => ModelRegistrationState::Unavailable,
+    }
+}
+
+pub(super) fn registration_matches(
+    model: &ModelManifest,
+    registration: &ExternalModelRegistration,
+) -> bool {
+    if registration.selection.model_id != model.key().id()
+        || registration.selection.model_version != model.key().version()
+        || registration.verification_failed
+    {
+        return false;
+    }
+    let multipart = model.multipart().is_some();
+    let mut next_position = 0;
+    let mut paths = HashSet::new();
+    for file in &registration.files {
+        let Some((position, artifact)) = model
+            .artifacts()
+            .enumerate()
+            .find(|(_, artifact)| artifact.key().id() == file.artifact_id)
+        else {
+            return false;
+        };
+        if multipart && (position < next_position || !paths.insert(&file.path)) {
+            return false;
+        }
+        next_position = position + 1;
+        if artifact.sha256() != file.sha256 || artifact.installed_bytes() != file.bytes {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,7 +1,7 @@
 //! Request-local terminal projection, after ordinary plan/evidence admission.
 use super::{
-    AppCore, ChatTerminal, Conversation, ExecutionProfileDecision, FinishReason, IpcError,
-    ParsedToolCall, PlanPolicy,
+    AppCore, ChatActivityLease, ChatTerminal, Conversation, ExecutionProfileDecision, FinishReason,
+    IpcError, ParsedToolCall, PlanPolicy,
 };
 use crate::chat_tools::{ChatToolExchange, HostContractReport, contract_host_report};
 use model_runtime::GenerationBinding;
@@ -11,15 +11,20 @@ const MAX_RETAINED_EXCHANGES: usize = 32;
 
 #[derive(Default)]
 pub(super) struct ContractReportState {
-    binding: Option<GenerationBinding>,
+    binding: Option<(GenerationBinding, u32, bool)>,
     revision: Option<usize>,
     exchanges: Vec<ChatToolExchange>,
     excluded: bool,
 }
 
 impl ContractReportState {
-    pub(super) fn bind(&mut self, binding: &GenerationBinding) {
-        self.binding = Some(binding.clone());
+    pub(super) fn bind(
+        &mut self,
+        binding: &GenerationBinding,
+        context_tokens: u32,
+        extended_output: bool,
+    ) {
+        self.binding = Some((binding.clone(), context_tokens, extended_output));
     }
 
     pub(super) fn record(
@@ -113,23 +118,18 @@ impl ContractReportState {
         conversation: &Conversation,
         policy: &PlanPolicy,
         profile: ExecutionProfileDecision,
+        request: (&str, &ChatActivityLease),
     ) -> Option<ChatTerminal> {
         if !policy.contract_report_ready() {
             return None;
         }
-        let rendered = self.render(policy.revision())?;
-        if !core
-            .admit_host_final_report(conversation, self.binding.as_ref()?, &rendered, profile)
-            .ok()?
-        {
-            return None;
-        }
-        Some(ChatTerminal::Final {
-            reasoning: None,
-            text: rendered,
-            reason: FinishReason::Stop,
-            mutation_applied: false,
-        })
+        self.admit_terminal(
+            core,
+            conversation,
+            self.render(policy.revision())?,
+            profile,
+            request,
+        )
     }
 
     fn model_final_text(&self, policy: &PlanPolicy, terminal: &ChatTerminal) -> Option<String> {
@@ -155,15 +155,34 @@ impl ContractReportState {
         policy: &PlanPolicy,
         terminal: &ChatTerminal,
         profile: ExecutionProfileDecision,
+        request: (&str, &ChatActivityLease),
     ) -> Option<ChatTerminal> {
         let rendered = self.model_final_text(policy, terminal)?;
-        let final_profile = reporting_profile(profile);
+        self.admit_terminal(
+            core,
+            conversation,
+            rendered,
+            reporting_profile(profile),
+            request,
+        )
+    }
+
+    fn admit_terminal(
+        &self,
+        core: &AppCore,
+        conversation: &Conversation,
+        rendered: String,
+        profile: ExecutionProfileDecision,
+        request: (&str, &ChatActivityLease),
+    ) -> Option<ChatTerminal> {
+        let (binding, context_tokens, extended_output) = self.binding.as_ref()?;
         if !core
             .admit_host_final_report(
                 conversation,
-                self.binding.as_ref()?,
+                (binding, *context_tokens, *extended_output),
                 &rendered,
-                final_profile,
+                profile,
+                request,
             )
             .ok()?
         {

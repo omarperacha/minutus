@@ -1,0 +1,45 @@
+{
+  "unicode_history": {
+    "reasoning_effort": "low",
+    "messages": [
+      {"role": "developer", "content": "Use the supplied evidence."},
+      {"role": "user", "content": "What changed?"},
+      {"role": "assistant", "reasoning_content": "　Check <think> and 漢字. ", "content": [
+        {"type": "text", "text": "　"},
+        {"type": "text", "text": " First"},
+        {"type": "text", "text": " second　"},
+        {"type": "text", "text": " "}
+      ]},
+      {"role": "user", "content": "Explain the second part."}
+    ]
+  },
+  "typed_images": {
+    "reasoning_effort": "xhigh",
+    "messages": [
+      {"role": "user", "content": [
+        {"type": "text", "text": "Literal <|image_pad|>; actual image follows."},
+        {"type": "image"},
+        {"type": "text", "text": "Compare with this one."},
+        {"type": "image_url"}
+      ]}
+    ]
+  },
+  "reordered_tool_images": {
+    "reasoning_effort": "high",
+    "messages": [
+      {"role": "user", "content": "Compare the records."},
+      {"role": "assistant", "reasoning_content": "Inspect both.", "tool_calls": [
+        {"id": "one", "function": {"name": "inspect", "arguments": {"row": 1}}},
+        {"id": "two", "function": {"name": "inspect", "arguments": {"row": 2}}}
+      ]},
+      {"role": "tool", "tool_call_id": "two", "content": [
+        {"type": "json", "value": {"row": 2, "gain": 0.00001, "range": 1000000000000000.0}},
+        {"type": "image"}
+      ]},
+      {"role": "tool", "tool_call_id": "one", "content": [
+        {"type": "json", "value": {"row": 1, "valid": true, "label": "緑"}},
+        {"type": "image"}
+      ]}
+    ]
+  }
+}

@@ -1,9 +1,10 @@
 # Native contract review qualification
 
-Contract workflows are available only in a debug qualification build with both
-packaged attested workers. Release builds keep the new write tool disabled until
-native interaction qualification and final human security review are recorded.
-There is no environment, model or warning override for that gate.
+Packaged release builds offer contract workflows after verifying the compiler
+and both execution workers. The release build runs `--qualify-contract-release`
+against the signed bundle to check helper admission and the version 2 tool
+schema. Use the signed debug Staging app for the diagnostics and native
+interaction checks below.
 
 ## Display-only preview
 

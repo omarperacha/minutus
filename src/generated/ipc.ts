@@ -1278,6 +1278,10 @@ export type ExternalModelProgress = {
  */
 modelId: string,
 /**
+ * Exact catalogue release whose file is in progress.
+ */
+modelVersion: string,
+/**
  * Exact module whose selection or transfer is in progress.
  */
 artifactId: string,
@@ -1290,9 +1294,17 @@ phase: ModelDownloadPhase,
  */
 verifiedBytes: number,
 /**
- * Total bundle bytes to verify.
+ * Total bytes for this file.
  */
-totalBytes: number, };
+totalBytes: number,
+/**
+ * Bytes transferred across all files in the current operation.
+ */
+aggregateBytes: number,
+/**
+ * Total bytes to transfer in the current operation, including retained partials.
+ */
+aggregateTotalBytes: number, };
 
 export type ModelModuleSource = "imported" | "downloaded";
 
@@ -1356,9 +1368,13 @@ providerAvailable: boolean,
  */
 capabilities: Array<string>,
 /**
- * Advertised maximum context window in tokens for this release.
+ * Supported Minutus context window in tokens for this release.
  */
 contextLimitTokens: number,
+/**
+ * Images accepted in one request with the current verified installation.
+ */
+maxImages: number,
 /**
  * Expected download size in bytes.
  */
@@ -1399,6 +1415,14 @@ localImportSupported: boolean,
  * Whether this build has both provider and adapter support for active chat.
  */
 chatSelectable: boolean,
+/**
+ * Whether the complete model uses independently verified weight shards.
+ */
+multipart: boolean,
+/**
+ * Development-only file setup before the serving provider is available.
+ */
+setupOnly: boolean,
 /**
  * Required and optional companion artifacts in catalogue order.
  */
@@ -1966,6 +1990,10 @@ modelSelection: ModelSelection | null,
  * Selected total context capacity; absent uses the model's recommendation.
  */
 contextTokens: number | null,
+/**
+ * Opts in to the extended Qwen4 output ceiling for a compatible context.
+ */
+extendedOutput: boolean,
 /**
  * Explicit per-round reasoning and output policy; absent uses host selection.
  */

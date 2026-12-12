@@ -51,12 +51,17 @@ a job count from 1 to 16 as their first argument.
 Bootstrap authenticates the public accelerated Qwen source archive using
 `scripts/public-runtime.lock.json`. That source authenticates its upstream
 archives and patch. The tokeniser uses an exact llama.cpp commit; the Whisper
-helper uses the source hash in `scripts/asr/models.lock.json`. Sources and native
+helper uses the source hash in `scripts/asr/models.lock.json`. The native Qwen4
+worker uses the llama.cpp archive and two patches pinned in
+[`qwen4-runtime/runtime.lock.json`](../src-tauri/qwen4-runtime/runtime.lock.json).
+Bootstrap stages the arm64 worker and its digest. Release packaging checks its
+architecture, file digest and protocol version before sealing the worker and
+bundling the notices. Sources and native
 outputs are cached locally and excluded from Git. Runtime archives are sizeable;
 bootstrap does not download speech or chat weights.
 
 Native outputs are local to each checkout and must be bootstrapped there.
-If a build reports a missing computation runner, tokeniser or speech helper,
+If a build reports a missing computation runner, tokeniser, speech helper or Qwen4 worker,
 run `python3 scripts/bootstrap.py --jobs 4` before retrying `pnpm release:build`.
 If only the computation runner needs rebuilding, run
 `sh scripts/build-computation-runner.sh` from the repository root.

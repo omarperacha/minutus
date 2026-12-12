@@ -418,10 +418,20 @@ impl ValidateIpc for ChatRequest {
         validate_non_empty_bounded("text", &self.text, MAX_CHAT_TEXT_BYTES)?;
 
         if let Some(context_tokens) = self.context_tokens
-            && !(16_384..=262_144).contains(&context_tokens)
+            && !matches!(context_tokens, 16_384..=262_144 | 524_288 | 1_048_576)
         {
             return Err(IpcError::invalid_request(
                 "The selected capacity is invalid",
+            ));
+        }
+        if self.extended_output
+            && !matches!(
+                self.context_tokens,
+                Some(65_536 | 131_072 | 262_144 | 524_288 | 1_048_576)
+            )
+        {
+            return Err(IpcError::invalid_request(
+                "Extended Qwen4 output requires a context of 64k or larger",
             ));
         }
         if let Some(selection) = &self.model_selection {
@@ -708,6 +718,7 @@ mod tests {
             asset_ids: Vec::new(),
             model_selection: None,
             context_tokens: None,
+            extended_output: false,
             effort: None,
         };
         assert!(request.validate().is_err());
@@ -722,15 +733,25 @@ mod tests {
             asset_ids: Vec::new(),
             model_selection: None,
             context_tokens: None,
+            extended_output: false,
             effort: None,
         };
-        for offered in [16_384, 32_768, 65_536, 131_072, 262_144] {
+        for offered in [16_384, 32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576] {
             request.context_tokens = Some(offered);
             assert!(request.validate().is_ok());
         }
-        for unsupported in [0, 16_383, 262_145] {
+        for unsupported in [0, 16_383, 262_145, 1_048_577] {
             request.context_tokens = Some(unsupported);
             assert!(request.validate().is_err());
+        }
+        request.extended_output = true;
+        for context in [None, Some(16_384), Some(32_768), Some(65_537)] {
+            request.context_tokens = context;
+            assert!(request.validate().is_err());
+        }
+        for context in [65_536, 131_072, 262_144, 524_288, 1_048_576] {
+            request.context_tokens = Some(context);
+            assert!(request.validate().is_ok());
         }
     }
 
@@ -767,6 +788,7 @@ mod tests {
                 .collect(),
             model_selection: None,
             context_tokens: None,
+            extended_output: false,
             effort: None,
         };
         assert!(request.validate().is_err());

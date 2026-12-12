@@ -21,7 +21,7 @@ fn model_key(
         .models()
         .iter()
         .find(|model| {
-            model.is_manageable()
+            (model.is_manageable() || core.multipart_setup_supported(model))
                 && model.key().id() == selection.model_id
                 && model.key().version() == selection.model_version
         })
@@ -39,7 +39,7 @@ pub(crate) async fn register_external_model(
 ) -> Result<bool, IpcError> {
     let key = model_key(&core, &selection)?;
     if !core
-        .external_import_supported(&key)
+        .catalogue_module_setup_supported(&key)
         .map_err(app_core_error)?
     {
         return Err(IpcError::invalid_request(
@@ -92,10 +92,13 @@ pub(crate) async fn register_external_model(
                     "external-model-progress",
                     ExternalModelProgress {
                         model_id: selection.model_id.clone(),
+                        model_version: selection.model_version.clone(),
                         artifact_id: artifact_id.clone(),
                         phase: ipc_types::ModelDownloadPhase::Verifying,
                         verified_bytes,
                         total_bytes,
+                        aggregate_bytes: verified_bytes,
+                        aggregate_total_bytes: total_bytes,
                     },
                 );
             },
@@ -115,7 +118,7 @@ pub(crate) async fn download_model_module(
     core: State<'_, Arc<AppCore>>,
     control: State<'_, Arc<ModelDownloadControl>>,
     selection: ModelSelection,
-    artifact_id: String,
+    artifact_id: Option<String>,
 ) -> Result<(), IpcError> {
     let key = model_key(&core, &selection)?;
     let cancellation = control.begin()?;
@@ -123,12 +126,16 @@ pub(crate) async fn download_model_module(
     let control = Arc::clone(control.inner());
     tauri::async_runtime::spawn_blocking(move || {
         let _operation = ModelFileOperation(control);
-        core.download_catalogue_module(&key, &artifact_id, &cancellation, |progress| {
+        let emit = |artifact_id: &str,
+                    progress: model_runtime::DownloadProgress,
+                    aggregate_bytes,
+                    aggregate_total_bytes| {
             let _ = app.emit(
                 "external-model-progress",
                 ExternalModelProgress {
                     model_id: selection.model_id.clone(),
-                    artifact_id: artifact_id.clone(),
+                    model_version: selection.model_version.clone(),
+                    artifact_id: artifact_id.to_owned(),
                     phase: match progress.phase() {
                         model_runtime::DownloadPhase::Downloading => {
                             ipc_types::ModelDownloadPhase::Downloading
@@ -142,9 +149,24 @@ pub(crate) async fn download_model_module(
                     },
                     verified_bytes: progress.downloaded_bytes(),
                     total_bytes: progress.total_bytes(),
+                    aggregate_bytes,
+                    aggregate_total_bytes,
                 },
             );
-        })
+        };
+        match artifact_id.as_deref() {
+            Some(artifact_id) => {
+                core.download_catalogue_module(&key, artifact_id, &cancellation, |progress| {
+                    emit(
+                        artifact_id,
+                        progress,
+                        progress.downloaded_bytes(),
+                        progress.total_bytes(),
+                    );
+                })
+            }
+            None => core.download_required_multipart_modules(&key, &cancellation, emit),
+        }
         .map_err(app_core_error)?;
         core.ensure_installed_default(&current_timestamp()?)
             .map_err(app_core_error)?;

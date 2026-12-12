@@ -188,6 +188,48 @@ before filesystem checks; grants never replace SHA verification. Removal and
 replacement stop inference before releasing scopes, and scopes outlive provider
 teardown. No bookmark, path or native scope is exposed through model/frontend IPC.
 
+### Multipart chat model bundles
+
+Catalogue schema v5 binds each split GGUF weight shard and required projector to
+one conversion revision. The same release records the publisher revision,
+reference encoder, tokenizer and patched runtime identities. The catalogue lists
+weights in loader order, followed by companions. The app-core availability check
+requires an import-verified or download-verified record for each required file and
+checks its current access and file stamp. Existing schema v4 catalogue documents
+and persisted single-file registrations remain readable with their original keys.
+
+The multipart Settings flow is available when the Apple Silicon host has a
+verified native Qwen4 worker and owns its inference service. Debug builds can
+inspect file setup separately with `ZETA_DEV_QW4_SETUP=1`. The native commands select one explicit file at a time or
+download the required missing members under a shared cancellation handle. The
+download manager checks remaining disk bytes, verifies SHA-256 before publication
+and retains partial data for retry. Each verified file is committed independently
+in catalogue order. Import preserves its original location and read-only bookmark.
+All four verified files are required for a selectable installation.
+
+The host-only `AppCore::with_multipart_model_files` boundary restores registered
+scopes and hands the strict loader its exact ordered weight paths and projector.
+It holds the foreground lease until the loader callback returns. Paths and
+bookmark data stay in the native host. Removal releases scopes and removes private
+download files while retaining externally selected files.
+
+### Native Qwen4 worker
+
+The Apple Silicon source build stages a separate llama.cpp executable from the
+Qwen4 runtime lock. The desktop authenticates the app seal and worker digest.
+AppCore exposes this native profile through its own eligibility check, while
+the generic llama.cpp and Ollama routes continue to reject multipart GGUFs.
+An explicit per-chat switch commits after target startup admission, dropping
+that chat's model-derived checkpoints only when the binding changes.
+
+AppCore resolves a complete registered bundle, opens four read-only descriptors
+and holds exclusive provider residency until the worker is reaped. Existing
+provider calls share an admission lock. The worker receives the descriptors
+through an anonymous socketpair and loads them in the catalogue's exact order.
+The child has no model path arguments. The channel accepts admitted token IDs,
+reports prefill and raw token pieces, and requires an explicit native terminal.
+Chat encoding and output classification live at the model adapter boundary.
+
 ### Speech model boundary
 
 `model-runtime/catalogue/speech-v1.json` and `SpeechProfile` are an independently

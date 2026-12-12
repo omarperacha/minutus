@@ -4,23 +4,23 @@ use ipc_types::IpcError;
 use tauri::Manager as _;
 
 pub(super) struct RestrictedTools {
-    _private: (),
+    workspace_fixture: bool,
 }
 impl RestrictedTools {
-    pub(super) const fn new() -> Self {
-        Self { _private: () }
+    pub(super) const fn new(workspace_fixture: bool) -> Self {
+        Self { workspace_fixture }
     }
 }
 pub(crate) fn tool_denial(app: &tauri::AppHandle, name: &str) -> Option<IpcError> {
-    app.try_state::<RestrictedTools>()?;
+    let scope = app.try_state::<RestrictedTools>()?;
     let wallet_absent = app
         .try_state::<crate::wallet_lifecycle::WalletControl>()
         .is_some_and(|wallet| wallet.public_state().is_ok_and(|state| no_wallet(&state)));
-    if allowed(name, wallet_absent) {
+    if allowed(name, wallet_absent, scope.workspace_fixture) {
         None
     } else {
         Some(IpcError::permission_denied(
-            "This isolated evaluation denies outbound, native-dialog and external-effect tools before dispatch; no request was sent",
+            "This tool is outside the isolated evaluation's scope; no operation ran",
         ))
     }
 }
@@ -29,7 +29,7 @@ fn no_wallet(state: &ipc_types::PublicWalletState) -> bool {
         && state.wallet_id.is_none()
         && state.address.is_none()
 }
-fn allowed(name: &str, wallet_absent: bool) -> bool {
+fn allowed(name: &str, wallet_absent: bool, workspace_fixture: bool) -> bool {
     matches!(
         name,
         "orchestration.search_tools"
@@ -38,7 +38,23 @@ fn allowed(name: &str, wallet_absent: bool) -> bool {
             | "orchestration.complete_stage"
             | "orchestration.refine_stage"
             | "orchestration.recall"
-    ) || (name == "contract.request_workflow" && wallet_absent)
+    ) || (name == "contract.request_workflow" && wallet_absent && !workspace_fixture)
+        || (workspace_fixture
+            && matches!(
+                name,
+                "filesystem.list"
+                    | "filesystem.find_paths"
+                    | "filesystem.collect_evidence"
+                    | "filesystem.inspect_image"
+                    | "filesystem.read_text"
+                    | "filesystem.stat"
+                    | "filesystem.search"
+                    | "filesystem.scan"
+                    | "filesystem.create_directory"
+                    | "filesystem.write_text"
+                    | "filesystem.replace_text"
+                    | "filesystem.write_delimited_table"
+            ))
 }
 #[cfg(test)]
 mod tests {
@@ -78,12 +94,15 @@ mod tests {
             "orchestration.transform_artifact",
             "orchestration.future_effect",
         ] {
-            assert!(!allowed(name, true));
-            assert!(!allowed(name, false));
+            assert!(!allowed(name, true, false));
+            assert!(!allowed(name, false, true));
         }
-        assert!(allowed("orchestration.search_tools", false));
-        assert!(allowed("orchestration.submit_plan", false));
-        assert!(allowed("contract.request_workflow", true));
-        assert!(!allowed("contract.request_workflow", false));
+        assert!(allowed("orchestration.search_tools", false, false));
+        assert!(allowed("orchestration.submit_plan", false, false));
+        assert!(allowed("contract.request_workflow", true, false));
+        assert!(!allowed("contract.request_workflow", true, true));
+        assert!(!allowed("contract.request_workflow", false, true));
+        assert!(allowed("filesystem.write_delimited_table", false, true));
+        assert!(!allowed("filesystem.write_delimited_table", false, false));
     }
 }

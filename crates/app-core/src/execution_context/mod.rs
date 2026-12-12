@@ -28,6 +28,9 @@ pub enum PreparedChatPrompt {
     },
     /// Native structured Qwen request rendered only after verified assets are resolved.
     Qwen(PromptRenderRequest),
+    /// Reference Qwen4 request and the exact worker admission receipt.
+    #[cfg(unix)]
+    Qwen4(crate::Qwen4Prompt),
 }
 
 /// Content-free timings for the exact provider prompt admission boundary.
@@ -72,7 +75,8 @@ pub struct PreparedChatGeneration {
     pub context_tokens: u32,
     /// Configured output ceiling for this round.
     pub output_tokens: u32,
-    /// Exact tokenizer-derived admitted prompt tokens, excluding image tokens.
+    /// Exact admitted prompt cost. Qwen4 includes actual image embeddings and
+    /// uses the larger of token count and positional occupancy.
     pub admitted_prompt_tokens: u64,
     /// Content-free diagnostic timings for exact prompt admission.
     pub prompt_preparation_timing: PromptPreparationTiming,
@@ -459,6 +463,7 @@ pub struct ToolOrchestrationContext {
     phase_directive: Option<ToolPhaseDirective>,
     recovery_diagnostic: Option<ToolRecoveryDiagnostic>,
     active_task_references: Vec<ToolTaskReference>,
+    answer_recovery: Option<(String, u32)>,
 }
 
 /// Bounded non-authoritative task state retained by the host across focused rounds.
@@ -712,7 +717,22 @@ impl ToolOrchestrationContext {
             phase_directive: None,
             recovery_diagnostic: None,
             active_task_references: Vec::new(),
+            answer_recovery: None,
         }
+    }
+
+    /// Requests one tool-free Qwen4 answer with the binding and ceiling of the prior pass.
+    #[must_use]
+    pub fn for_answer_only_recovery(mut self, binding_sha256: String, output_tokens: u32) -> Self {
+        self.answer_recovery = Some((binding_sha256, output_tokens));
+        self.phase_directive = None;
+        self
+    }
+
+    pub(crate) fn answer_recovery(&self) -> Option<(&str, u32)> {
+        self.answer_recovery
+            .as_ref()
+            .map(|(binding, limit)| (binding.as_str(), *limit))
     }
 
     /// Sets the exact host-derived execution state for this round.

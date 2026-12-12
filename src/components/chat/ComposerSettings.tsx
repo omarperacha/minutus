@@ -1,32 +1,28 @@
 import type { ChatEffort, CatalogueModel, ModelSelection } from "../../generated/ipc";
-
-export type CapacityChoice = "small" | "default" | "large" | "extraLarge" | "max";
-export const EXTRA_LARGE_CONTEXT_TOKENS = 131_072;
-
-export function capacityForModel(capacity: CapacityChoice, modelLimit: number): CapacityChoice {
-  return capacity === "max" && modelLimit <= EXTRA_LARGE_CONTEXT_TOKENS ? "extraLarge" : capacity;
-}
+import { capacityForModel, contextOptionsForModel, supportsExtendedQwen4Output } from "../models/availability";
+import type { CapacityChoice } from "../models/availability";
 
 type ComposerSettingsProps = {
   models: CatalogueModel[];
   model: ModelSelection | null;
   capacity: CapacityChoice;
   effort: ChatEffort | null;
+  extendedOutput: boolean;
   disabled: boolean;
   loadingModel: boolean;
   onModelChange: (model: ModelSelection) => void;
   onCapacityChange: (capacity: CapacityChoice) => void;
   onEffortChange: (effort: ChatEffort | null) => void;
+  onExtendedOutputChange: (extended: boolean) => void;
 };
 
 export function ComposerSettings({
-  models, model, capacity, effort, disabled, loadingModel,
-  onModelChange, onCapacityChange, onEffortChange,
+  models, model, capacity, effort, extendedOutput, disabled, loadingModel,
+  onModelChange, onCapacityChange, onEffortChange, onExtendedOutputChange,
 }: ComposerSettingsProps) {
   const installed = models.filter((candidate) => candidate.installed && candidate.chatSelectable);
   const selected = models.find((candidate) => candidate.id === model?.modelId && candidate.version === model.modelVersion);
-  const maxLabel = selected ? `${Math.round(selected.contextLimitTokens / 1024)}k` : "";
-  const visibleCapacity = capacityForModel(capacity, selected?.contextLimitTokens ?? EXTRA_LARGE_CONTEXT_TOKENS);
+  const visibleCapacity = capacityForModel(capacity, selected);
   return (
     <div className="composer-settings" aria-label="Settings for the next response">
       <label className="composer-setting composer-model-setting">
@@ -41,7 +37,7 @@ export function ComposerSettings({
           }}
         >
           {model === null ? <option value="">{loadingModel ? "Loading…" : "Select model"}</option> : null}
-          {model && !selected?.installed ? <option disabled value={`${model.modelId}@${model.modelVersion}`}>{selected?.displayName ?? "Saved model"} · Unavailable</option> : null}
+          {model && (!selected?.installed || !selected.chatSelectable) ? <option disabled value={`${model.modelId}@${model.modelVersion}`}>{selected?.displayName ?? "Saved model"} · Unavailable</option> : null}
           {installed.map((candidate) => (
             <option key={`${candidate.id}@${candidate.version}`} value={`${candidate.id}@${candidate.version}`}>
               {candidate.displayName}
@@ -56,14 +52,11 @@ export function ComposerSettings({
           value={visibleCapacity}
           disabled={disabled || loadingModel || !selected}
           onChange={(event) => onCapacityChange(event.target.value as CapacityChoice)}
-          title="Total room for instructions, history, sources and response. Larger capacities reserve more memory; changing capacity may require processing the prompt again."
+          title="Total room for instructions, history, sources and response. Longer prompts use more memory and take longer to process."
         >
-          <option value="small">Small · 16k</option>
-          <option value="default">Default · 32k</option>
-          <option value="large">Large · 64k</option>
-          <option value="extraLarge">Extra large · 128k</option>
-          {selected && selected.contextLimitTokens > EXTRA_LARGE_CONTEXT_TOKENS
-            ? <option value="max">Max · {maxLabel}</option> : null}
+          {contextOptionsForModel(selected).map((item) => (
+            <option key={item.key} value={item.key}>{item.label}</option>
+          ))}
         </select>
       </label>
       <label className="composer-setting">
@@ -81,6 +74,21 @@ export function ComposerSettings({
           <option value="deep">Deep</option>
         </select>
       </label>
+      {supportsExtendedQwen4Output(capacity, selected) ? (
+        <label className="composer-setting">
+          <span>Output limit</span>
+          <select
+            aria-label="Output token ceiling for each model round"
+            value={extendedOutput ? "extended" : "standard"}
+            disabled={disabled || loadingModel || !selected?.installed}
+            onChange={(event) => onExtendedOutputChange(event.target.value === "extended")}
+            title="Reasoning, answers and tool calls share this ceiling. Effort can set a lower allowance for a round."
+          >
+            <option value="standard">Default · 4,096</option>
+            <option value="extended">Extended · 8,192</option>
+          </select>
+        </label>
+      ) : null}
     </div>
   );
 }

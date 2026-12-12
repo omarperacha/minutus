@@ -3,6 +3,40 @@ use ipc_types::{IpcError, ToolOutcome, WorkspaceGrantId, WorkspacePermissionLeve
 use model_runtime::ParsedToolCall;
 
 #[test]
+fn text_only_tool_surface_keeps_text_evidence_without_image_loads() -> Result<(), IpcError> {
+    let workspaces = [ChatToolWorkspace {
+        alias: "primary".into(),
+        display_name: "Project".into(),
+        grant_id: WorkspaceGrantId("fixture-grant".into()),
+        permission_level: WorkspacePermissionLevel::ReadOnly,
+    }];
+    let tools = chat_tool_definitions_for_vision(&workspaces, false)?;
+    assert!(
+        !tools
+            .iter()
+            .any(|tool| tool.name == "filesystem.inspect_image")
+    );
+    let collect = tools
+        .iter()
+        .find(|tool| tool.name == "filesystem.collect_evidence")
+        .ok_or_else(IpcError::internal)?;
+    let schema = collect.parameters.to_string();
+    assert!(schema.contains("load_exact_text_semantic"));
+    assert!(!schema.contains("load_exact_image_semantic"));
+    let plan = tools
+        .iter()
+        .find(|tool| tool.name == "orchestration.submit_plan")
+        .ok_or_else(IpcError::internal)?;
+    assert!(
+        !plan
+            .parameters
+            .to_string()
+            .contains("filesystem.inspect_image")
+    );
+    Ok(())
+}
+
+#[test]
 fn filesystem_tool_registry_uses_aliases() -> Result<(), Box<dyn std::error::Error>> {
     let workspaces = vec![
         ChatToolWorkspace {

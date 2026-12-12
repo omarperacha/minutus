@@ -1,0 +1,13 @@
+The Minutus Qwen4 worker uses the pinned ggml-org/llama.cpp source archive,
+including ggml and the mtmd library. The attached notices cover the statically
+linked runtime and its embedded libraries.
+
+The nlohmann JSON single-header source also contains the Hedley portability
+macros. The pinned header marks those sections SPDX-License-Identifier: MIT
+and states SPDX-FileCopyrightText: 2016 - 2021 Evan Nemerson <evan@nemerson.com>.
+
+See components.json for the licence and source entry for each component and
+runtime.lock.json for the archive and patch identities. Minutus patches restrict
+split model loading to the ordered descriptors and reset the cursor before
+reading descriptor-backed GGUF headers. Qwen model weights are distributed
+separately under their own licence.

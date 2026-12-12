@@ -12,8 +12,6 @@ pub(crate) use tool_scope::tool_denial;
 
 use std::{error::Error, fs, path::PathBuf, sync::Arc};
 
-use ipc_types::ModelSelection;
-
 use crate::{
     app_state::ChatGenerationControl, evm_approval::EvmApprovalControl,
     wallet_lifecycle::WalletControl, x402_approval::X402ApprovalControl,
@@ -23,38 +21,23 @@ type EvalResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
 pub(crate) fn run() -> EvalResult<()> {
     let args: Vec<_> = std::env::args_os().skip(2).collect();
-    if args.len() != 2 {
-        return Err("usage: --qwen-efficiency-eval SUITE_JSON NEW_RUN_DIRECTORY".into());
-    }
-    let suite_path = fs::canonicalize(&args[0])?;
+    let (suite_path, directory, files) = match args.as_slice() {
+        [suite, run, files @ ..] if files.is_empty() || files.len() == 4 => (suite, run, files),
+        _ => return Err("usage: --qwen-efficiency-eval SUITE_JSON NEW_RUN_DIRECTORY [SHARD_1 SHARD_2 SHARD_3 PROJECTOR]".into()),
+    };
+    let suite_path = fs::canonicalize(suite_path)?;
     let suite = trials::Suite::read(&suite_path)?;
-    let directory = PathBuf::from(&args[1]);
+    let directory = PathBuf::from(directory);
     // Exclusive creation prevents accidental reuse of ordinary application data.
     fs::create_dir(&directory)?;
     let directory = fs::canonicalize(directory)?;
-    let models = std::env::var_os("ZETA_DEV_OLLAMA_MODELS")
-        .ok_or("ZETA_DEV_OLLAMA_MODELS must name an isolated Qwen store")?;
-    let executable = std::env::current_exe()?
+    let application = std::env::current_exe()?;
+    let executable = application
         .parent()
         .ok_or("executable has no parent")?
         .join("zeta-tokenizer");
-    let core = Arc::new(provider::initialize(&directory, &executable, &models)?);
-    let model = core
-        .model_catalogue()
-        .models()
-        .iter()
-        .find(|model| model.key().id() == "qwen/qwen3.8-27b")
-        .ok_or("pinned Qwen catalogue entry missing")?;
-    if !core.catalogue_model_installed(model.key())? {
-        return Err("pinned Qwen bundle is not installed".into());
-    }
-    core.set_default_model(
-        &ModelSelection {
-            model_id: model.key().id().to_owned(),
-            model_version: model.key().version().to_owned(),
-        },
-        &trials::timestamp()?,
-    )?;
+    let (core, selection) = provider::initialize(&directory, &application, &executable, files)?;
+    let core = Arc::new(core);
     core.create_project("Qwen efficiency evaluation", &trials::timestamp()?)?;
     fs::copy(&suite_path, directory.join("suite.json"))?;
     let control = Arc::new(ChatGenerationControl::new());
@@ -64,9 +47,10 @@ pub(crate) fn run() -> EvalResult<()> {
     let worker_outcome = Arc::clone(&outcome);
     let mut context = crate::app_context();
     context.config_mut().app.windows.clear();
+    let workspace_tools = selection.is_some() && !suite.empty_wallet_contract;
     let app = tauri::Builder::default()
         .manage(Arc::clone(&core))
-        .manage(tool_scope::RestrictedTools::new())
+        .manage(tool_scope::RestrictedTools::new(workspace_tools))
         .manage(
             WalletControl::initialize(directory.join("wallets"), None)
                 .map_err(|error| error.to_string())?,
@@ -81,7 +65,15 @@ pub(crate) fn run() -> EvalResult<()> {
                     // A failed worker must exit the evaluator, not leave an
                     // event loop and its inference process resident indefinitely.
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        trials::run(&handle, &core, &control, &executable, &directory, &suite)
+                        trials::run(
+                            &handle,
+                            &core,
+                            &control,
+                            &executable,
+                            &directory,
+                            &suite,
+                            selection.as_ref(),
+                        )
                     }))
                     .unwrap_or_else(|_| Err("Evaluation worker panicked".into()));
                     let exit_status = i32::from(result.is_err());

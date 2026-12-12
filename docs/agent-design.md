@@ -659,6 +659,10 @@ Read this reference when changing agent behaviour, tools or orchestration; the
 
 ## Reasoning budgets and recovery
 
+- Keep the standard Qwen4 output ceiling at 4,096 tokens per round. Honour an
+  explicit 8,192-token request at 64k or above. The host gives the model the
+  actual per-round allowance and reserves it during exact prompt admission.
+  The native worker enforces the context-dependent ceiling.
 - Treat private reasoning as capacity spent, not visible progress. Ask the model
   to think only enough to choose and form the next action; do not reward task,
   plan, schema, evidence or argument restatement. Map latency-oriented work to the

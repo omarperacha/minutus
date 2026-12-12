@@ -1,10 +1,14 @@
 """Negative packaging checks using small independent filesystem fixtures."""
 
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
 
-from inspect_macos_release import digest, safe_files, verify_manifest
+from inspect_macos_release import (
+    QWEN4_WORKER, ROOT, digest, qwen4_sbom, safe_files, verify_dmg_volume,
+    verify_manifest,
+)
 
 
 class PackageInspectionTests(unittest.TestCase):
@@ -62,6 +66,49 @@ class PackageInspectionTests(unittest.TestCase):
             manifest.write_text(f'{"0" * 64}  ../outside\n')
             with self.assertRaisesRegex(ValueError, 'manifest path'):
                 verify_manifest(root, manifest)
+
+    def test_qwen4_sbom_covers_embedded_libraries_and_verifies_the_signed_worker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            contents = Path(directory)
+            worker = contents / QWEN4_WORKER
+            worker.parent.mkdir()
+            worker.write_bytes(b'worker fixture')
+            runtime = contents / 'Resources/qwen4-runtime'
+            shutil.copytree(ROOT / 'src-tauri/qwen4-runtime', runtime)
+            (runtime / 'worker.signed.sha256').write_text(f'{digest(worker)}  {QWEN4_WORKER}\n')
+            bom = qwen4_sbom(contents, '0.1.0-beta.2', 'a' * 40, False)
+            components = {row['name']: row for row in bom['components']}
+            self.assertEqual(bom['metadata']['component']['hashes'][0]['content'], digest(worker))
+            self.assertEqual(components['stb_image']['licenses'], [{'license': {'id': 'MIT'}}])
+            self.assertEqual(components['miniaudio']['licenses'], [{'license': {'id': 'MIT-0'}}])
+            self.assertEqual(set(bom['dependencies'][0]['dependsOn']),
+                             {item['bom-ref'] for item in components.values()})
+            worker.write_bytes(b'changed worker fixture')
+            with self.assertRaisesRegex(ValueError, 'sealed digest'):
+                qwen4_sbom(contents, '0.1.0-beta.2', 'a' * 40, False)
+            (runtime / 'LICENSE.stb-image').write_text('changed notice')
+            with self.assertRaisesRegex(ValueError, 'LICENSE.stb-image'):
+                qwen4_sbom(contents, '0.1.0-beta.2', 'a' * 40, True)
+
+    def test_disk_image_checks_its_layout_and_the_whole_application(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            app = root / 'Minutus.app'
+            volume = root / 'volume'
+            volume.mkdir()
+            (app / 'Contents').mkdir(parents=True)
+            (app / 'Contents/fixture').write_bytes(b'original app')
+            mounted = volume / app.name
+            shutil.copytree(app, mounted)
+            (volume / 'Applications').symlink_to('/Applications')
+            verify_dmg_volume(volume, app)
+            (mounted / 'Contents/fixture').write_bytes(b'modified app')
+            with self.assertRaisesRegex(ValueError, 'differs from the inspected application'):
+                verify_dmg_volume(volume, app)
+            (mounted / 'Contents/fixture').write_bytes(b'original app')
+            (volume / 'weights.gguf').write_bytes(b'GGUF fixture')
+            with self.assertRaisesRegex(ValueError, 'Unexpected content'):
+                verify_dmg_volume(volume, app)
 
 
 if __name__ == '__main__':

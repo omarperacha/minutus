@@ -33,6 +33,7 @@ export function ProjectSettings({ project, models, defaultModel }: ProjectSettin
   const [modelPending, setModelPending] = useState(false);
   const [modelError, setModelError] = useState<string | null>(null);
   const availableModels = models.filter((candidate) => candidate.installed && candidate.chatSelectable);
+  const availableDefault = availableModels.find((candidate) => candidate.id === defaultModel?.modelId && candidate.version === defaultModel.modelVersion);
   const onlyModel = availableModels.length === 1 ? availableModels[0] : null;
   const showSingleModel = onlyModel !== null && (projectModel === null
     || (projectModel.modelId === onlyModel.id && projectModel.modelVersion === onlyModel.version));
@@ -237,7 +238,7 @@ export function ProjectSettings({ project, models, defaultModel }: ProjectSettin
           onChange={(event) => void updateProjectModel(event.target.value)}
           disabled={modelPending}
         >
-          <option value="default">Use Minutus default{defaultModel ? ` · ${models.find((candidate) => candidate.id === defaultModel.modelId && candidate.version === defaultModel.modelVersion)?.displayName ?? "Downloaded model"}` : ""}</option>
+          <option value="default">Use Minutus default{availableDefault ? ` · ${availableDefault.displayName}` : ""}</option>
           {projectModel && !availableModels.some((candidate) => candidate.id === projectModel.modelId && candidate.version === projectModel.modelVersion) ? <option disabled value={`${projectModel.modelId}@${projectModel.modelVersion}`}>Saved model · Unavailable</option> : null}
           {availableModels.map((candidate) => (
             <option key={`${candidate.id}@${candidate.version}`} value={`${candidate.id}@${candidate.version}`}>

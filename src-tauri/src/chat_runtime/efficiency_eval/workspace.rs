@@ -32,6 +32,19 @@ pub(super) fn install(
     Ok(())
 }
 
+pub(super) fn downgrade_to_read_only(core: &AppCore, project: &ProjectId) -> EvalResult<()> {
+    let workspaces = core.project_workspaces(project)?;
+    let [workspace] = workspaces.as_slice() else {
+        return Err("read-only trial requires exactly one workspace grant".into());
+    };
+    core.update_project_workspace_permission(
+        project,
+        &workspace.grant_id,
+        WorkspacePermissionLevel::ReadOnly,
+    )?;
+    Ok(())
+}
+
 fn copy_directory(source: &Path, destination: &Path) -> EvalResult<()> {
     let parent = fs::canonicalize(destination.parent().ok_or("fixture target has no parent")?)?;
     if parent.starts_with(fs::canonicalize(source)?) {

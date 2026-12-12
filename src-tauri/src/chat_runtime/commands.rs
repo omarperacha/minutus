@@ -42,7 +42,7 @@ fn start_chat_generation_blocking(
     let started_at = current_timestamp()?;
     let request_id = RequestId(uuid::Uuid::now_v7().to_string());
     let activity = core.begin_chat_activity().map_err(app_core_error)?;
-    let cancellation_requested = control.begin(request_id.clone(), activity)?;
+    let chat_activity = control.begin(request_id.clone(), activity)?;
     let project_id = request.project_id;
     let conversation_id = match request.conversation_id {
         Some(conversation_id) => {
@@ -71,14 +71,10 @@ fn start_chat_generation_blocking(
             }
         },
     };
-    if let Some(selection) = &request.model_selection
-        && let Err(error) = core.set_conversation_model(&conversation_id, selection)
-    {
-        control.finish(&request_id);
-        return Err(app_core_error(error));
-    }
+    let selection = request.model_selection;
     let settings = ChatGenerationSettings {
         context_tokens: request.context_tokens,
+        extended_output: request.extended_output,
         effort: request.effort,
     };
     let conversation = match core.append_user_message(
@@ -109,7 +105,8 @@ fn start_chat_generation_blocking(
                 executable,
                 request_id,
                 conversation,
-                cancellation_requested,
+                chat_activity,
+                selection,
                 settings,
             );
         })
@@ -142,7 +139,6 @@ pub(crate) fn stop_chat_generation(
 mod tests {
     use super::*;
     use ipc_types::RequestId;
-    use std::sync::atomic::Ordering;
 
     #[test]
     fn chat_generation_control_serializes_and_cancels_requests() -> Result<(), IpcError> {
@@ -155,10 +151,12 @@ mod tests {
             core.begin_chat_activity().map_err(app_core_error)?,
         )?;
         assert!(core.begin_chat_activity().is_err());
-        assert!(!cancellation.load(Ordering::Acquire));
+        assert!(!cancellation.is_cancelled());
         assert!(control.cancel(&first)?.is_some());
-        assert!(cancellation.load(Ordering::Acquire));
+        assert!(cancellation.is_cancelled());
         control.finish(&first);
+        assert!(core.begin_chat_activity().is_err());
+        drop(cancellation);
         assert!(
             control
                 .begin(

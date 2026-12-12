@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::*;
 
 fn valid_document() -> Result<Value, serde_json::Error> {
-    serde_json::from_str(include_str!("../../catalogue/v4.json"))
+    serde_json::from_str(include_str!("../../catalogue/v5.json"))
 }
 
 fn parse_value(value: &Value) -> Result<ModelCatalogue, CatalogueError> {
@@ -14,7 +14,7 @@ fn parse_value(value: &Value) -> Result<ModelCatalogue, CatalogueError> {
 fn bundled_glimmer_release_has_pinned_values() -> Result<(), Box<dyn Error>> {
     let catalogue = bundled_catalogue()?;
     assert_eq!(catalogue.schema_version(), CATALOGUE_SCHEMA_VERSION);
-    assert_eq!(catalogue.models().len(), 3);
+    assert_eq!(catalogue.models().len(), 4);
     let model = &catalogue.models()[0];
     assert_eq!(model.key().id(), "meta-models/muse-glimmer-30b");
     assert_eq!(model.recommended_memory_bytes(), 24 * 1024 * 1024 * 1024);

@@ -1,6 +1,11 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use crate::AppCoreError;
+#[cfg(unix)]
+use model_runtime::DownloadCancellation;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ActivityKind {
@@ -56,8 +61,18 @@ impl ForegroundActivityGate {
     }
 
     pub(crate) fn begin_chat(self: &Arc<Self>) -> Result<ChatActivityLease, AppCoreError> {
-        self.begin(ActivityKind::Chat)
-            .map(|lease| ChatActivityLease { _lease: lease })
+        Ok(ChatActivityLease {
+            lease: self.begin(ActivityKind::Chat)?,
+            cancelled: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    pub(crate) fn validate_chat(&self, activity: &ChatActivityLease) -> Result<(), AppCoreError> {
+        // Holding the live lease prevents the gate from admitting another owner.
+        if !std::ptr::eq(self, activity.lease.gate.as_ref()) {
+            return Err(AppCoreError::ForegroundActivityBusy);
+        }
+        Ok(())
     }
 }
 
@@ -81,7 +96,32 @@ impl Drop for ActivityLease {
 
 /// Exclusive admission lease held for the complete chat-generation lifetime.
 pub struct ChatActivityLease {
-    _lease: ActivityLease,
+    lease: ActivityLease,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl ChatActivityLease {
+    /// Cancels all current and subsequent provider passes for this chat request.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+
+    /// Whether this chat request has been cancelled.
+    #[must_use]
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    /// Shares the request flag with host tools whose cancellation interface takes an atomic flag.
+    #[must_use]
+    pub fn cancellation_flag(&self) -> &Arc<AtomicBool> {
+        &self.cancelled
+    }
+
+    #[cfg(unix)]
+    pub(crate) fn worker_cancellation(&self) -> DownloadCancellation {
+        DownloadCancellation::for_request(Arc::clone(&self.cancelled))
+    }
 }
 
 pub(super) struct DictationActivityLease {

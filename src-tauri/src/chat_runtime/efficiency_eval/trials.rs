@@ -9,12 +9,13 @@ use std::{
 };
 
 use app_core::AppCore;
-use ipc_types::{ChatRequest, ConversationId, RequestId, ValidateIpc};
+use ipc_types::{ChatRequest, ConversationId, ModelSelection, RequestId, ValidateIpc};
 use serde_json::{Value, json};
 use tauri::Listener;
 
 use super::{EvalResult, recording::Recording};
 use crate::app_state::{CHAT_GENERATION_EVENT, ChatGenerationControl};
+use crate::chat_runtime::generation::ChatGenerationSettings;
 
 pub(super) struct Suite {
     cases: Vec<Value>,
@@ -22,6 +23,7 @@ pub(super) struct Suite {
     repeats: usize,
     timeout_seconds: u64,
     warmup: bool,
+    pub(super) empty_wallet_contract: bool,
 }
 
 impl Suite {
@@ -38,6 +40,12 @@ impl Suite {
             None => true,
             Some(value) => value.as_bool().ok_or("warmup must be boolean")?,
         };
+        let empty_wallet_contract = match value.get("empty_wallet_contract") {
+            None => false,
+            Some(value) => value
+                .as_bool()
+                .ok_or("empty_wallet_contract must be boolean")?,
+        };
         let cases = value["cases"].as_array().ok_or("cases missing")?.clone();
         if !(1..=40).contains(&repeats)
             || !(1..=3_600).contains(&timeout_seconds)
@@ -46,17 +54,35 @@ impl Suite {
         {
             return Err("evaluation bounds exceeded".into());
         }
+        if empty_wallet_contract
+            && (value["synthetic_only"] != true
+                || value["fixture_only"] == true
+                || cases
+                    .iter()
+                    .any(|case| case.get("workspace_fixture").is_some()))
+        {
+            return Err("empty-wallet contract evaluation requires a synthetic suite without a workspace fixture".into());
+        }
         for case in &cases {
+            case_settings(case)?;
             if value["fixture_only"] == true && case["workspace_fixture"].as_str().is_none() {
                 return Err("local fixture cases require an isolated workspace fixture".into());
             }
             if case["id"].as_str().is_none() || case["prompt"].as_str().is_none() {
                 return Err("case needs id and prompt".into());
             }
-            for field in ["workspace_fixture", "image", "followup"] {
+            for field in [
+                "workspace_fixture",
+                "image",
+                "followup",
+                "read_only_followup",
+            ] {
                 if case.get(field).is_some_and(|value| !value.is_string()) {
                     return Err(format!("{field} must be text").into());
                 }
+            }
+            if case.get("read_only_followup").is_some() && case.get("workspace_fixture").is_none() {
+                return Err("a read-only follow-up requires an isolated workspace fixture".into());
             }
             if case.get("followups").is_some_and(|value| {
                 value.as_array().is_none_or(|items| {
@@ -72,6 +98,7 @@ impl Suite {
             repeats: usize::try_from(repeats)?,
             timeout_seconds,
             warmup,
+            empty_wallet_contract,
         })
     }
 }
@@ -87,6 +114,7 @@ pub(super) fn run(
     executable: &Path,
     directory: &Path,
     suite: &Suite,
+    selection: Option<&ModelSelection>,
 ) -> EvalResult<()> {
     let mut output = OpenOptions::new()
         .write(true)
@@ -97,12 +125,16 @@ pub(super) fn run(
     for block in usize::from(!suite.warmup)..=suite.repeats {
         for offset in 0..suite.cases.len() {
             let case = &suite.cases[(offset + block) % suite.cases.len()];
+            let settings = case_settings(case)?;
             let conversation = conversation_for_case(
                 core,
                 case,
                 &suite.fixture_directory,
                 &directory.join(format!("workspace-{block}-{offset}")),
             )?;
+            if let Some(model) = selection {
+                core.set_conversation_model(&conversation.id, model)?;
+            }
             let asset_ids = match case["image"].as_str() {
                 Some(path) => vec![
                     core.import_image(
@@ -113,19 +145,10 @@ pub(super) fn run(
                 ],
                 None => Vec::new(),
             };
-            let mut prompts = vec![("initial", case["prompt"].as_str().ok_or("prompt missing")?)];
-            if let Some(followup) = case["followup"].as_str() {
-                prompts.push(("continuation", followup));
-            }
-            if let Some(followups) = case["followups"].as_array() {
-                for followup in followups {
-                    prompts.push((
-                        "continuation",
-                        followup.as_str().ok_or("followup must be text")?,
-                    ));
+            for (phase, prompt) in case_prompts(case)? {
+                if phase == "read_only_continuation" {
+                    super::workspace::downgrade_to_read_only(core, &conversation.project_id)?;
                 }
-            }
-            for (phase, prompt) in prompts {
                 let started_at = timestamp()?;
                 ChatRequest {
                     project_id: conversation.project_id.clone(),
@@ -137,8 +160,9 @@ pub(super) fn run(
                         Vec::new()
                     },
                     model_selection: None,
-                    context_tokens: None,
-                    effort: None,
+                    context_tokens: settings.context_tokens,
+                    extended_output: settings.extended_output,
+                    effort: settings.effort,
                 }
                 .validate()
                 .map_err(|error| format!("invalid fixture: {error:?}"))?;
@@ -159,10 +183,12 @@ pub(super) fn run(
                     executable,
                     conversation,
                     suite.timeout_seconds,
+                    settings,
                 )?;
                 let completed = row["terminal"]["type"] == "final";
                 let row = json!({"schema_version": 1, "case": case["id"], "block": block,
                     "warmup": block == 0, "phase": phase, "started_at": started_at,
+                    "context_tokens": settings.context_tokens, "extended_output": settings.extended_output,
                     "measurement": row});
                 writeln!(output, "{row}")?;
                 output.flush()?;
@@ -174,6 +200,49 @@ pub(super) fn run(
         }
     }
     Ok(())
+}
+
+fn case_settings(case: &Value) -> EvalResult<ChatGenerationSettings> {
+    let context_tokens = case
+        .get("context_tokens")
+        .map(|value| -> EvalResult<u32> {
+            let tokens = value.as_u64().ok_or("context_tokens must be an integer")?;
+            Ok(u32::try_from(tokens)?)
+        })
+        .transpose()?;
+    let extended_output = case
+        .get("extended_output")
+        .map(|value| value.as_bool().ok_or("extended_output must be boolean"))
+        .transpose()?
+        .unwrap_or_default();
+    let effort = case
+        .get("effort")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()?;
+    Ok(ChatGenerationSettings {
+        context_tokens,
+        extended_output,
+        effort,
+    })
+}
+
+fn case_prompts(case: &Value) -> EvalResult<Vec<(&'static str, &str)>> {
+    let mut prompts = vec![("initial", case["prompt"].as_str().ok_or("prompt missing")?)];
+    if let Some(followup) = case["followup"].as_str() {
+        prompts.push(("continuation", followup));
+    }
+    if let Some(followups) = case["followups"].as_array() {
+        for followup in followups {
+            prompts.push((
+                "continuation",
+                followup.as_str().ok_or("followup must be text")?,
+            ));
+        }
+    }
+    if let Some(followup) = case["read_only_followup"].as_str() {
+        prompts.push(("read_only_continuation", followup));
+    }
+    Ok(prompts)
 }
 
 fn conversation_for_case(
@@ -198,6 +267,7 @@ fn trial(
     executable: &Path,
     conversation: ipc_types::Conversation,
     timeout_seconds: u64,
+    settings: ChatGenerationSettings,
 ) -> EvalResult<Value> {
     let request_id = RequestId(uuid::Uuid::now_v7().to_string());
     let conversation_id: ConversationId = conversation.id.clone();
@@ -232,7 +302,8 @@ fn trial(
         request_id.clone(),
         conversation,
         cancellation,
-        super::super::generation::ChatGenerationSettings::default(),
+        None,
+        settings,
     );
     let _ = finished.send(());
     let _ = watchdog.join();
@@ -263,6 +334,7 @@ mod tests {
         fs::write(&path, serde_json::to_vec(&suite)?)?;
         let parsed = Suite::read(&path)?;
         assert!(!parsed.warmup);
+        assert!(!parsed.empty_wallet_contract);
         assert_eq!(parsed.timeout_seconds, 1800);
         for (key, invalid) in [
             ("synthetic_only", json!(false)),
@@ -284,6 +356,35 @@ mod tests {
         fs::write(&path, serde_json::to_vec(&suite)?)?;
         assert!(Suite::read(&path).is_ok());
         suite["cases"][0]["followups"] = json!(["first reply", 42]);
+        fs::write(&path, serde_json::to_vec(&suite)?)?;
+        assert!(Suite::read(&path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn empty_wallet_contract_scope_requires_an_explicit_synthetic_suite() -> EvalResult<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("suite.json");
+        let mut suite = json!({"schema_version":1,"synthetic_only":true,"repeats":1,
+            "timeout_seconds":300,"empty_wallet_contract":true,
+            "cases":[{"id":"contract","prompt":"OK"}]});
+        fs::write(&path, serde_json::to_vec(&suite)?)?;
+        assert!(Suite::read(&path)?.empty_wallet_contract);
+
+        for (field, invalid) in [
+            ("empty_wallet_contract", json!("yes")),
+            ("fixture_only", json!(true)),
+            (
+                "cases",
+                json!([{"id":"contract","prompt":"OK","workspace_fixture":"source"}]),
+            ),
+        ] {
+            let mut invalid_suite = suite.clone();
+            invalid_suite[field] = invalid;
+            fs::write(&path, serde_json::to_vec(&invalid_suite)?)?;
+            assert!(Suite::read(&path).is_err());
+        }
+        suite["synthetic_only"] = json!(false);
         fs::write(&path, serde_json::to_vec(&suite)?)?;
         assert!(Suite::read(&path).is_err());
         Ok(())

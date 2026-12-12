@@ -5,6 +5,7 @@
       "binaries/zeta-whisper-helper",
       "binaries/zeta-computation-broker",
       "binaries/zeta-computation-runner",
+      "binaries/minutus-qwen4-worker",
       "binaries/minutus-evm-simulator",
       "binaries/minutus-base-offline-simulator",
       "binaries/minutus-solidity-compiler"
@@ -13,6 +14,7 @@
       "ollama-runtime",
       "computation-service",
       "speech-runtime",
+      "qwen4-runtime",
       "../LICENSE",
       "evm-workers",
       "worker-brokers",

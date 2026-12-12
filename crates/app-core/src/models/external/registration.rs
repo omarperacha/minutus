@@ -6,10 +6,7 @@ use model_runtime::{
 };
 use std::path::{Path, PathBuf};
 
-use super::{
-    availability::{external_state, require_available},
-    runtime::bundle_artifacts,
-};
+use super::availability::{external_state, require_available};
 impl AppCore {
     /// Registers exact catalogue files in place after verifying the complete bundle.
     ///
@@ -32,7 +29,7 @@ impl AppCore {
         if !self.external_import_supported(key)? {
             return Err(ExternalModelError::Unsupported.into());
         }
-        let artifacts = bundle_artifacts(model);
+        let artifacts: Vec<_> = model.artifacts().collect();
         if paths.len() != artifacts.len() {
             return Err(AppCoreError::InvalidCompanionSelection);
         }
@@ -46,10 +43,9 @@ impl AppCore {
         let mut files = Vec::new();
         for (artifact, path) in artifacts.into_iter().zip(paths) {
             let Some(path) = path else {
-                if artifact.key() == model.artifact().key()
-                    || model
-                        .companion(artifact.key().id())
-                        .is_some_and(model_runtime::CompanionArtifact::required_for_setup)
+                if model
+                    .required_artifacts()
+                    .any(|required| required.key() == artifact.key())
                 {
                     return Err(AppCoreError::InvalidCompanionSelection);
                 }
@@ -69,6 +65,8 @@ impl AppCore {
                 sha256: artifact.sha256().to_owned(),
                 bytes: artifact.installed_bytes(),
                 modified_nanos: verified.modified_nanos,
+                file_identity: None,
+                verification_failed: false,
                 access_bookmark: None,
             });
             completed += artifact.installed_bytes();
@@ -149,10 +147,24 @@ impl AppCore {
             .model_catalogue
             .model(key)
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
-        Ok(self.external_registration(model)?.is_some())
+        let registration = self.external_registration(model)?;
+        if model.multipart().is_none() {
+            return Ok(registration.is_some());
+        }
+        Ok(registration.is_some_and(|record| {
+            record.files.iter().any(|file| {
+                file.access_bookmark.is_some()
+                    || !model.artifacts().any(|artifact| {
+                        artifact.key().id() == file.artifact_id
+                            && self
+                                .model_downloads
+                                .owns_artifact_path(artifact, Path::new(&file.path))
+                    })
+            })
+        }))
     }
 
-    /// Unregisters external files and removes only runtime-owned symlink aliases.
+    /// Removes the registration, private managed multipart files and legacy runtime aliases.
     ///
     /// # Errors
     /// Returns runtime or persistence failures. External targets are never deleted.
@@ -162,6 +174,21 @@ impl AppCore {
             .model_catalogue
             .model(key)
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
+        if model.multipart().is_some() {
+            if !self.multipart_setup_supported(model) {
+                return Err(ExternalModelError::Unsupported.into());
+            }
+            let registration = self.external_registration(model)?;
+            self.remove_multipart_downloads(model, registration.as_ref())?;
+            if let Some(registration) = registration {
+                self.with_storage(|storage| storage.forget_external_model(&registration.model_id))?;
+                for file in &registration.files {
+                    self.external_model_access
+                        .release(Path::new(&file.path), file.access_bookmark.as_deref());
+                }
+            }
+            return Ok(());
+        }
         if let Some(registration) = self.external_registration(model)? {
             self.model_runtime.unload_model()?;
             self.ollama_shutdown.stop_for_model_change()?;

@@ -15,6 +15,8 @@ mod ollama_sidecar;
 mod output_failure;
 mod prompt;
 mod qwen;
+#[cfg(unix)]
+pub mod qwen4;
 mod sidecar;
 mod tokenizer;
 
@@ -22,8 +24,8 @@ pub use catalogue::{
     ArtifactFormat, ArtifactKey, CATALOGUE_SCHEMA_VERSION, CatalogueError, CompanionArtifact,
     CompanionKind, InferenceBackend, ModelArtifact, ModelCapabilities, ModelCapability,
     ModelCatalogue, ModelDefaults, ModelIntegrationStatus, ModelKey, ModelManifest, ModelPlatform,
-    MultimodalProfile, OllamaBlob, OllamaDistribution, SpeechBackend, SpeechCatalogue,
-    SpeechProfile, bundled_catalogue, bundled_speech_catalogue,
+    MultimodalProfile, MultipartModelBundle, OllamaBlob, OllamaDistribution, SpeechBackend,
+    SpeechCatalogue, SpeechProfile, bundled_catalogue, bundled_speech_catalogue,
 };
 pub use download::{
     DownloadCancellation, DownloadError, DownloadPhase, DownloadProgress, ModelDownloadManager,
@@ -66,6 +68,7 @@ pub use tokenizer::{ExactTokenizer, TokenizerError};
 
 pub use external::{
     ExternalFileVerification, ExternalModelError, external_file_stamp, link_external_blob,
-    register_external_glimmer_metadata, register_external_qwen_metadata, unlink_external_blob,
-    unregister_external_model_metadata, verify_external_file,
+    open_verified_model_file, register_external_glimmer_metadata, register_external_qwen_metadata,
+    unlink_external_blob, unregister_external_model_metadata, verify_external_file,
+    verify_external_model_descriptor,
 };

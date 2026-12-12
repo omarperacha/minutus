@@ -1,7 +1,7 @@
 name: Source validation
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
   pull_request:
   workflow_dispatch:
 permissions:
@@ -51,10 +51,10 @@ jobs:
           python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Source-built package
         run: pnpm release:build
-      - name: Release x402 payment boundaries
+      - name: Release contract and payment boundaries
         run: |
           cargo test -p x402-client --release --locked -- --test-threads=1
-          cargo test -p zeta-desktop --release --test x402_release_surface --no-default-features --locked -- --test-threads=1
+          cargo test -p zeta-desktop --release --test contract_release_surface --test x402_release_surface --no-default-features --locked -- --test-threads=1
       - name: Dependency policy
         run: |
           cargo install cargo-deny --locked

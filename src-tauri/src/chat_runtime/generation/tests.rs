@@ -265,8 +265,8 @@ fn explicit_effort_changes_the_round_policy_without_changing_work_classification
         (ipc_types::ChatEffort::Deep, ExecutionProfile::Deep),
     ] {
         let selected = ChatGenerationSettings {
-            context_tokens: None,
             effort: Some(effort),
+            ..ChatGenerationSettings::default()
         }
         .apply_effort(automatic);
         assert_eq!(selected.profile, expected);

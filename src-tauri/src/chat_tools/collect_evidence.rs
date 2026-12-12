@@ -154,7 +154,11 @@ fn discovery_item_schema() -> serde_json::Value {
     })
 }
 
-fn exact_load_item_schema() -> serde_json::Value {
+fn exact_load_item_schema(vision: bool) -> serde_json::Value {
+    let mut operations = vec!["load_exact_text_format", "load_exact_text_semantic"];
+    if vision {
+        operations.extend(["load_exact_image_format", "load_exact_image_semantic"]);
+    }
     serde_json::json!({
         "type": "object",
         "properties": {
@@ -172,7 +176,7 @@ fn exact_load_item_schema() -> serde_json::Value {
             },
             "operation": {
                 "type": "string",
-                "enum": ["load_exact_text_format", "load_exact_text_semantic", "load_exact_image_format", "load_exact_image_semantic"]
+                "enum": operations
             },
             "path": {
                 "type": "string",
@@ -188,11 +192,23 @@ fn exact_load_item_schema() -> serde_json::Value {
 pub(super) fn tool_definition(
     aliases: &[serde_json::Value],
     available: &str,
+    vision: bool,
 ) -> PromptToolDefinition {
+    let (example, image_limit) = if vision {
+        (
+            r#"{"id":"source","requirement":"Load the selected image","operation":"load_exact_image_semantic","path":"inputs/source.png"}"#,
+            format!(", {MAX_IMAGE_ITEMS} image load"),
+        )
+    } else {
+        (
+            r#"{"id":"source","requirement":"Load the selected text","operation":"load_exact_text_semantic","path":"inputs/source.txt"}"#,
+            String::new(),
+        )
+    };
     PromptToolDefinition {
         name: "filesystem.collect_evidence".to_owned(),
         description: format!(
-            "Collect several bounded workspace evidence items in one call and return {{ready, coverageComplete, items}}. The top-level object contains exactly workspace and items; path belongs inside each item, never beside items. There are two selector modes. Discovery example: {{\"workspace\":\"primary\",\"items\":[{{\"id\":\"source\",\"requirement\":\"Locate the source image\",\"operation\":\"find_matches\",\"path\":\".\",\"nameContains\":\"table\",\"extensions\":[\"png\"]}}]}}. For discovery, use operation=find_matches with a search path plus non-empty nameContains, extensions, or both. Discovery matches include conversation-scoped `pathRef` values for later exact-path tools; copy a returned reference verbatim instead of regenerating its filename. For an already-known file, use one load_exact_* operation with its exact relative path or returned pathRef; no nameContains, extensions, scope, kind or maxDepth is permitted. Exact-load example item: {{\"id\":\"source\",\"requirement\":\"Load the selected image\",\"operation\":\"load_exact_image_semantic\",\"path\":\"inputs/source.png\"}}. An exact-load item has only id, requirement, operation and path. Text/image format operations load structure; semantic operations load content. Use the weakest operation that resolves the stage requirement. The host never chooses one file from ambiguous discovery. Each returned relativePath is a usable observation even when broader search coverage is incomplete; choose a sufficient candidate rather than repeating discovery merely because coverageComplete=false. Load independent known inputs together. Paths must come from the user or returned workspace evidence. Do not repeat evidence already loaded. Limits: {MAX_EVIDENCE_ITEMS} items, {MAX_TEXT_ITEMS} text loads, {MAX_IMAGE_ITEMS} image load, {MAX_MATCHES_PER_ITEM} matches per discovery item, and {MAX_COLLECTED_TEXT_BYTES} total text bytes. Available workspaces: {available}."
+            "Collect several bounded workspace evidence items in one call and return {{ready, coverageComplete, items}}. The top-level object contains exactly workspace and items; path belongs inside each item, never beside items. There are two selector modes. Discovery example: {{\"workspace\":\"primary\",\"items\":[{{\"id\":\"source\",\"requirement\":\"Locate the source image\",\"operation\":\"find_matches\",\"path\":\".\",\"nameContains\":\"table\",\"extensions\":[\"png\"]}}]}}. For discovery, use operation=find_matches with a search path plus non-empty nameContains, extensions, or both. Discovery matches include conversation-scoped `pathRef` values for later exact-path tools; copy a returned reference verbatim instead of regenerating its filename. For an already-known file, use one load_exact_* operation with its exact relative path or returned pathRef; no nameContains, extensions, scope, kind or maxDepth is permitted. Exact-load example item: {example}. An exact-load item has only id, requirement, operation and path. Format operations load structure; semantic operations load content. Use the weakest operation that resolves the stage requirement. The host never chooses one file from ambiguous discovery. Each returned relativePath is a usable observation even when broader search coverage is incomplete; choose a sufficient candidate rather than repeating discovery merely because coverageComplete=false. Load independent known inputs together. Paths must come from the user or returned workspace evidence. Do not repeat evidence already loaded. Limits: {MAX_EVIDENCE_ITEMS} items, {MAX_TEXT_ITEMS} text loads{image_limit}, {MAX_MATCHES_PER_ITEM} matches per discovery item, and {MAX_COLLECTED_TEXT_BYTES} total text bytes. Available workspaces: {available}."
         ),
         parameters: serde_json::json!({
             "type": "object",
@@ -202,7 +218,7 @@ pub(super) fn tool_definition(
                     "type": "array",
                     "minItems": 1,
                     "maxItems": MAX_EVIDENCE_ITEMS,
-                    "items": { "oneOf": [discovery_item_schema(), exact_load_item_schema()] }
+                    "items": { "oneOf": [discovery_item_schema(), exact_load_item_schema(vision)] }
                 }
             },
             "required": ["workspace", "items"],
@@ -547,7 +563,7 @@ mod tests {
     #[test]
     fn evidence_operation_is_closed_and_legacy_cross_products_are_rejected() -> Result<(), IpcError>
     {
-        let definition = tool_definition(&[serde_json::json!("primary")], "primary");
+        let definition = tool_definition(&[serde_json::json!("primary")], "primary", true);
         let variants = &definition.parameters["properties"]["items"]["items"]["oneOf"];
         let discovery = &variants[0]["properties"];
         let exact = &variants[1]["properties"];
@@ -597,7 +613,7 @@ mod tests {
     #[test]
     fn selector_schema_and_validation_reject_directory_only_items_with_actionable_feedback()
     -> Result<(), IpcError> {
-        let definition = tool_definition(&[serde_json::json!("primary")], "primary");
+        let definition = tool_definition(&[serde_json::json!("primary")], "primary", true);
         assert!(definition.description.contains("two selector modes"));
         assert!(definition.description.contains("exact relative path"));
         assert!(definition.description.contains("no nameContains"));

@@ -15,7 +15,7 @@ pub(super) fn execute_chat_generation_round(
     conversation: &Conversation,
     tools: Vec<PromptToolDefinition>,
     presentation: &RichInputPresentationPolicy,
-    cancellation_requested: &AtomicBool,
+    chat_activity: &Arc<ChatActivityLease>,
     sequence: &mut u32,
     model_passes: &mut Vec<TaskActivity>,
     round: usize,
@@ -67,7 +67,7 @@ pub(super) fn execute_chat_generation_round(
         conversation,
         tools,
         presentation,
-        cancellation_requested,
+        chat_activity,
         round,
         orchestration,
         execution_profile,
@@ -76,7 +76,11 @@ pub(super) fn execute_chat_generation_round(
         &tool_state.prompt_continuation,
     )?;
     let preparation_ms = preparation_started.elapsed().as_millis();
-    tool_state.contract_report.bind(&prepared.binding);
+    tool_state.contract_report.bind(
+        &prepared.binding,
+        prepared.context_tokens,
+        settings.extended_output,
+    );
     #[cfg(debug_assertions)]
     let admitted_prompt_tokens = prepared.admitted_prompt_tokens;
     #[cfg(debug_assertions)]
@@ -344,7 +348,7 @@ pub(super) fn execute_chat_generation_round(
             .rich_input_presentations
             .request_recovery_images(&asset_ids);
     }
-    if cancellation_requested.load(Ordering::Acquire)
+    if chat_activity.is_cancelled()
         || matches!(
             &result,
             Err(AppCoreError::Inference(InferenceError::Cancelled))
@@ -394,6 +398,7 @@ pub(super) fn execute_chat_generation_round(
     }
     #[allow(unused_mut)]
     let mut generated = ChatGenerationRound {
+        adapter: binding.adapter(),
         activities: Vec::new(),
         reasoning,
         content,
@@ -401,6 +406,7 @@ pub(super) fn execute_chat_generation_round(
         reason,
         image_ids: asset_ids,
         binding_sha256: binding.identity_sha256(),
+        output_tokens,
         #[cfg(debug_assertions)]
         timing: RoundTiming {
             preparation: u64::try_from(preparation_ms).unwrap_or(u64::MAX),

@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 4,
+  "schemaVersion": 5,
   "models": [
     {
       "id": "meta-models/muse-glimmer-30b",
@@ -191,6 +191,95 @@
       },
       "licenseUrl": "https://registry.ollama.ai/v2/library/qwen3.8/blobs/sha256:4c6a8e842ef0d8504549facfb03f1273a8d0022991519bc1888522cc1a5517d1",
       "usagePolicyUrl": "https://ollama.com/library/qwen3.8:27b-mlx"
+    },
+    {
+      "id": "qwen/qwen4-35b-a3b",
+      "version": "06c1bf24df22f0045948928730f4ac8169a81f30",
+      "displayName": "Qwen4 35B-A3B \u00b7 GGUF",
+      "artifact": {
+        "id": "weights-q4-k-m-00001",
+        "fileName": "Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+        "format": "gguf",
+        "downloadUrl": "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/06c1bf24df22f0045948928730f4ac8169a81f30/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf",
+        "downloadBytes": 10948032,
+        "installedBytes": 10948032,
+        "sha256": "3541f3a49fa532033534566924d059f408365636fb0bb7e43743e3a1868e972c"
+      },
+      "multipart": {
+        "shardCount": 3,
+        "additionalShards": [
+          {
+            "id": "weights-q4-k-m-00002",
+            "fileName": "Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
+            "format": "gguf",
+            "downloadUrl": "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/06c1bf24df22f0045948928730f4ac8169a81f30/Qwen4-35B-A3B-Q4_K_M-00002-of-00003.gguf",
+            "downloadBytes": 27989660224,
+            "installedBytes": 27989660224,
+            "sha256": "5adee87dac6970b651dae0221d822f8ffbe99f3dbd49b9f654c750ae091a0634"
+          },
+          {
+            "id": "weights-q4-k-m-00003",
+            "fileName": "Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf",
+            "format": "gguf",
+            "downloadUrl": "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/06c1bf24df22f0045948928730f4ac8169a81f30/Qwen4-35B-A3B-Q4_K_M-00003-of-00003.gguf",
+            "downloadBytes": 4897230240,
+            "installedBytes": 4897230240,
+            "sha256": "70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7"
+          }
+        ],
+        "sourceRepository": "Qwen/Qwen4-35B-A3B",
+        "sourceRevision": "849378c8db0d4537b7c6731738147378729d8920",
+        "conversionRepository": "ggml-org/Qwen4-35B-A3B-GGUF",
+        "weightQuantization": "Q4_K_M",
+        "projectorQuantization": "Q8_0",
+        "adapter": "qwen4-reference-v1",
+        "referenceEncoderSha256": "65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7",
+        "tokenizerSha256": "0962a705e31bbe4a227efd28017240ad97378a5aeb16ea0fa0b818048dda7315",
+        "tokenizerConfigSha256": "905ca410d792e6ac350c8b3047f49ea51ab5e9a2e83f054226a68cf458112d15",
+        "runtimePatchSha256": "73fb7dd4bb5afaee82e46da685842dd7ba24e6dc90a140bd9bd58bdd74c19340"
+      },
+      "companions": [
+        {
+          "id": "projector-q8-0",
+          "fileName": "mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+          "format": "gguf",
+          "downloadUrl": "https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/resolve/06c1bf24df22f0045948928730f4ac8169a81f30/mmproj-Qwen4-35B-A3B-Q8_0.gguf",
+          "downloadBytes": 614194208,
+          "installedBytes": 614194208,
+          "sha256": "a9a7a9f782a7865bf7df063814d0c7914d4c726979c397f9bcad7bd8a79cc491",
+          "kind": "visionProjector",
+          "required": true,
+          "compatibilityVersion": "06c1bf24df22f0045948928730f4ac8169a81f30",
+          "memoryRequirementBytes": 1073741824
+        }
+      ],
+      "companionCompatibilityVersion": "06c1bf24df22f0045948928730f4ac8169a81f30",
+      "multimodalProfile": {
+        "projectorArtifactId": "projector-q8-0",
+        "imageTokens": 144,
+        "maxImages": 1
+      },
+      "recommendedMemoryBytes": 34359738368,
+      "defaults": {
+        "contextTokens": 32768,
+        "outputTokens": 4096
+      },
+      "integrationStatus": "baselineOnly",
+      "capabilities": {
+        "features": [
+          "textInput",
+          "imageInput",
+          "structuredToolCalls",
+          "separateReasoningOutput"
+        ],
+        "contextLimitTokens": 1048576
+      },
+      "backend": {
+        "kind": "llamaCpp",
+        "compatibilityVersion": "74e7f44650e264c311e777cd894e24f9847dc050"
+      },
+      "licenseUrl": "https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/LICENSE",
+      "usagePolicyUrl": "https://huggingface.co/Qwen/Qwen4-35B-A3B/blob/849378c8db0d4537b7c6731738147378729d8920/README.md"
     }
   ]
 }

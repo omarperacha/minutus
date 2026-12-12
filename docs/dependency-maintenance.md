@@ -110,6 +110,17 @@ exact older HMAC, SHA-2 and RNG trait versions still required by other subsystem
 these entries affect duplicate warnings only, not vulnerability checks.
 
 
+## Registry yanks, 11 December 2026
+
+The dependency policy rejected `ecdsa` 0.17.0 and the `serde`, `serde_core`
+and `serde_derive` 1.0.229 releases after crates.io yanked them. The lockfile
+now uses 1.0.230 for the three Serde crates. The wallet uses `ecdsa` 0.17.1,
+which requires a newer `elliptic-curve` patch release and resolves to 0.14.3.
+Its `bip32` 0.6.0 and `k256` 0.14.0 versions are unchanged. The dependency
+policy continues to deny yanked versions. [Serde release](https://github.com/serde-rs/serde/releases/tag/v1.0.230) ·
+[RustCrypto advisory and fix](https://rustsec.org/advisories/RUSTSEC-2026-0662.html).
+
+
 ## Public EVM verification arithmetic, 30 October 2026
 
 Local Revm/Base dependencies reintroduce affected `crypto-bigint 0.5.5` for public

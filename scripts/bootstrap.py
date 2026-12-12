@@ -103,6 +103,8 @@ def main():
             run('git', '-C', vendor, 'fetch', '--depth', '1', 'origin', lock['tokenizer']['commit'])
             run('git', '-C', vendor, 'checkout', '--detach', 'FETCH_HEAD')
         run('sh', ROOT / 'scripts/build-llama-sidecar.sh', args.jobs)
+        run(sys.executable, ROOT / 'scripts/qwen4_worker.py',
+            '--output', CACHE / 'qwen4-worker', '--jobs', args.jobs, '--stage')
         speech = json.loads((ROOT / 'scripts/asr/models.lock.json').read_text())['runtime']
         fetch('https://api.github.com/repos/ggml-org/whisper.cpp/tarball/' + speech['commit'],
               ROOT / '.cache/asr-001/downloads/whisper-source.tar.gz', speech['source_archive_sha256'])

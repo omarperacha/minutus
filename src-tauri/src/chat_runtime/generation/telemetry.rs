@@ -1,5 +1,7 @@
 //! Generation-round measurements, traces, and terminal mutation reporting.
 
+use model_runtime::ModelAdapterKind;
+
 #[cfg(debug_assertions)]
 use super::*;
 #[cfg(not(debug_assertions))]
@@ -956,6 +958,7 @@ pub(super) fn applied_change_incomplete_error() -> IpcError {
 }
 
 pub(super) struct ChatGenerationRound {
+    pub(super) adapter: ModelAdapterKind,
     pub(super) activities: Vec<ipc_types::TaskActivity>,
     pub(super) reasoning: String,
     pub(super) content: String,
@@ -963,8 +966,18 @@ pub(super) struct ChatGenerationRound {
     pub(super) reason: GenerationCompletion,
     pub(super) image_ids: Vec<ipc_types::AssetId>,
     pub(super) binding_sha256: String,
+    pub(super) output_tokens: u32,
     #[cfg(debug_assertions)]
     pub(super) timing: RoundTiming,
+}
+
+impl ChatGenerationRound {
+    pub(super) fn qwen4_answer_exhausted(&self) -> bool {
+        self.adapter == ModelAdapterKind::Qwen4Native
+            && self.reason == GenerationCompletion::Length
+            && self.calls.is_empty()
+            && self.content.trim().is_empty()
+    }
 }
 
 #[cfg(all(test, debug_assertions))]
