@@ -178,7 +178,7 @@ void ready(uint32_t context_tokens) {
 void serve(llama_model * model, mtmd_context * projector, uint32_t capacity) {
     const auto * vocab = llama_model_get_vocab(model);
     const auto initial_context = std::min(default_context, capacity);
-    const auto max_output = capacity >= extended_context_minimum ? extended_output : default_output;
+    const auto max_output = capacity >= default_context ? extended_output : default_output;
     Context context(nullptr, llama_free);
     if (capacity <= default_context) {
         prepare_context(context, model, initial_context);

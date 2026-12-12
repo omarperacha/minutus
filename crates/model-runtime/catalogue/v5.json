@@ -262,7 +262,7 @@
       "recommendedMemoryBytes": 34359738368,
       "defaults": {
         "contextTokens": 32768,
-        "outputTokens": 4096
+        "outputTokens": 8192
       },
       "integrationStatus": "baselineOnly",
       "capabilities": {

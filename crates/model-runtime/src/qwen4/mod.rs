@@ -14,7 +14,8 @@ pub use process::{
 };
 pub use protocol::{
     QWEN4_CONTEXT_TOKENS, QWEN4_EXTENDED_OUTPUT_TOKENS, Qwen4Admission, Qwen4Finish,
-    Qwen4WorkerEvent, supports_context, supports_extended_output, validate_admission,
+    Qwen4WorkerEvent, default_output_tokens, supports_context, supports_extended_output,
+    validate_admission,
 };
 pub use stream::Qwen4StreamDecoder;
 

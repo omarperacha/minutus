@@ -89,7 +89,7 @@ fn native_admission_and_frame_boundaries_fail_before_allocation() {
         Err(Qwen4WorkerError::InvalidAdmission)
     );
     assert_eq!(
-        protocol::request(1, &[1], 4097, QWEN4_CONTEXT_TOKENS),
+        protocol::request(1, &[1], 8193, QWEN4_CONTEXT_TOKENS),
         Err(Qwen4WorkerError::InvalidAdmission)
     );
     assert!(event(4, 1, 32772).is_ok());
@@ -131,14 +131,12 @@ fn selected_capacity_bounds_prompt_positions_and_output_together() {
 fn extended_output_requires_a_compatible_context_and_reserves_its_full_budget() {
     use protocol::validate_context_admission as admit;
 
-    for context in [16_384, 32_768] {
-        assert!(admit(1, 4_096, context).is_ok());
-        assert_eq!(
-            admit(1, 4_097, context),
-            Err(Qwen4WorkerError::InvalidAdmission)
-        );
-    }
-    for context in [65_536, 131_072, 262_144, 524_288, 1_048_576] {
+    assert!(admit(1, 4_096, 16_384).is_ok());
+    assert_eq!(
+        admit(1, 4_097, 16_384),
+        Err(Qwen4WorkerError::InvalidAdmission)
+    );
+    for context in [32_768, 65_536, 131_072, 262_144, 524_288, 1_048_576] {
         let maximum_prompt = context as usize - 8_192;
         assert!(admit(maximum_prompt, 8_192, context).is_ok());
         assert_eq!(
@@ -150,6 +148,25 @@ fn extended_output_requires_a_compatible_context_and_reserves_its_full_budget() 
             Err(Qwen4WorkerError::InvalidAdmission)
         );
     }
+}
+
+#[test]
+fn default_output_changes_only_for_the_default_32k_context() -> Result<(), Box<dyn Error>> {
+    for context in [16_384, 65_536, 131_072, 262_144, 524_288, 1_048_576] {
+        assert_eq!(protocol::default_output_tokens(context), 4_096);
+    }
+    assert_eq!(protocol::default_output_tokens(32_768), 8_192);
+    let catalogue = crate::bundled_catalogue()?;
+    let model = catalogue
+        .models()
+        .iter()
+        .find(|model| model.key().id() == "qwen/qwen4-35b-a3b")
+        .ok_or("missing Qwen4 catalogue entry")?;
+    assert_eq!(
+        model.defaults().output_tokens(),
+        protocol::default_output_tokens(model.defaults().context_tokens())
+    );
+    Ok(())
 }
 
 #[test]

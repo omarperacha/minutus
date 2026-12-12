@@ -12,6 +12,8 @@ mod host_final;
 mod token_count;
 
 #[cfg(test)]
+mod budget_tests;
+#[cfg(test)]
 mod continuity_tests;
 #[cfg(test)]
 mod final_answer_tests;
@@ -51,14 +53,16 @@ impl ChatPromptScope<'_> {
         self,
         ledger: Option<&ExecutionLedger>,
         profile: ExecutionProfileDecision,
-        adapter: ModelAdapterKind,
+        selected_profile: (ModelAdapterKind, u32),
         maximum_output_tokens: u32,
     ) -> (ExecutionRoundBudget, u64, ReasoningStrength) {
+        let (adapter, context_tokens) = selected_profile;
         let (budget, final_response) = selected_round_budget(
             ledger,
             profile,
             maximum_output_tokens,
             self.answer_recovery_output_limit,
+            (adapter, context_tokens),
         );
         let strength = self.answer_recovery_output_limit.map_or_else(
             || provider_reasoning_strength(adapter, profile),
@@ -189,6 +193,7 @@ fn selected_round_budget(
     execution_profile: ExecutionProfileDecision,
     maximum_output_tokens: u32,
     answer_recovery_output_limit: Option<u32>,
+    selected_profile: (ModelAdapterKind, u32),
 ) -> (ExecutionRoundBudget, u64) {
     let default_final_response = u64::from(maximum_output_tokens)
         .saturating_sub(u64::from(maximum_output_tokens / 4).max(1));
@@ -200,6 +205,12 @@ fn selected_round_budget(
         maximum_output_tokens,
         final_response_reserve,
     );
+    // More answer/tool capacity must not increase private reasoning in default 32k mode.
+    if selected_profile == (ModelAdapterKind::Qwen4Native, 32_768) {
+        budget.reasoning_reserve_tokens = execution_profile
+            .profile
+            .reasoning_reserve(maximum_output_tokens.min(4_096));
+    }
     if let Some(limit) = answer_recovery_output_limit {
         budget.output_tokens = budget.output_tokens.min(limit);
         budget.final_answer_output_override = budget.output_tokens > budget.profile_output_tokens;
@@ -644,7 +655,7 @@ impl AppCore {
         let (budget, default_final_response, reasoning_strength) = scope.prompt_budget(
             ledger.as_ref(),
             execution_profile,
-            profile.binding().adapter(),
+            (profile.binding().adapter(), profile.context_tokens()),
             maximum_output_tokens,
         );
         let rich_evidence = working_context::rich_evidence::prompt_checkpoint(
@@ -742,14 +753,12 @@ impl AppCore {
         let model = self.validated_chat_selection(selection)?;
         let (context_tokens_override, maximum_output_tokens) = limits;
         let context_tokens = context_tokens_override.unwrap_or(model.defaults().context_tokens());
-        if context_tokens < model.defaults().output_tokens()
-            || context_tokens > model.capabilities().context_limit_tokens()
-        {
+        if context_tokens > model.capabilities().context_limit_tokens() {
             return Err(AppCoreError::InvalidInferenceLimits);
         }
         #[cfg(unix)]
         if self.qwen4_chat_supported(model) {
-            let standard = product_output_tokens(model);
+            let standard = model_runtime::qwen4::default_output_tokens(context_tokens);
             if !model_runtime::qwen4::supports_context(context_tokens)
                 || (maximum_output_tokens > standard
                     && !(model_runtime::qwen4::supports_extended_output(context_tokens)
@@ -767,7 +776,9 @@ impl AppCore {
         }
         #[cfg(not(unix))]
         let _ = maximum_output_tokens;
-        if context_tokens > crate::MAX_PRODUCT_CONTEXT_TOKENS {
+        if context_tokens < model.defaults().output_tokens()
+            || context_tokens > crate::MAX_PRODUCT_CONTEXT_TOKENS
+        {
             return Err(AppCoreError::InvalidInferenceLimits);
         }
         match model.backend() {

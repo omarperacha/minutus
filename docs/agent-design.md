@@ -659,7 +659,9 @@ Read this reference when changing agent behaviour, tools or orchestration; the
 
 ## Reasoning budgets and recovery
 
-- Keep the standard Qwen4 output ceiling at 4,096 tokens per round. Honour an
+- Qwen4 at the default 32k context permits 8,192 output tokens per round while
+  retaining the reasoning reserves derived from its previous 4,096-token ceiling.
+  Other contexts retain their 4,096-token default. Honour an
   explicit 8,192-token request at 64k or above. The host gives the model the
   actual per-round allowance and reserves it during exact prompt admission.
   The native worker enforces the context-dependent ceiling.

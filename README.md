@@ -105,7 +105,8 @@ for every task or context size. Weights are installed separately from the app.
 
 Chat profiles default to a 32,768-token context. Catalogue maxima are 131,072
 for Glimmer and 262,144 for Qwen3.8. Per-round output defaults to a 4,096-token
-ceiling for Glimmer and Qwen4. Qwen3.8 has an 8,192-token ceiling.
+ceiling for Glimmer. Qwen3.8 and Qwen4 at Default · 32k have an 8,192-token ceiling.
+Qwen4 at 16k or 64k and above retains a 4,096-token default.
 Text, reasoning and tool calls share that allowance.
 
 ### Qwen4 setup and context

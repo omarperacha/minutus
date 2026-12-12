@@ -16,7 +16,17 @@ pub const QWEN4_EXTENDED_OUTPUT_TOKENS: u32 = 8_192;
 /// Whether the context can admit a request using the extended output ceiling.
 #[must_use]
 pub const fn supports_extended_output(context: u32) -> bool {
-    context >= 65_536 && supports_context(context)
+    context >= QWEN4_CONTEXT_TOKENS && supports_context(context)
+}
+
+/// Standard output allowance for the selected context, before per-round effort policy.
+#[must_use]
+pub const fn default_output_tokens(context: u32) -> u32 {
+    if context == QWEN4_CONTEXT_TOKENS {
+        QWEN4_EXTENDED_OUTPUT_TOKENS
+    } else {
+        DEFAULT_OUTPUT_TOKENS
+    }
 }
 
 /// Whether the native runtime supports this product context.

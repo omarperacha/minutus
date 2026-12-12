@@ -67,7 +67,9 @@ defaults to 32k and offers 16k, 64k, 128k, 256k, 512k and 1M in the chat capacit
 selector. The worker sizes its native cache to the admitted prompt and response
 allowance. Near-limit prompts can require substantially more memory than the
 32 GiB starting recommendation. Qwen4 allows one image per message and defaults
-to a 4,096-token output ceiling per model round. With capacity set to 64k or above,
+to an 8,192-token output ceiling per model round at Default · 32k, with the
+previous reasoning allowances retained. At 16k or 64k and above, the default
+ceiling remains 4,096 tokens. With capacity set to 64k or above,
 choose **Output limit > Extended · 8,192** to raise that ceiling. Effort can set a
 lower allowance for a round. Reasoning, answers and tool calls share the
 allowance, which is reserved from the selected context.

@@ -90,6 +90,7 @@ impl AppCore {
             selection,
             require_multimodal,
             None,
+            false,
         )
     }
 
@@ -102,22 +103,23 @@ impl AppCore {
         executable: impl AsRef<Path>,
         selection: &ModelSelection,
         require_multimodal: bool,
-        extended_output_context: Option<u32>,
+        context_tokens: Option<u32>,
+        extended_output: bool,
     ) -> Result<u32, AppCoreError> {
         let model = self.validated_chat_selection(selection)?;
         #[cfg(unix)]
         if self.qwen4_chat_supported(model) {
-            let context = extended_output_context.unwrap_or(model.defaults().context_tokens());
+            let context = context_tokens.unwrap_or(model.defaults().context_tokens());
             self.qwen4_binding(model, context)?;
-            if extended_output_context.is_some() {
+            if extended_output {
                 if !model_runtime::qwen4::supports_extended_output(context) {
                     return Err(AppCoreError::InvalidInferenceLimits);
                 }
                 return Ok(model_runtime::qwen4::QWEN4_EXTENDED_OUTPUT_TOKENS);
             }
-            return Ok(product_output_tokens(model));
+            return Ok(model_runtime::qwen4::default_output_tokens(context));
         }
-        if extended_output_context.is_some() {
+        if extended_output {
             return Err(AppCoreError::InvalidInferenceLimits);
         }
         #[cfg(unix)]

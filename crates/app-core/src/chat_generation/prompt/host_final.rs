@@ -58,10 +58,23 @@ impl AppCore {
             #[cfg(not(unix))]
             return Ok(false);
         } else {
+            #[cfg(unix)]
+            if binding.adapter() == model_runtime::ModelAdapterKind::Qwen4Native {
+                model_runtime::qwen4::default_output_tokens(context_tokens)
+            } else {
+                product_output_tokens(model)
+            }
+            #[cfg(not(unix))]
             product_output_tokens(model)
         };
         let ledger = working_context::semantic::fresh_ledger(self, conversation)?;
-        let (budget, _) = selected_round_budget(ledger.as_ref(), decision, maximum_output, None);
+        let (budget, _) = selected_round_budget(
+            ledger.as_ref(),
+            decision,
+            maximum_output,
+            None,
+            (binding.adapter(), context_tokens),
+        );
         #[cfg(unix)]
         if binding.adapter() == model_runtime::ModelAdapterKind::Qwen4Native {
             return Ok(self.count_qwen4_output(model.key(), request, text)? <= budget.output_tokens);

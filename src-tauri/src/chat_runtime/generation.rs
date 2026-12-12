@@ -1113,7 +1113,8 @@ pub(super) fn prepare_chat_generation(
                 executable,
                 &selection,
                 conversation_image_count(conversation) > 0,
-                settings.context_tokens.filter(|_| settings.extended_output),
+                settings.context_tokens,
+                settings.extended_output,
             )
         })
         .map_err(|error| {

@@ -1,7 +1,7 @@
 //! Versioned model-neutral reasoning and output policy for one execution round.
 
 /// Version of the execution-profile selection and budget policy.
-pub const EXECUTION_PROFILE_POLICY_VERSION: u16 = 6;
+pub const EXECUTION_PROFILE_POLICY_VERSION: u16 = 7;
 
 /// Host-observed unfinished work for the next model round.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
