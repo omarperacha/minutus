@@ -100,8 +100,9 @@ fn exclusive_residency_and_generation_specific_cancellation_are_enforced()
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-#[test]
-fn legacy_admission_retires_the_resident_qwen4_process() -> Result<(), Box<dyn Error>> {
+fn app_with_resident_worker(
+    root: &std::path::Path,
+) -> Result<(AppCore, Qwen4CacheScope, ModelKey), Box<dyn Error>> {
     use model_runtime::qwen4::open_registered_file;
     use sha2::{Digest, Sha256};
     use std::{
@@ -110,8 +111,6 @@ fn legacy_admission_retires_the_resident_qwen4_process() -> Result<(), Box<dyn E
         time::UNIX_EPOCH,
     };
 
-    let fixture = tempfile::tempdir()?;
-    let root = fixture.path().canonicalize()?;
     let executable = root.join("worker");
     let body = "#!/bin/sh\n\
         /bin/dd bs=4 count=1 of=/dev/null 2>/dev/null\n\
@@ -144,7 +143,19 @@ fn legacy_admission_retires_the_resident_qwen4_process() -> Result<(), Box<dyn E
         Qwen4WorkerMode::CachedInference(32768),
     )?;
     assert!(worker.is_running());
-    let app = AppCore::initialize(root.join("app"))?;
+    let mut app = AppCore::initialize(root.join("app"))?.with_qwen4_worker(executable.clone());
+    let ollama = root.join("ollama");
+    fs::write(&ollama, "#!/bin/sh\nexit 23\n")?;
+    fs::set_permissions(&ollama, fs::Permissions::from_mode(0o700))?;
+    let store = root.join("ollama-models");
+    let service = crate::models::ollama_service::OllamaService::bundled(
+        model_runtime::OllamaProvider::new(model_runtime::OllamaProviderConfig::default())?,
+        model_runtime::OllamaSidecar::new(),
+        model_runtime::OllamaSidecarConfig::new(ollama, &store),
+    );
+    app.ollama_shutdown = service.shutdown_handle();
+    app.ollama_service = Mutex::new(service);
+    app.ollama_models_directory = Some(store);
     let key = app
         .model_catalogue()
         .models()
@@ -153,7 +164,13 @@ fn legacy_admission_retires_the_resident_qwen4_process() -> Result<(), Box<dyn E
         .ok_or("Qwen4 profile not present")?
         .key()
         .clone();
-    let conversation = crate::ConversationId("cached".into());
+    let date = "2026-12-14T00:00:00Z";
+    let project = app.create_project("Qwen4 fixture", date)?;
+    let conversation = app.create_project_conversation(&project.id, date)?;
+    let scope = Qwen4CacheScope {
+        conversation: conversation.id,
+        project: conversation.project_id,
+    };
     *app.qwen4
         .resident
         .lock()
@@ -161,16 +178,48 @@ fn legacy_admission_retires_the_resident_qwen4_process() -> Result<(), Box<dyn E
         worker,
         files,
         cancellation,
-        key,
+        key: key.clone(),
         worker_sha256: executable.sha256().into(),
         context: 32768,
-        scope: Qwen4CacheScope {
-            conversation,
-            project: crate::ProjectId("project".into()),
-        },
+        scope: scope.clone(),
     });
-    app.qwen4
-        .invalidate_conversation(&crate::ConversationId("other".into()))?;
+    Ok((app, scope, key))
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn catalogue_polling_preserves_the_worker_until_legacy_admission() -> Result<(), Box<dyn Error>> {
+    let fixture = tempfile::tempdir()?;
+    let (app, _, _) = app_with_resident_worker(&fixture.path().canonicalize()?)?;
+    for model in app
+        .model_catalogue()
+        .models()
+        .iter()
+        .filter(|model| model.backend() == model_runtime::InferenceBackend::Ollama)
+    {
+        assert!(app.catalogue_provider_available(model.key())?);
+        assert!(!app.catalogue_model_installed(model.key())?);
+        for companion in model.companions() {
+            assert!(!app.catalogue_companion_installed_by_id(
+                model.key(),
+                companion.artifact().key().id()
+            )?);
+        }
+    }
+    let model = app
+        .model_catalogue()
+        .models()
+        .iter()
+        .find(|model| model.key().id() == "qwen/qwen3.8-27b")
+        .ok_or("Qwen3.8 profile not present")?;
+    let store = app.ollama_models_directory.as_deref().ok_or("no store")?;
+    std::fs::create_dir_all(store)?;
+    model_runtime::register_external_qwen_metadata(store, model)?;
+    assert!(app.catalogue_model_installed(model.key())?);
+    assert_eq!(
+        app.managed_ollama_status_for_test()?,
+        Some(model_runtime::OllamaSidecarStatus::Stopped)
+    );
     assert!(
         app.qwen4
             .resident
@@ -186,6 +235,55 @@ fn legacy_admission_retires_the_resident_qwen4_process() -> Result<(), Box<dyn E
             .map_err(|_| "resident lock poisoned")?
             .is_none()
     );
+    Ok(())
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn deleting_a_conversation_during_admission_evicts_its_worker_and_rejects_the_pass()
+-> Result<(), Box<dyn Error>> {
+    let fixture = tempfile::tempdir()?;
+    let (app, deleted, key) = app_with_resident_worker(&fixture.path().canonicalize()?)?;
+    let stale_snapshot = app
+        .conversation(&deleted.conversation)?
+        .ok_or("missing conversation fixture")?;
+    let native_starting = app
+        .qwen4
+        .residency
+        .try_write()
+        .map_err(|_| "fixture residency is busy")?;
+    assert!(
+        app.qwen4
+            .active
+            .lock()
+            .map_err(|_| "active lock poisoned")?
+            .is_none()
+    );
+    assert!(app.delete_conversation(&deleted.conversation)?);
+    assert!(matches!(
+        app.update_conversation(&stale_snapshot),
+        Err(AppCoreError::ConversationNotFound)
+    ));
+    assert!(
+        app.qwen4
+            .resident
+            .lock()
+            .map_err(|_| "resident lock poisoned")?
+            .is_none()
+    );
+    drop(native_starting);
+    let result = app.with_active_qwen4_worker(
+        &key,
+        Qwen4Request {
+            id: "stale-pass",
+            activity: None,
+            cache: Some(&deleted),
+        },
+        None,
+        Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
+        |_, _| Ok(()),
+    );
+    assert!(matches!(result, Err(AppCoreError::ConversationNotFound)));
     Ok(())
 }
 

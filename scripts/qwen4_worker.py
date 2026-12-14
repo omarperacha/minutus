@@ -70,6 +70,10 @@ def stage(binary: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="qwen4-stage-", dir=destination.parent) as scratch:
         checked = Path(scratch) / NAME
         shutil.copy2(binary, checked)
+        expected = str(json.loads(LOCK.read_text())["protocol"])
+        result = subprocess.run([checked, "--protocol-version"], capture_output=True, text=True)
+        if result.returncode or result.stdout.strip() != expected:
+            raise ValueError("the staged Qwen4 worker protocol differs from the runtime lock")
         checksum = digest(checked)
         checked.replace(destination)
     destination.with_suffix(".sha256").write_text(f"{checksum}  {destination.name}\n")

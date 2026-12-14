@@ -1,7 +1,7 @@
 //! Ollama provider access and independently callable process shutdown.
 
 use std::sync::{
-    Arc,
+    Arc, MutexGuard, TryLockError,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -9,7 +9,7 @@ use model_runtime::{
     OllamaProvider, OllamaProviderConfig, OllamaSidecar, OllamaSidecarConfig, OllamaSidecarStatus,
 };
 
-use crate::AppCoreError;
+use crate::{AppCore, AppCoreError};
 
 struct ManagedOllamaSidecar {
     supervisor: Arc<OllamaSidecar>,
@@ -65,6 +65,18 @@ impl OllamaService {
         Ok(&self.provider)
     }
 
+    fn provider_for_catalogue(&self) -> Result<Option<&OllamaProvider>, AppCoreError> {
+        if self.shutdown_requested.load(Ordering::Acquire) {
+            return Err(AppCoreError::OllamaServiceUnavailable);
+        }
+        if let Some(managed) = &self.managed
+            && managed.supervisor.status()? != OllamaSidecarStatus::Running
+        {
+            return Ok(None);
+        }
+        Ok(Some(&self.provider))
+    }
+
     pub(crate) fn shutdown_handle(&self) -> OllamaShutdown {
         OllamaShutdown {
             shutdown_requested: Arc::clone(&self.shutdown_requested),
@@ -73,6 +85,44 @@ impl OllamaService {
                 .as_ref()
                 .map(|managed| Arc::clone(&managed.supervisor)),
         }
+    }
+}
+
+impl AppCore {
+    fn ollama_service_for_catalogue(
+        &self,
+    ) -> Result<Option<MutexGuard<'_, OllamaService>>, AppCoreError> {
+        match self.ollama_service.try_lock() {
+            Ok(service) => Ok(Some(service)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Poisoned(_)) => Err(AppCoreError::OllamaServiceUnavailable),
+        }
+    }
+
+    // Catalogue queries probe an existing endpoint without acquiring legacy
+    // residency or starting a managed Ollama process.
+    pub(super) fn inspect_running_ollama<T>(
+        &self,
+        inspect: impl FnOnce(&OllamaProvider) -> T,
+    ) -> Result<Option<T>, AppCoreError> {
+        let Some(service) = self.ollama_service_for_catalogue()? else {
+            return Ok(None);
+        };
+        Ok(service.provider_for_catalogue()?.map(inspect))
+    }
+
+    pub(super) fn ollama_available_for_catalogue(&self) -> Result<bool, AppCoreError> {
+        let Some(service) = self.ollama_service_for_catalogue()? else {
+            // A busy service can be checked on the next refresh.
+            return Ok(true);
+        };
+        if let Some(provider) = service.provider_for_catalogue()? {
+            return Ok(provider.check_available().is_ok());
+        }
+        Ok(service
+            .managed
+            .as_ref()
+            .is_some_and(|managed| managed.config.executable().is_file()))
     }
 }
 

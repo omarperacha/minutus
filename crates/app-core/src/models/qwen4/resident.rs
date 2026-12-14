@@ -77,12 +77,13 @@ impl AppCore {
             (Some(scope), Qwen4WorkerMode::Inference(context)) => Some((scope, context)),
             _ => None,
         };
-        let mut idle = self
+        let mut prior = self
             .qwen4
             .resident
             .lock()
-            .map_err(|_| Qwen4WorkerError::WorkerFailed)?;
-        let mut prior = idle.take();
+            .map_err(|_| Qwen4WorkerError::WorkerFailed)?
+            .take();
+        self.qwen4.require_confirmed_retirement()?;
         let reuse = cache.is_some_and(|(scope, context)| {
             prior.as_mut().is_some_and(|prior| {
                 prior.matches(scope, key, executable.sha256(), context, &files)
@@ -108,25 +109,33 @@ impl AppCore {
         if let Some((scope, context)) = cache
             && (result.is_ok() || matches!(result, Err(Qwen4WorkerError::InvalidAdmission)))
             && worker.is_running()
-            && !cancel.is_cancelled()
-            && !cancellation.is_some_and(|flag| flag.load(Ordering::Acquire))
         {
-            *idle = Some(Resident {
-                worker,
-                scope: scope.clone(),
-                key: key.clone(),
-                worker_sha256: executable.sha256().into(),
-                context,
-                files,
-                cancellation: cancel.clone(),
-            });
-            let result = complete_worker_request(result, cancel, cancellation);
-            if matches!(result, Err(Qwen4WorkerError::Cancelled))
-                && let Some(mut cached) = idle.take()
+            // Deletion marks the pass cancelled before taking this same lock
+            // to evict idle state. Keep the check and publication together.
+            let Ok(mut idle) = self.qwen4.resident.lock() else {
+                self.qwen4.retire(&mut worker)?;
+                return Err(Qwen4WorkerError::WorkerFailed.into());
+            };
+            if !cancel.is_cancelled()
+                && !cancellation.is_some_and(|flag| flag.load(Ordering::Acquire))
             {
-                self.qwen4.retire(&mut cached.worker)?;
+                *idle = Some(Resident {
+                    worker,
+                    scope: scope.clone(),
+                    key: key.clone(),
+                    worker_sha256: executable.sha256().into(),
+                    context,
+                    files,
+                    cancellation: cancel.clone(),
+                });
+                let result = complete_worker_request(result, cancel, cancellation);
+                if matches!(result, Err(Qwen4WorkerError::Cancelled))
+                    && let Some(mut cached) = idle.take()
+                {
+                    self.qwen4.retire(&mut cached.worker)?;
+                }
+                return result.map_err(Into::into);
             }
-            return result.map_err(Into::into);
         }
         self.qwen4.retire(&mut worker)?;
         complete_worker_request(result, cancel, cancellation).map_err(Into::into)

@@ -166,7 +166,11 @@ multimodal encoding, context layout, or prompt-state restoration.
    and positions, and to the conversation, model artifacts, and runtime
    profile. Respect recurrent state and other model-specific state alongside
    attention KV. Exercise cancellation, worker exit, context or model switches,
-   and conversation isolation. Fall back to full prefill on a cache miss.
+   conversation deletion, and conversation isolation. Verify ordinary catalogue
+   polling preserves residency and deletion cannot publish cached state for a
+   removed conversation. Fall back to full prefill on a cache miss. For a
+   packaged worker, pin the transport version and verify staging rejects a
+   worker that lacks the cache protocol.
 4. Measure prefill and time to first token separately from decode. Record
    peak memory, cache size, and the cost of restoring state. Replay an agent
    workload with tool calls and measure wall time and correctness. Use

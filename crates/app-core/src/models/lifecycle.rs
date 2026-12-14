@@ -211,38 +211,7 @@ impl AppCore {
             return Ok(false);
         }
         if model.backend() == InferenceBackend::Ollama {
-            let selection = ModelSelection {
-                model_id: model.key().id().to_owned(),
-                model_version: model.key().version().to_owned(),
-            };
-            let provider_result = match self.with_ollama_provider(|provider| {
-                if provider.check_available().is_err() {
-                    return Ok(None);
-                }
-                Ok(Some(provider.verify_model(model).is_ok()))
-            }) {
-                Ok(result) => result,
-                Err(AppCoreError::Ollama(_) | AppCoreError::OllamaSidecar(_)) => None,
-                Err(error) => return Err(error),
-            };
-            return match provider_result {
-                Some(true) => {
-                    let installed_at = OffsetDateTime::now_utc()
-                        .format(&Rfc3339)
-                        .map_err(|_| AppCoreError::InstalledModelInvalid)?;
-                    let installed_bytes = complete_model_bytes(model)?;
-                    self.with_storage(|storage| {
-                        storage.save_provider_model_install(
-                            &selection,
-                            installed_bytes,
-                            &installed_at,
-                        )
-                    })?;
-                    Ok(true)
-                }
-                Some(false) => Ok(false),
-                None => self.with_storage(|storage| storage.provider_model_installed(&selection)),
-            };
+            return self.catalogue_ollama_installed(model);
         }
         let id = model.artifact().key().to_string();
         let Some(metadata) = self.with_storage(|storage| storage.model(&id))? else {
@@ -268,6 +237,44 @@ impl AppCore {
         Ok(true)
     }
 
+    fn catalogue_ollama_installed(
+        &self,
+        model: &model_runtime::ModelManifest,
+    ) -> Result<bool, AppCoreError> {
+        let selection = ModelSelection {
+            model_id: model.key().id().to_owned(),
+            model_version: model.key().version().to_owned(),
+        };
+        let live = match self.inspect_running_ollama(|provider| {
+            provider
+                .check_available()
+                .ok()
+                .map(|()| provider.verify_model(model).is_ok())
+        }) {
+            Ok(result) => result.flatten(),
+            Err(AppCoreError::OllamaSidecar(_)) => None,
+            Err(error) => return Err(error),
+        };
+        if let Some(installed) = live {
+            if installed {
+                let installed_at = OffsetDateTime::now_utc()
+                    .format(&Rfc3339)
+                    .map_err(|_| AppCoreError::InstalledModelInvalid)?;
+                let installed_bytes = complete_model_bytes(model)?;
+                self.with_storage(|storage| {
+                    storage.save_provider_model_install(&selection, installed_bytes, &installed_at)
+                })?;
+            }
+            return Ok(installed);
+        }
+        if self.ollama_shutdown.owns_runtime_store()
+            && let Some(store) = self.ollama_models_directory.as_deref()
+        {
+            return Ok(model_runtime::has_pinned_ollama_manifest(store, model));
+        }
+        self.with_storage(|storage| storage.provider_model_installed(&selection))
+    }
+
     /// Reports whether the provider for one release is currently available.
     ///
     /// # Errors
@@ -282,9 +289,7 @@ impl AppCore {
             return Ok(self.catalogue_chat_supported(model));
         }
         if model.backend() == InferenceBackend::Ollama {
-            return match self
-                .with_ollama_provider(|provider| Ok(provider.check_available().is_ok()))
-            {
+            return match self.ollama_available_for_catalogue() {
                 Ok(available) => Ok(available),
                 Err(AppCoreError::Ollama(_) | AppCoreError::OllamaSidecar(_)) => Ok(false),
                 Err(error) => Err(error),
@@ -627,7 +632,7 @@ impl AppCore {
                     .any(|file| file.artifact_id == artifact_id));
         }
         if model.backend() == InferenceBackend::Ollama {
-            return self.with_ollama_provider(|provider| Ok(provider.verify_model(model).is_ok()));
+            return self.catalogue_ollama_installed(model);
         }
         self.catalogue_companion_installed(model, companion)
     }

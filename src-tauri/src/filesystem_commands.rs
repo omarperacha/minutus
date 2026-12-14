@@ -141,7 +141,7 @@ pub(crate) async fn undo_filesystem_write(
             result: undo_result,
         });
     conversation.updated_at = current_timestamp()?;
-    core.save_conversation(&conversation)
+    core.update_conversation(&conversation)
         .map_err(app_core_error)?;
     Ok(conversation)
 }

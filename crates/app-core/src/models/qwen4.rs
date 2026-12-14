@@ -108,7 +108,8 @@ impl Qwen4Service {
         cancel: &DownloadCancellation,
         cancellation: Option<&AtomicBool>,
         shutdown: &AtomicBool,
-    ) -> Result<ActiveLease<'_>, Qwen4WorkerError> {
+        scope_exists: impl FnOnce(&Qwen4CacheScope) -> Result<bool, AppCoreError>,
+    ) -> Result<ActiveLease<'_>, AppCoreError> {
         let mut active = self
             .active
             .lock()
@@ -117,7 +118,13 @@ impl Qwen4Service {
             || cancel.is_cancelled()
             || cancellation.is_some_and(|flag| flag.load(Ordering::Acquire))
         {
-            return Err(Qwen4WorkerError::Cancelled);
+            return Err(Qwen4WorkerError::Cancelled.into());
+        }
+        // Serialize the scope check and activation with the deletion commit.
+        if let Some(scope) = request.cache
+            && !scope_exists(scope)?
+        {
+            return Err(AppCoreError::ConversationNotFound);
         }
         *active = Some(ActiveRequest {
             id: request.id.into(),
@@ -127,25 +134,31 @@ impl Qwen4Service {
         Ok(ActiveLease(&self.active))
     }
 
-    pub(crate) fn invalidate_conversation(
+    pub(crate) fn cancel_on_conversation_deletion<T>(
+        &self,
+        id: &crate::ConversationId,
+        delete: impl FnOnce() -> Result<(bool, T), AppCoreError>,
+    ) -> Result<(bool, T), AppCoreError> {
+        let active = self
+            .active
+            .lock()
+            .map_err(|_| Qwen4WorkerError::WorkerFailed)?;
+        let (deleted, result) = delete()?;
+        if deleted
+            && let Some(active) = active
+                .as_ref()
+                .filter(|active| active.conversation.as_ref() == Some(id))
+        {
+            active.cancel.cancel();
+        }
+        Ok((deleted, result))
+    }
+
+    pub(crate) fn retire_deleted_conversation(
         &self,
         id: &crate::ConversationId,
     ) -> Result<(), AppCoreError> {
-        {
-            let active = self
-                .active
-                .lock()
-                .map_err(|_| Qwen4WorkerError::WorkerFailed)?;
-            if let Some(active) = active
-                .as_ref()
-                .filter(|active| active.conversation.as_ref() == Some(id))
-            {
-                active.cancel.cancel();
-            }
-        }
-        if let Ok(_admission) = self.residency.try_read() {
-            self.retire_resident_if(|resident| resident.scope.conversation == *id)?;
-        }
+        self.retire_resident_if(|resident| resident.scope.conversation == *id)?;
         Ok(())
     }
 
@@ -397,9 +410,17 @@ impl AppCore {
             self.qwen4.retire_resident()?;
             return Err(error.into());
         }
-        let _active =
-            self.qwen4
-                .activate(request, &cancel, cancellation, &self.shutdown_started)?;
+        let _active = self.qwen4.activate(
+            request,
+            &cancel,
+            cancellation,
+            &self.shutdown_started,
+            |scope| {
+                self.with_storage(|storage| {
+                    storage.conversation_in_project(&scope.conversation, &scope.project)
+                })
+            },
+        )?;
         let files = match self.open_multipart_worker_files(model, &cancel) {
             Err(AppCoreError::ExternalModel(model_runtime::ExternalModelError::Cancelled)) => {
                 self.qwen4.retire_resident()?;

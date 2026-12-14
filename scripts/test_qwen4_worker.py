@@ -14,6 +14,26 @@ import qwen4_worker
 
 
 class Qwen4WorkerTests(unittest.TestCase):
+    def test_stage_rejects_the_pre_cache_protocol(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            checkout = Path(tmp)
+            lock = checkout / "runtime.lock.json"
+            lock.write_text(json.dumps({"protocol": 6}))
+            worker = checkout / "worker"
+            worker.write_text("#!/bin/sh\nprintf '5\\n'\n")
+            worker.chmod(0o755)
+            destination = checkout / "src-tauri/binaries/minutus-qwen4-worker-aarch64-apple-darwin"
+            destination.parent.mkdir(parents=True)
+            destination.write_bytes(b"previously staged worker")
+            with (patch.object(qwen4_worker, "ROOT", checkout),
+                  patch.object(qwen4_worker, "LOCK", lock)):
+                with self.assertRaisesRegex(ValueError, "protocol differs"):
+                    qwen4_worker.stage(worker)
+                self.assertEqual(destination.read_bytes(), b"previously staged worker")
+                worker.write_text("#!/bin/sh\nprintf '6\\n'\n")
+                qwen4_worker.stage(worker)
+                self.assertEqual(destination.read_bytes(), worker.read_bytes())
+
     def test_applies_pinned_patch_when_build_cache_is_inside_checkout(self):
         class ReachedConfigure(Exception):
             pass

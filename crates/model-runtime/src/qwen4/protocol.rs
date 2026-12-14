@@ -1,6 +1,6 @@
 use super::Qwen4WorkerError as Failure;
 
-pub(super) const HANDSHAKE: [u8; 4] = *b"QW4\x05";
+pub(super) const HANDSHAKE: [u8; 4] = *b"QW4\x06";
 pub(super) const FRAME_HEADER: usize = 9;
 pub(super) const MAX_PIECE: usize = 32 * 1024;
 pub(super) const MAX_REPORT_BYTES: usize = 8 * 1024;

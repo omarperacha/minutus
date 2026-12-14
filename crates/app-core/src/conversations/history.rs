@@ -149,7 +149,7 @@ impl AppCore {
             created_at: created_at.to_owned(),
         });
         created_at.clone_into(&mut conversation.updated_at);
-        self.save_conversation(&conversation)?;
+        self.update_conversation(&conversation)?;
         Ok(conversation)
     }
 
@@ -222,7 +222,7 @@ impl AppCore {
             conversation.title = title;
         }
         created_at.clone_into(&mut conversation.updated_at);
-        self.save_conversation(&conversation)?;
+        self.update_conversation(&conversation)?;
         Ok(message)
     }
 }

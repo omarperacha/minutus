@@ -69,6 +69,22 @@ impl ApplicationStore {
         Ok(())
     }
 
+    /// Checks a conversation binding without loading its messages.
+    ///
+    /// # Errors
+    /// Returns an error if the database query fails.
+    pub fn conversation_in_project(
+        &self,
+        conversation_id: &ConversationId,
+        project_id: &ProjectId,
+    ) -> Result<bool, StorageError> {
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversations WHERE id = ?1 AND project_id = ?2)",
+            params![conversation_id.0, project_id.0],
+            |row| row.get(0),
+        )?)
+    }
+
     /// Loads a complete conversation in its persisted message order.
     ///
     /// # Errors

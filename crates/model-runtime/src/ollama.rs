@@ -29,12 +29,14 @@ const PULL_DEADLINE: Duration = Duration::from_hours(6);
 
 mod config;
 mod sampling;
+mod store;
 mod stream;
 mod tuning;
 pub(crate) use tuning::OLLAMA_PARALLEL_CONTEXTS;
 pub use tuning::{QwenRuntimeProfile, QwenTuningPolicy};
 
 pub use config::{OllamaProviderConfig, VerifiedOllamaModel};
+pub use store::has_pinned_ollama_manifest;
 
 /// Minimal structured message accepted by the bounded chat transport.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

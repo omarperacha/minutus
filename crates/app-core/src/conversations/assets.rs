@@ -55,14 +55,38 @@ impl AppCore {
     ///
     /// Returns an error when the database transaction or subsequent file cleanup fails.
     pub fn save_conversation(&self, conversation: &Conversation) -> Result<(), AppCoreError> {
+        self.persist_conversation(conversation, false)
+    }
+
+    /// Replaces an existing conversation and reaps its unreferenced assets.
+    ///
+    /// # Errors
+    /// Returns an error when the conversation is missing or persistence fails.
+    pub fn update_conversation(&self, conversation: &Conversation) -> Result<(), AppCoreError> {
+        self.persist_conversation(conversation, true)
+    }
+
+    fn persist_conversation(
+        &self,
+        conversation: &Conversation,
+        require_existing: bool,
+    ) -> Result<(), AppCoreError> {
         let _operation = self
             .asset_operations
             .lock()
             .map_err(|_| AppCoreError::AssetOperationsUnavailable)?;
-        let reaped = self.with_storage(|storage| {
-            storage.save_conversation(conversation)?;
-            storage.reap_unreferenced_assets()
-        })?;
+        let reaped = self
+            .with_storage(|storage| {
+                if require_existing
+                    && !storage
+                        .conversation_in_project(&conversation.id, &conversation.project_id)?
+                {
+                    return Ok(None);
+                }
+                storage.save_conversation(conversation)?;
+                storage.reap_unreferenced_assets().map(Some)
+            })?
+            .ok_or(AppCoreError::ConversationNotFound)?;
         self.asset_files.remove_assets(&reaped)?;
         Ok(())
     }
@@ -71,22 +95,36 @@ impl AppCore {
     ///
     /// # Errors
     ///
-    /// Returns an error when the database transaction or file cleanup fails.
+    /// Returns an error when the database transaction, file cleanup or idle
+    /// worker retirement fails.
     /// Database deletion remains committed if later file removal fails; startup
     /// reconciliation safely retries the remaining orphan cleanup.
     pub fn delete_conversation(
         &self,
         conversation_id: &ConversationId,
     ) -> Result<bool, AppCoreError> {
-        #[cfg(unix)]
-        self.qwen4.invalidate_conversation(conversation_id)?;
-        let _operation = self
+        let operation = self
             .asset_operations
             .lock()
             .map_err(|_| AppCoreError::AssetOperationsUnavailable)?;
+        let delete = || {
+            self.with_storage(|storage| {
+                storage.delete_conversation_and_reap_assets(conversation_id)
+            })
+        };
+        #[cfg(unix)]
         let (deleted, reaped) = self
-            .with_storage(|storage| storage.delete_conversation_and_reap_assets(conversation_id))?;
-        self.asset_files.remove_assets(&reaped)?;
+            .qwen4
+            .cancel_on_conversation_deletion(conversation_id, delete)?;
+        #[cfg(not(unix))]
+        let (deleted, reaped) = delete()?;
+        let cleanup = self.asset_files.remove_assets(&reaped);
+        drop(operation);
+        #[cfg(unix)]
+        if deleted {
+            self.qwen4.retire_deleted_conversation(conversation_id)?;
+        }
+        cleanup?;
         Ok(deleted)
     }
 

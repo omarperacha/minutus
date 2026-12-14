@@ -216,7 +216,8 @@ download files while retaining externally selected files.
 ### Native Qwen4 worker
 
 The Apple Silicon source build stages a separate llama.cpp executable from the
-Qwen4 runtime lock. The desktop authenticates the app seal and worker digest.
+Qwen4 runtime lock. Staging and signing require the worker protocol pinned by
+that lock. The desktop authenticates the app seal and worker digest.
 AppCore exposes this native profile through its own eligibility check, while
 the generic llama.cpp and Ollama routes continue to reject multipart GGUFs.
 An explicit per-chat switch commits after target startup admission, dropping
@@ -235,7 +236,11 @@ matching admitted prefix can restore a bounded in-memory recurrent checkpoint
 and retain the corresponding attention and indexer state. Prefix comparison
 includes image content identity and native positions. A miss reevaluates the
 prompt. Active calls hold exclusive provider admission. Switching to another
-cohort requires confirmed exit of the resident worker first.
+cohort requires confirmed exit of the resident worker first. Catalogue reads
+can inspect an existing Ollama provider or verify managed install metadata
+without changing provider residency. Conversation deletion cancels active
+work, retires any parked worker for that conversation, and prevents later
+passes from acquiring its cache scope.
 
 ### Speech model boundary
 

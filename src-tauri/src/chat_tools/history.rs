@@ -84,7 +84,7 @@ pub(crate) fn persist_tool_exchanges(
         });
     }
     conversation.updated_at.clone_from(&created_at);
-    if let Err(error) = core.save_conversation(conversation) {
+    if let Err(error) = core.update_conversation(conversation) {
         for asset_id in &inspected_asset_ids {
             let _ = core.discard_unreferenced_image(asset_id);
         }

@@ -47,7 +47,7 @@ pub use inference::{
 pub use ollama::{
     OllamaChatMessage, OllamaChatRequest, OllamaError, OllamaGenerateRequest, OllamaProvider,
     OllamaProviderConfig, OllamaStreamChunk, QwenRuntimeProfile, QwenTuningPolicy,
-    VerifiedOllamaModel,
+    VerifiedOllamaModel, has_pinned_ollama_manifest,
 };
 pub use ollama_sidecar::{
     OLLAMA_GUARDIAN_ARGUMENT, OllamaSidecar, OllamaSidecarConfig, OllamaSidecarEndpoint,

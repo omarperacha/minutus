@@ -147,10 +147,11 @@ broker listing.
 
 ### Prompt-prefix reuse
 
-The native worker's `--prefix-cache` mode supports count-only chat preparation
-with request opcode 5 and reports restored positions and tokens in prefill
-frame 10. Count-only preparation returns the ordinary admission or rejection
-frame and preserves the cached sequence. A new worker starts cold.
+Protocol 6 requires the native worker's `--prefix-cache` mode. It supports
+count-only chat preparation with request opcode 5 and reports restored
+positions and tokens in prefill frame 10. Count-only preparation returns the
+ordinary admission or rejection frame and preserves the cached sequence. A
+new worker starts cold.
 
 Compare the same structured inputs with and without `--prefix-cache`. Check an
 exact repeat, a suffix change, and a different image at the same position.

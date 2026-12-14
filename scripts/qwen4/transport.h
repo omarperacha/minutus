@@ -7,7 +7,7 @@
 
 namespace qw4 {
 
-constexpr uint8_t protocol_version = 5;
+constexpr uint8_t protocol_version = 6;
 constexpr size_t max_piece = 32768;
 constexpr uint32_t max_report_bytes = 8 * 1024;
 

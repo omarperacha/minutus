@@ -17,8 +17,8 @@ pub(crate) async fn model_catalogue(
     core: State<'_, Arc<AppCore>>,
 ) -> Result<Vec<CatalogueModel>, IpcError> {
     let core = Arc::clone(core.inner());
-    // Legacy provider-backed releases can perform network and lifecycle work
-    // here. Never let a catalogue refresh occupy the native event loop.
+    // Catalogue reads can access the model store or an already-running provider.
+    // Keep that I/O off the native event loop.
     tauri::async_runtime::spawn_blocking(move || catalogue_snapshot(&core))
         .await
         .map_err(|_| IpcError::internal())?
