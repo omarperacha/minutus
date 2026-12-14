@@ -848,6 +848,11 @@ Read this reference when changing agent behaviour, tools or orchestration; the
   contradictory unavailable-capability failure.
   Validate arguments normally and keep mutations fail-closed. An unavailable-tool
   correction loop is never an acceptable terminal path for known safe reads.
+- A follow-up retains earlier plans as history. Before loading workspace content,
+  submit an initial plan for the current request using locations already
+  established. For a local source, do not substitute a web fetch. Keep the
+  pre-plan phase reminder stable during ordinary discovery and project active
+  recovery guidance after retained history.
 - Use strict tool routing only for a host-proven bounded stage, never merely
   because a plan prefers one tool. Require an active dependency-ready step, one
   exact action-compatible advertised operation, trusted dependency receipts that

@@ -324,7 +324,7 @@ pub(super) fn recover_inactive_tool_call(
     } else if tool_state.plan_policy.active() {
         "The requested operations are not active in this phase. Resume the same plan step using advertised operations, or revise only for a concrete missing dependency."
     } else {
-        "The requested control is not active before planning. Submit orchestration.submit_plan alone before attempting task-stage controls."
+        "No plan is active in this request. Earlier accepted plans are history. If the current request needs an operation from the catalogue that requires a plan, submit orchestration.submit_plan alone with mode=initial and suggest that operation. Use the location already discovered for a local read. Do not substitute a web fetch."
     };
     tool_state.request_recovery(
         kind,
@@ -639,6 +639,11 @@ pub(super) fn recover_unknown_tool_call(
         .iter()
         .map(|tool| tool.name.clone())
         .collect::<Vec<_>>();
+    let guidance = if tool_state.plan_policy.active() {
+        "The requested tool is not in the active registry. Resume the same step with an advertised tool; do not invent a replacement or restart discovery."
+    } else {
+        "The requested tool name is unknown. No plan is active in this request. Use an advertised discovery tool if further discovery is necessary. If the current request needs an operation that requires a plan, submit orchestration.submit_plan alone with mode=initial and suggest the matching tool from the catalogue. Do not substitute a web fetch for a local read."
+    };
     tool_state.request_recovery(
         RecoveryKind::UnavailableTool,
         tool_state.plan_policy.correction_scope(),
@@ -647,7 +652,7 @@ pub(super) fn recover_unknown_tool_call(
             tool_call_fingerprint(&generated.calls),
             available_tools.join(",")
         ),
-        "The requested tool is not in the active registry. Resume the same step with an advertised tool; do not invent a replacement or restart discovery.",
+        guidance,
     )?;
     trace_tool_rejection(
         core,
