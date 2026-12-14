@@ -273,7 +273,9 @@ Read this reference when changing agent behaviour, tools or orchestration; the
   typed boundary. A provider may schedule or reload a model before returning a
   rendered template, so an apparently read-only preflight with different runner
   options can destroy resident KV state. Production-path cache probes must enter
-  through that same configured boundary; a lower-level probe is insufficient.
+  through that same configured boundary. Follow the
+  [prefix-cache qualification protocol](engineering-house-style.md#prefix-cache-qualification-for-local-chat-models)
+  for new local chat models.
 - Keep completed work for every dependency-ready stage in focused context, not
   only the single advisory cursor and its ancestors. This is especially important
   when a positioned completion call is followed by ready independent image work:

@@ -1,6 +1,7 @@
 //! Exact conversation admission for the native Qwen4 provider.
 
 use std::sync::{Arc, OnceLock};
+use std::time::Instant;
 
 use model_runtime::qwen4::{
     Qwen4Admission, Qwen4Chat, Qwen4Effort, Qwen4StreamDecoder, Qwen4WorkerError, Qwen4WorkerEvent,
@@ -11,12 +12,14 @@ use super::{
     GenerationBinding, GenerationEvent, InferenceError, ModelSelection, PromptPreparationTiming,
     PromptRenderRequest,
 };
+use crate::models::{Qwen4CacheScope, Qwen4Request};
 
 /// The structured prompt and its host-verified native admission.
 pub struct Qwen4Prompt {
     request: PromptRenderRequest,
     admitted: OnceLock<Admission>,
     activity: Option<Arc<ChatActivityLease>>,
+    cache: Option<Qwen4CacheScope>,
     effort: Qwen4Effort,
 }
 
@@ -30,7 +33,16 @@ impl Qwen4Prompt {
             request,
             admitted: OnceLock::new(),
             activity: activity.cloned(),
+            cache: None,
         }
+    }
+
+    pub(crate) fn for_conversation(mut self, conversation: &crate::Conversation) -> Self {
+        self.cache = Some(Qwen4CacheScope {
+            conversation: conversation.id.clone(),
+            project: conversation.project_id.clone(),
+        });
+        self
     }
 
     pub(crate) fn for_answer_only_recovery(mut self) -> Self {
@@ -81,10 +93,13 @@ impl AppCore {
         let occupied = self
             .count_qwen4_chat(
                 model.key(),
-                generation_id,
+                Qwen4Request {
+                    id: generation_id,
+                    activity: prompt.activity.as_deref(),
+                    cache: prompt.cache.as_ref(),
+                },
                 &request,
                 (profile.context_tokens(), output),
-                prompt.activity.as_deref(),
                 cancellation,
             )
             .map_err(|error| match error {
@@ -114,7 +129,7 @@ impl AppCore {
         if prompt.admitted.get_or_init(|| admission.clone()) != &admission {
             return Err(InferenceError::ProfileBindingMismatch.into());
         }
-        // This provider does not expose or retain a reusable rendered prefix.
+        // Native prefix state stays inside the worker.
         Ok((
             input_tokens,
             String::new(),
@@ -137,6 +152,7 @@ impl AppCore {
             request,
             admitted,
             activity,
+            cache,
             effort,
         } = prompt;
         let chat = qwen4_request(model, &request, effort, images)?;
@@ -152,14 +168,29 @@ impl AppCore {
         let mut decoder = Qwen4StreamDecoder::new(generation_id, effort)
             .map_err(|_| InferenceError::InvalidPrompt)?;
         let mut generated_tokens = 0;
+        let mut cached_prompt_tokens = None;
+        let mut prefill_start = None;
+        let mut prefill_end = None;
         let finish = self.generate_qwen4_chat_for_activity(
             model.key(),
-            (generation_id, activity.as_deref()),
+            Qwen4Request {
+                id: generation_id,
+                activity: activity.as_deref(),
+                cache: cache.as_ref(),
+            },
             &chat,
             (context, output),
             |actual| actual == admission.occupied,
             |event| {
                 generated_tokens += u64::from(matches!(event, Qwen4WorkerEvent::Token { .. }));
+                match event {
+                    Qwen4WorkerEvent::PrefillStarted => prefill_start = Some(Instant::now()),
+                    Qwen4WorkerEvent::PrefillFinished => prefill_end = Some(Instant::now()),
+                    Qwen4WorkerEvent::PrefixReused(tokens) => {
+                        cached_prompt_tokens = Some(u64::from(tokens));
+                    }
+                    Qwen4WorkerEvent::Token { .. } => {}
+                }
                 decoder.push(event, &mut emit);
                 if decoder.is_terminal() {
                     let _ = self.qwen4.cancel(Some(generation_id));
@@ -171,6 +202,10 @@ impl AppCore {
                 emit(GenerationEvent::Metrics {
                     metrics: model_runtime::GenerationMetrics {
                         prompt_tokens: Some(u64::from(admission.occupied.tokens)),
+                        cached_prompt_tokens,
+                        prompt_evaluation_ns: prefill_start.zip(prefill_end).and_then(
+                            |(start, end)| u64::try_from(end.duration_since(start).as_nanos()).ok(),
+                        ),
                         generated_tokens: Some(generated_tokens),
                         ..model_runtime::GenerationMetrics::default()
                     },

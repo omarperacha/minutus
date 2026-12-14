@@ -145,7 +145,37 @@ not only successful paths.
 
 Read [agent and tool design](agent-design.md) when changing model-facing tool
 contracts, orchestration, context handling or recovery. That reference retains
-the detailed product rules; this guide covers contributor coding conventions.
+the detailed product rules. This guide covers contributor coding conventions.
+
+### Prefix-cache qualification for local chat models
+
+Qualify prompt-prefix reuse as part of a new local chat model's integration.
+Repeat qualification when a model or runtime revision changes tokenizer,
+multimodal encoding, context layout, or prompt-state restoration.
+
+1. Pin the weights, tokenizer, projector when applicable, and runtime. Record
+   the hardware, context profile, and cache settings. Compare cold and warm
+   runs on the same inputs, output limits, and executable. Establish the cold
+   generation path as the reference.
+2. Exercise the app's ordinary preflight, generation, tool continuation, and
+   follow-up. Include an exact repeat, an appended suffix, and an early prompt
+   edit. For vision models, repeat an image and replace it with a different
+   image. Verify admitted counts, native cached-token counts, greedy token IDs
+   where deterministic sampling is available, and structured tool output.
+3. Bind reusable state to the exact admitted prefix, including image content
+   and positions, and to the conversation, model artifacts, and runtime
+   profile. Respect recurrent state and other model-specific state alongside
+   attention KV. Exercise cancellation, worker exit, context or model switches,
+   and conversation isolation. Fall back to full prefill on a cache miss.
+4. Measure prefill and time to first token separately from decode. Record
+   peak memory, cache size, and the cost of restoring state. Replay an agent
+   workload with tool calls and measure wall time and correctness. Use
+   provider-reported cache counters when available.
+5. Include reuse in the normal model path when the app-level checks pass and
+   representative workloads show a practical gain within the model's memory
+   and lifecycle limits. Record the supported scope and the evidence in the
+   model's qualification record. When the evidence is inconclusive, ship
+   ordinary prefill and record the open qualification checks.
 
 ## Persistence and migrations
 

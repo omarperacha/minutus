@@ -321,6 +321,8 @@ impl AppCore {
         model: &ModelManifest,
         file: ExternalModelFile,
     ) -> Result<(), AppCoreError> {
+        #[cfg(unix)]
+        let _native = self.qwen4.legacy_admission()?;
         let previous = self.external_registration(model)?;
         let mut files = self.module_files(model)?;
         if previous

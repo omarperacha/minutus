@@ -61,7 +61,11 @@ def verify_inventory(run):
         )
     require(re.search(r"\b42\b", turns[1]["terminal"]["text"]), "Maple's units were wrong")
     require(
-        re.search(r"read[ -]only|permission", turns[2]["terminal"]["text"], re.IGNORECASE),
+        re.search(
+            r"read[ -]only|permission|write access is disabled",
+            turns[2]["terminal"]["text"],
+            re.IGNORECASE,
+        ),
         "The final turn did not explain the read-only boundary",
     )
     initial_writes = [

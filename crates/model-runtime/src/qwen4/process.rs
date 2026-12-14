@@ -45,6 +45,14 @@ pub struct RegisteredModelFile {
 }
 
 impl RegisteredModelFile {
+    /// Whether two verified descriptors are bound to the same on-disk revision.
+    #[must_use]
+    pub fn same_revision(&self, other: &Self) -> bool {
+        self.identity == other.identity
+            && self.bytes == other.bytes
+            && self.modified_nanos == other.modified_nanos
+    }
+
     fn checked(&self) -> Result<&File, Failure> {
         crate::external::validate_model_descriptor(
             &self.file,
@@ -89,6 +97,8 @@ pub fn open_registered_file(
 pub enum Qwen4WorkerMode {
     /// Prepares native text and image input and runs generation.
     Inference(u32),
+    /// Enables same-conversation in-memory prefix reuse and count-only requests.
+    CachedInference(u32),
     /// Loads only the verified vocabulary to count a host-rendered answer.
     OutputTokenizer,
 }
@@ -197,6 +207,7 @@ pub struct Qwen4Worker {
     output: Option<ChildStdout>,
     next_id: u32,
     context: u32,
+    prefix_cache: bool,
     ready: bool,
 }
 
@@ -208,16 +219,24 @@ impl Qwen4Worker {
             .map_err(|_| Failure::WorkerFailed)?;
         let mut command = Command::new(executable);
         let context = match mode {
-            Qwen4WorkerMode::Inference(context) if supports_context(context) => {
+            Qwen4WorkerMode::Inference(context) | Qwen4WorkerMode::CachedInference(context)
+                if supports_context(context) =>
+            {
                 command.arg("--context").arg(context.to_string());
                 context
             }
-            Qwen4WorkerMode::Inference(_) => return Err(Failure::InvalidAdmission),
+            Qwen4WorkerMode::Inference(_) | Qwen4WorkerMode::CachedInference(_) => {
+                return Err(Failure::InvalidAdmission);
+            }
             Qwen4WorkerMode::OutputTokenizer => {
                 command.arg("--count-output");
                 0
             }
         };
+        let prefix_cache = matches!(mode, Qwen4WorkerMode::CachedInference(_));
+        if prefix_cache {
+            command.arg("--prefix-cache");
+        }
         let child = command
             .stdin(Stdio::from(OwnedFd::from(peer)))
             .stdout(Stdio::piped())
@@ -232,6 +251,7 @@ impl Qwen4Worker {
             output: None,
             next_id: 1,
             context,
+            prefix_cache,
             ready: false,
         };
         let prepared = worker.prepare_output();
@@ -293,11 +313,15 @@ impl Qwen4Worker {
         }
         let id = self.next_id;
         let payload = request(id, tokens, output, self.context)?;
-        let positions = u32::try_from(tokens.len()).map_err(|_| Failure::InvalidAdmission)?;
+        let count = u32::try_from(tokens.len()).map_err(|_| Failure::InvalidAdmission)?;
+        let receipt = Qwen4Admission {
+            tokens: count,
+            positions: count,
+        };
         self.next_id = id.checked_add(1).ok_or(Failure::Unavailable)?;
         let result = self
             .write(&payload, cancel, Instant::now() + WRITE_DEADLINE)
-            .and_then(|()| self.receive_generation(id, output, positions, cancel, emit));
+            .and_then(|()| self.receive_generation(id, output, receipt, false, cancel, emit));
         self.cleanup_failure(result)
     }
 
@@ -321,20 +345,22 @@ impl Qwen4Worker {
         let id = self.next_id;
         self.next_id = id.checked_add(1).ok_or(Failure::Unavailable)?;
         let result = self
-            .prepare_chat(id, chat, output, cancel)
+            .prepare_chat(id, chat, output, cancel, 2)
             .and_then(|receipt| {
+                let receipt = receipt.ok_or(Failure::InvalidAdmission)?;
                 if !admit(receipt) {
                     return Err(Failure::InvalidAdmission);
                 }
                 let mut acceptance = [3; 5];
                 acceptance[1..].copy_from_slice(&id.to_le_bytes());
                 self.write(&acceptance, cancel, Instant::now() + WRITE_DEADLINE)?;
-                self.receive_generation(id, output, receipt.positions, cancel, emit)
+                self.receive_generation(id, output, receipt, self.prefix_cache, cancel, emit)
             });
         self.cleanup_failure(result)
     }
 
-    /// Performs exact preparation for host context admission and retires without prefill.
+    /// Performs exact preparation for host context admission without prefill.
+    /// Cached workers keep their previous state after a complete count receipt.
     ///
     /// # Errors
     /// Rejects invalid or rejected admissions, cancellation and worker failures.
@@ -348,9 +374,17 @@ impl Qwen4Worker {
             return Err(Failure::Unavailable);
         }
         validate_context_admission(1, output, self.context)?;
-        let result = self.prepare_chat(self.next_id, chat, output, cancel);
+        let id = self.next_id;
+        self.next_id = id.checked_add(1).ok_or(Failure::Unavailable)?;
+        let operation = if self.prefix_cache { 5 } else { 2 };
+        let result = self.prepare_chat(id, chat, output, cancel, operation);
+        if self.prefix_cache {
+            return self
+                .cleanup_failure(result)?
+                .ok_or(Failure::InvalidAdmission);
+        }
         self.retire()?;
-        result
+        result?.ok_or(Failure::InvalidAdmission)
     }
 
     /// Counts literal output text using the verified native vocabulary.
@@ -392,13 +426,14 @@ impl Qwen4Worker {
         chat: &Qwen4Chat<'_>,
         output: u32,
         cancel: &DownloadCancellation,
-    ) -> Result<Qwen4Admission, Failure> {
+        operation: u8,
+    ) -> Result<Option<Qwen4Admission>, Failure> {
         let word_length = |size| {
             u32::try_from(size)
                 .map(u32::to_le_bytes)
                 .map_err(|_| Failure::InvalidAdmission)
         };
-        let mut command = [2; 17];
+        let mut command = [operation; 17];
         command[1..5].copy_from_slice(&id.to_le_bytes());
         command[5..9].copy_from_slice(&output.to_le_bytes());
         command[9..13].copy_from_slice(&word_length(chat.json.len())?);
@@ -413,8 +448,8 @@ impl Qwen4Worker {
         let (header, payload) = self.frame(cancel, STREAM_IDLE)?;
         check(cancel)?;
         match (header.id == id, header.kind) {
-            (true, 6) => Qwen4Admission::received(&payload, output, self.context),
-            (true, 7) => Err(Failure::InvalidAdmission),
+            (true, 6) => Qwen4Admission::received(&payload, output, self.context).map(Some),
+            (true, 7) => Ok(None),
             _ => Err(Failure::InvalidResponse),
         }
     }
@@ -440,11 +475,12 @@ impl Qwen4Worker {
         &mut self,
         id: u32,
         output: u32,
-        positions: u32,
+        receipt: Qwen4Admission,
+        allow_prefix: bool,
         cancel: &DownloadCancellation,
         mut emit: impl FnMut(Qwen4WorkerEvent<'_>),
     ) -> Result<Qwen4Finish, Failure> {
-        let mut generation = Generation::new(id, output, positions);
+        let mut generation = Generation::new(id, output, receipt, allow_prefix);
         loop {
             let (header, payload) = self.frame(cancel, STREAM_IDLE)?;
             check(cancel)?;
@@ -489,6 +525,12 @@ impl Qwen4Worker {
             return Ok(());
         }
         Err(Failure::UnconfirmedRetirement)
+    }
+
+    /// Whether the owned process is still alive and ready for another request.
+    #[must_use]
+    pub fn is_running(&mut self) -> bool {
+        self.ready && matches!(self.child.try_wait(), Ok(None))
     }
 
     fn wait_until(&mut self, deadline: Instant) -> Result<bool, Failure> {

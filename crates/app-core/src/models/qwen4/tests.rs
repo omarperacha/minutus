@@ -82,6 +82,7 @@ fn exclusive_residency_and_generation_specific_cancellation_are_enforced()
     *service.active.lock().map_err(|_| "poisoned fixture")? = Some(ActiveRequest {
         id: "current".into(),
         cancel: cancel.clone(),
+        conversation: None,
     });
     assert!(!service.cancel(Some("previous"))?);
     assert!(!cancel.is_cancelled());
@@ -95,6 +96,96 @@ fn exclusive_residency_and_generation_specific_cancellation_are_enforced()
             Qwen4WorkerError::UnconfirmedRetirement
         ))
     ));
+    Ok(())
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn legacy_admission_retires_the_resident_qwen4_process() -> Result<(), Box<dyn Error>> {
+    use model_runtime::qwen4::open_registered_file;
+    use sha2::{Digest, Sha256};
+    use std::{
+        fs,
+        os::unix::fs::{MetadataExt, PermissionsExt},
+        time::UNIX_EPOCH,
+    };
+
+    let fixture = tempfile::tempdir()?;
+    let root = fixture.path().canonicalize()?;
+    let executable = root.join("worker");
+    let body = "#!/bin/sh\n\
+        /bin/dd bs=4 count=1 of=/dev/null 2>/dev/null\n\
+        printf '\\001\\000\\000\\000\\000\\004\\000\\000\\000\\000\\200\\000\\000'\n\
+        read -r unused\n";
+    fs::write(&executable, body)?;
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700))?;
+    let executable = PinnedQwen4Worker::new(executable, format!("{:x}", Sha256::digest(body)))?;
+    let weights = root.join("weights");
+    fs::write(&weights, b"worker pipe fixture")?;
+    let metadata = weights.metadata()?;
+    let modified = metadata
+        .modified()?
+        .duration_since(UNIX_EPOCH)?
+        .as_nanos()
+        .to_string();
+    let identity = format!(
+        "{}:{}:{}:{}",
+        metadata.dev(),
+        metadata.ino(),
+        metadata.ctime(),
+        metadata.ctime_nsec()
+    );
+    let file = || open_registered_file(&weights, metadata.len(), &modified, &identity);
+    let files = [file()?, file()?, file()?, file()?];
+    let cancellation = DownloadCancellation::new();
+    let mut worker = executable.start(
+        &files,
+        &cancellation,
+        Qwen4WorkerMode::CachedInference(32768),
+    )?;
+    assert!(worker.is_running());
+    let app = AppCore::initialize(root.join("app"))?;
+    let key = app
+        .model_catalogue()
+        .models()
+        .iter()
+        .find(|model| model.multipart().is_some())
+        .ok_or("Qwen4 profile not present")?
+        .key()
+        .clone();
+    let conversation = crate::ConversationId("cached".into());
+    *app.qwen4
+        .resident
+        .lock()
+        .map_err(|_| "resident lock poisoned")? = Some(Resident {
+        worker,
+        files,
+        cancellation,
+        key,
+        worker_sha256: executable.sha256().into(),
+        context: 32768,
+        scope: Qwen4CacheScope {
+            conversation,
+            project: crate::ProjectId("project".into()),
+        },
+    });
+    app.qwen4
+        .invalidate_conversation(&crate::ConversationId("other".into()))?;
+    assert!(
+        app.qwen4
+            .resident
+            .lock()
+            .map_err(|_| "resident lock poisoned")?
+            .is_some()
+    );
+    let _legacy = app.qwen4.legacy_admission()?;
+    assert!(
+        app.qwen4
+            .resident
+            .lock()
+            .map_err(|_| "resident lock poisoned")?
+            .is_none()
+    );
     Ok(())
 }
 
@@ -118,7 +209,7 @@ fn native_passes_reuse_the_desktop_lease_and_observe_stop_between_workers()
     let execute = |activity| {
         app.with_active_qwen4_worker(
             &key,
-            ("request", activity),
+            Qwen4Request::isolated("request", activity),
             None,
             Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
             |worker, cancel| worker.generate(&tokens, 1, cancel, |_| {}),
@@ -160,23 +251,23 @@ fn successful_terminal_observes_cancellation_after_worker_retirement() {
     let stop = AtomicBool::new(false);
     let terminal = Ok(Qwen4Finish::EndOfGeneration);
     assert_eq!(
-        complete_retired_request(terminal, &cancel, Some(&stop)),
+        complete_worker_request(terminal, &cancel, Some(&stop)),
         terminal
     );
 
     stop.store(true, Ordering::Release);
     assert_eq!(
-        complete_retired_request(terminal, &cancel, Some(&stop)),
+        complete_worker_request(terminal, &cancel, Some(&stop)),
         Err(Qwen4WorkerError::Cancelled)
     );
     cancel.cancel();
     assert_eq!(
-        complete_retired_request(terminal, &cancel, None),
+        complete_worker_request(terminal, &cancel, None),
         Err(Qwen4WorkerError::Cancelled)
     );
     let parser_error = Err::<Qwen4Finish, _>(Qwen4WorkerError::InvalidResponse);
     assert_eq!(
-        complete_retired_request(parser_error, &cancel, None),
+        complete_worker_request(parser_error, &cancel, None),
         parser_error
     );
 }

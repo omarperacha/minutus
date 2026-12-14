@@ -78,6 +78,8 @@ impl AppCore {
         &self,
         conversation_id: &ConversationId,
     ) -> Result<bool, AppCoreError> {
+        #[cfg(unix)]
+        self.qwen4.invalidate_conversation(conversation_id)?;
         let _operation = self
             .asset_operations
             .lock()

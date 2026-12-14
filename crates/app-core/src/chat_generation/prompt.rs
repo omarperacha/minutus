@@ -172,7 +172,8 @@ fn prepare_provider_prompt(
                 continue_native_prompt(&mut request, identity, asset_ids, continuation)?;
             #[cfg(unix)]
             if binding.adapter() == ModelAdapterKind::Qwen4Native {
-                let prompt = crate::Qwen4Prompt::new(request, scope.activity);
+                let prompt =
+                    crate::Qwen4Prompt::new(request, scope.activity).for_conversation(conversation);
                 let prompt = if scope.answer_recovery_output_limit.is_some() {
                     prompt.for_answer_only_recovery()
                 } else {

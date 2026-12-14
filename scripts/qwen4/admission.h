@@ -16,6 +16,7 @@ struct AdmittedChat {
 };
 
 // The returned chunks are the exact input for prefill. Empty chunks indicate rejection.
-AdmittedChat admit_chat(mtmd_context * projector, uint32_t id, uint32_t output_limit, uint32_t capacity);
+AdmittedChat admit_chat(mtmd_context * projector, uint32_t id, uint32_t output_limit,
+                        uint32_t capacity, bool count_only, bool identify_images);
 
 } // namespace qw4

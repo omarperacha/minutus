@@ -178,6 +178,8 @@ impl AppCore {
             if !self.multipart_setup_supported(model) {
                 return Err(ExternalModelError::Unsupported.into());
             }
+            #[cfg(unix)]
+            let _native = self.qwen4.legacy_admission()?;
             let registration = self.external_registration(model)?;
             self.remove_multipart_downloads(model, registration.as_ref())?;
             if let Some(registration) = registration {

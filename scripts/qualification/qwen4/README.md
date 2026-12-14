@@ -144,3 +144,18 @@ the CSV against the image's known cells and the filesystem receipt. It also
 checks that the read-only turn reports the permission boundary and that the
 directory follow-up uses the reference from the first turn to obtain a fresh
 broker listing.
+
+### Prompt-prefix reuse
+
+The native worker's `--prefix-cache` mode supports count-only chat preparation
+with request opcode 5 and reports restored positions and tokens in prefill
+frame 10. Count-only preparation returns the ordinary admission or rejection
+frame and preserves the cached sequence. A new worker starts cold.
+
+Compare the same structured inputs with and without `--prefix-cache`. Check an
+exact repeat, a suffix change, and a different image at the same position.
+Confirm the cold and warm outputs and termination reason, then disconnect during
+prefill and verify exit. In desktop fixtures, inspect content-free
+`execution_round_completed` records for `providerCachedPromptTokens` and
+`promptEvaluationMs` alongside the verified tool outcomes. The worker reports
+zero cached tokens when a prompt has no eligible checkpoint.

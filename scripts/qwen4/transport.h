@@ -13,7 +13,7 @@ constexpr uint32_t max_report_bytes = 8 * 1024;
 
 enum class Event : uint8_t {
     Ready = 1, Prefill = 2, Prefilled = 3, Token = 4, Terminal = 5, Admitted = 6, Rejected = 7, Counted = 8,
-    PrefillProgress = 9,
+    PrefillProgress = 9, PrefixReused = 10,
 };
 
 class ModelFiles {

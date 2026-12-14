@@ -157,6 +157,8 @@ impl AppCore {
         context_tokens: u32,
         output_tokens: u32,
     ) -> Result<(), AppCoreError> {
+        #[cfg(unix)]
+        let _legacy = self.qwen4.legacy_admission()?;
         validate_inference_limits(context_tokens, output_tokens)?;
         if !model_id.starts_with("imported:") {
             return Err(AppCoreError::InstalledModelNotFound);

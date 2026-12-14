@@ -1,5 +1,6 @@
 // This worker uses four read-only descriptors and its inherited request channel.
 #include "admission.h"
+#include "prefix.h"
 #include "transport.h"
 #include "llama.h"
 #include "mtmd.h"
@@ -42,13 +43,18 @@ Model load_model(const ModelFiles & files, ggml_backend_dev_t * devices, bool vo
     return {llama_model_load_from_splits(paths, 3, parameters), llama_model_free};
 }
 
-void prepare_context(Context & context, llama_model * model, uint32_t required) {
+void prepare_context(Context & context, llama_model * model, uint32_t required, PrefixCache * cache = nullptr) {
     // Match llama.cpp's 256-position alignment. The selected window bounds
     // admission, while the Metal cache only has to cover the accepted request.
     const auto allocated = (required + 255) & ~uint32_t{255};
     if (context && llama_n_ctx(context.get()) == allocated) {
-        llama_memory_clear(llama_get_memory(context.get()), true);
+        if (!cache) {
+            llama_memory_clear(llama_get_memory(context.get()), true);
+        }
         return;
+    }
+    if (cache) {
+        cache->reset();
     }
     context.reset();
     auto settings = llama_context_default_params();
@@ -89,31 +95,49 @@ void prefill_progress(uint32_t id, llama_pos position) {
 }
 
 llama_pos prefill_tokens(llama_context * context, uint32_t id, const llama_token * tokens,
-                         size_t size, llama_pos position, bool logits_last) {
+                         size_t size, llama_pos position, bool logits_last, PrefixCache * cache = nullptr) {
     for (size_t offset = 0; offset < size;) {
         const auto count = static_cast<uint32_t>(std::min<size_t>(batch_tokens, size - offset));
-        evaluate(context, tokens + offset, count, position, logits_last && offset + count == size);
+        const bool final_batch = logits_last && offset + count == size;
+        evaluate(context, tokens + offset, count, position, final_batch);
         offset += count;
         position += static_cast<llama_pos>(count);
         prefill_progress(id, position);
+        if (cache && !final_batch) {
+            cache->save(context, position, logits_last && size - offset <= batch_tokens);
+        }
     }
     return position;
 }
 
 llama_pos evaluate_chat(mtmd_context * projector, llama_context * context, uint32_t id,
-                        const Chunks & chunks) {
+                        const Chunks & chunks, PrefixCache * cache) {
+    const auto reused = cache ? cache->begin(context, PromptPrefix(chunks.get())) : 0;
+    if (cache) {
+        std::array<uint8_t, 8> prefix{};
+        put_u32(prefix.data(), static_cast<uint32_t>(reused));
+        put_u32(prefix.data() + 4, cache->token_count(reused));
+        emit(Event::PrefixReused, id, prefix.data(), prefix.size());
+    }
     llama_pos position = 0;
     const auto count = mtmd_input_chunks_size(chunks.get());
     for (size_t i = 0; i < count; ++i) {
         const auto * chunk = mtmd_input_chunks_get(chunks.get(), i);
         const auto logits_last = i + 1 == count;
+        const auto end = position + mtmd_input_chunk_get_n_pos(chunk);
+        if (end <= reused) {
+            position = end;
+            continue;
+        }
         if (mtmd_input_chunk_get_type(chunk) == MTMD_INPUT_CHUNK_TYPE_TEXT) {
             size_t size = 0;
             const auto * tokens = mtmd_input_chunk_get_tokens_text(chunk, &size);
-            position = prefill_tokens(context, id, tokens, size, position, logits_last);
+            const auto offset = std::max(reused - position, 0);
+            position = prefill_tokens(context, id, tokens + offset, size - offset,
+                                      position + offset, logits_last, cache);
         } else {
             const auto previous = position;
-            if (mtmd_helper_eval_chunk_single(projector, context, chunk, position, 0,
+            if (position < reused || mtmd_helper_eval_chunk_single(projector, context, chunk, position, 0,
                                               batch_tokens, logits_last, &position) != 0
                 || position <= previous) {
                 throw std::runtime_error("native image evaluation failed");
@@ -175,11 +199,13 @@ void ready(uint32_t context_tokens) {
     emit(Event::Ready, 0, capacity.data(), capacity.size());
 }
 
-void serve(llama_model * model, mtmd_context * projector, uint32_t capacity) {
+void serve(llama_model * model, mtmd_context * projector, uint32_t capacity, bool retain_prefix) {
     const auto * vocab = llama_model_get_vocab(model);
     const auto initial_context = std::min(default_context, capacity);
     const auto max_output = capacity >= default_context ? extended_output : default_output;
     Context context(nullptr, llama_free);
+    PrefixCache prefix;
+    auto * cache = retain_prefix ? &prefix : nullptr;
     if (capacity <= default_context) {
         prepare_context(context, model, initial_context);
     }
@@ -188,7 +214,8 @@ void serve(llama_model * model, mtmd_context * projector, uint32_t capacity) {
     uint8_t command;
     while (read_exact(&command, 1, true)) {
         std::array<uint8_t, 8> header{};
-        if ((command != 1 && command != 2) || !read_exact(header.data(), header.size())) {
+        if ((command != 1 && command != 2 && !(retain_prefix && command == 5))
+            || !read_exact(header.data(), header.size())) {
             throw std::runtime_error("invalid worker operation");
         }
         const auto id = read_u32(header.data());
@@ -197,16 +224,17 @@ void serve(llama_model * model, mtmd_context * projector, uint32_t capacity) {
             throw std::runtime_error("invalid native admission");
         }
         previous = id;
-        if (command == 2) {
+        if (command == 2 || command == 5) {
             if (value == 0 || value > max_output) {
                 throw std::runtime_error("invalid chat output allowance");
             }
-            auto chat = admit_chat(projector, id, value, capacity);
+            auto chat = admit_chat(projector, id, value, capacity, command == 5, retain_prefix);
             if (chat.chunks) {
-                prepare_context(context, model, std::max(initial_context, chat.occupied + value));
+                prepare_context(context, model, std::max(initial_context, chat.occupied + value), cache);
                 emit(Event::Prefill, id);
-                const auto position = evaluate_chat(projector, context.get(), id, chat.chunks);
+                const auto position = evaluate_chat(projector, context.get(), id, chat.chunks, cache);
                 chat.chunks.reset();
+                llama_synchronize(context.get());
                 emit(Event::Prefilled, id);
                 generate(context.get(), vocab, id, position, value, chat_sampler(vocab, chat.thinking, value));
             }
@@ -230,6 +258,7 @@ void serve(llama_model * model, mtmd_context * projector, uint32_t capacity) {
             }
             tokens.push_back(static_cast<llama_token>(token));
         }
+        prefix.reset();
         prepare_context(context, model, std::max(initial_context, count + limit));
         emit(Event::Prefill, id);
         const auto position = prefill_tokens(context.get(), id, tokens.data(), tokens.size(), 0, true);
@@ -286,7 +315,8 @@ int main(int argc, char ** argv) {
             return std::printf("%u\n", static_cast<unsigned>(protocol_version)) > 0 ? 0 : 1;
         }
         const bool count_only = argc == 2 && std::string_view(argv[1]) == "--count-output";
-        const auto capacity = argc == 3 && std::string_view(argv[1]) == "--context"
+        const bool retain_prefix = argc == 4 && std::string_view(argv[3]) == "--prefix-cache";
+        const auto capacity = (argc == 3 || retain_prefix) && std::string_view(argv[1]) == "--context"
             ? requested_context(argv[2]) : 0;
         if (capacity == 0 && !count_only) {
             return 1;
@@ -315,7 +345,7 @@ int main(int argc, char ** argv) {
         if (!projector || !mtmd_support_vision(projector.get())) {
             return 1;
         }
-        serve(model.get(), projector.get(), capacity);
+        serve(model.get(), projector.get(), capacity, retain_prefix);
         return 0;
     } catch (const std::exception &) {
         return 1;

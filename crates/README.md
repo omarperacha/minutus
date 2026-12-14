@@ -222,13 +222,20 @@ the generic llama.cpp and Ollama routes continue to reject multipart GGUFs.
 An explicit per-chat switch commits after target startup admission, dropping
 that chat's model-derived checkpoints only when the binding changes.
 
-AppCore resolves a complete registered bundle, opens four read-only descriptors
-and holds exclusive provider residency until the worker is reaped. Existing
-provider calls share an admission lock. The worker receives the descriptors
-through an anonymous socketpair and loads them in the catalogue's exact order.
-The child has no model path arguments. The channel accepts admitted token IDs,
-reports prefill and raw token pieces, and requires an explicit native terminal.
-Chat encoding and output classification live at the model adapter boundary.
+AppCore verifies a complete registered bundle on each pass. The worker receives
+four read-only descriptors through an anonymous socketpair and loads them in
+catalogue order without model path arguments. The channel reports prefill and
+raw token pieces and requires an explicit native terminal. Chat encoding and
+output classification live at the model adapter boundary.
+
+One worker can stay resident between rounds for the same conversation, project,
+context, and verified file revisions. Exact count-only admission uses this
+worker without evaluating or changing the resident prompt. On generation, a
+matching admitted prefix can restore a bounded in-memory recurrent checkpoint
+and retain the corresponding attention and indexer state. Prefix comparison
+includes image content identity and native positions. A miss reevaluates the
+prompt. Active calls hold exclusive provider admission. Switching to another
+cohort requires confirmed exit of the resident worker first.
 
 ### Speech model boundary
 

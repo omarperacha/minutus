@@ -4,6 +4,7 @@
 
 #include "mtmd-helper.h"
 
+#include <CommonCrypto/CommonDigest.h>
 #include <algorithm>
 #include <array>
 #include <stdexcept>
@@ -41,7 +42,7 @@ uint32_t png_word(const uint8_t * bytes) {
         | (uint32_t{bytes[2]} << 8) | bytes[3];
 }
 
-Bitmap read_image(mtmd_context * projector) {
+Bitmap read_image(mtmd_context * projector, bool identify) {
     constexpr std::array<uint8_t, 16> png_header{
         0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n', 0, 0, 0, 13, 'I', 'H', 'D', 'R',
     };
@@ -66,6 +67,17 @@ Bitmap read_image(mtmd_context * projector) {
     if (decoded.video_ctx || !bitmap || mtmd_bitmap_is_audio(bitmap.get())
         || mtmd_bitmap_get_nx(bitmap.get()) != width || mtmd_bitmap_get_ny(bitmap.get()) != height) {
         throw std::invalid_argument("cannot decode normalised PNG");
+    }
+    if (identify) {
+        std::array<uint8_t, CC_SHA256_DIGEST_LENGTH> digest{};
+        CC_SHA256(bytes.data(), static_cast<CC_LONG>(bytes.size()), digest.data());
+        constexpr char hex[] = "0123456789abcdef";
+        std::array<char, 2 * CC_SHA256_DIGEST_LENGTH + 1> id{};
+        for (size_t i = 0; i < digest.size(); ++i) {
+            id[2 * i] = hex[digest[i] >> 4];
+            id[2 * i + 1] = hex[digest[i] & 0xf];
+        }
+        mtmd_bitmap_set_id(bitmap.get(), id.data());
     }
     return bitmap;
 }
@@ -102,7 +114,8 @@ Chunks make_chunks(mtmd_context * projector, const Json & request, const std::ve
 
 } // namespace
 
-AdmittedChat admit_chat(mtmd_context * projector, uint32_t id, uint32_t output_limit, uint32_t capacity) {
+AdmittedChat admit_chat(mtmd_context * projector, uint32_t id, uint32_t output_limit,
+                        uint32_t capacity, bool count_only, bool identify_images) {
     const auto size = read_word();
     const auto image_count = read_word();
     if (size == 0 || size > max_prompt_bytes || image_count > max_images) {
@@ -111,7 +124,7 @@ AdmittedChat admit_chat(mtmd_context * projector, uint32_t id, uint32_t output_l
     const auto request = read_prompt(size);
     std::vector<Bitmap> images;
     for (uint32_t i = 0; i < image_count; ++i) {
-        images.push_back(read_image(projector));
+        images.push_back(read_image(projector, identify_images && !count_only));
     }
     auto chunks = make_chunks(projector, request, images);
     const auto tokens = mtmd_helper_get_n_tokens(chunks.get());
@@ -125,6 +138,9 @@ AdmittedChat admit_chat(mtmd_context * projector, uint32_t id, uint32_t output_l
     put_u32(counts.data(), static_cast<uint32_t>(tokens));
     put_u32(counts.data() + 4, static_cast<uint32_t>(positions));
     emit(Event::Admitted, id, counts.data(), counts.size());
+    if (count_only) {
+        return {};
+    }
 
     // Only this request can consume the admitted chunks. Neither prompt data nor
     // limits can be supplied again when the host accepts the receipt.

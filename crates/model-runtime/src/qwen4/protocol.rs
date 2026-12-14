@@ -68,6 +68,8 @@ impl Qwen4Admission {
 pub enum Qwen4WorkerEvent<'a> {
     /// Native prompt evaluation has begun.
     PrefillStarted,
+    /// Exact prompt-token count restored from the native worker's state.
+    PrefixReused(u32),
     /// Native prompt evaluation has finished.
     PrefillFinished,
     /// Model-emitted token ID and raw piece bytes. A piece can split UTF-8.
@@ -152,7 +154,7 @@ impl Header {
             2 | 3 | 7 => id != 0 && length == 0,
             4 => id != 0 && (4..=MAX_PIECE + 4).contains(&length),
             5 => id != 0 && length == 5,
-            6 => id != 0 && length == 8,
+            6 | 10 => id != 0 && length == 8,
             8 => id == 1 && length == 4,
             9 => id != 0 && length == 4,
             _ => false,
@@ -183,6 +185,9 @@ pub(super) struct Generation {
     limit: u32,
     phase: Phase,
     prompt_positions: u32,
+    prompt_tokens: u32,
+    allow_prefix: bool,
+    prefix_reported: bool,
     prefilled: u32,
     count: u32,
     received: usize,
@@ -190,12 +195,20 @@ pub(super) struct Generation {
 }
 
 impl Generation {
-    pub(super) const fn new(id: u32, limit: u32, prompt_positions: u32) -> Self {
+    pub(super) const fn new(
+        id: u32,
+        limit: u32,
+        prompt: Qwen4Admission,
+        allow_prefix: bool,
+    ) -> Self {
         Self {
             id,
             limit,
             phase: Phase::Waiting,
-            prompt_positions,
+            prompt_positions: prompt.positions,
+            prompt_tokens: prompt.tokens,
+            allow_prefix,
+            prefix_reported: false,
             prefilled: 0,
             count: 0,
             received: 0,
@@ -221,6 +234,21 @@ impl Generation {
                 self.phase = Phase::Prefill;
                 emit(Qwen4WorkerEvent::PrefillStarted);
             }
+            (Phase::Prefill, 10)
+                if self.allow_prefix && !self.prefix_reported && self.prefilled == 0 =>
+            {
+                let positions = word(&payload[..4])?;
+                let tokens = word(&payload[4..])?;
+                if positions >= self.prompt_positions
+                    || tokens >= self.prompt_tokens
+                    || (positions == 0) != (tokens == 0)
+                {
+                    return Err(Failure::InvalidResponse);
+                }
+                self.prefix_reported = true;
+                self.prefilled = positions;
+                emit(Qwen4WorkerEvent::PrefixReused(tokens));
+            }
             (Phase::Prefill, 9) => {
                 let position = word(payload)?;
                 if position <= self.prefilled || position > self.prompt_positions {
@@ -228,7 +256,10 @@ impl Generation {
                 }
                 self.prefilled = position;
             }
-            (Phase::Prefill, 3) if self.prefilled == self.prompt_positions => {
+            (Phase::Prefill, 3)
+                if self.prefilled == self.prompt_positions
+                    && (!self.allow_prefix || self.prefix_reported) =>
+            {
                 self.phase = Phase::Decoding;
                 emit(Qwen4WorkerEvent::PrefillFinished);
             }

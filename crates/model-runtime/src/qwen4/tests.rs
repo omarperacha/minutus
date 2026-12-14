@@ -27,7 +27,15 @@ fn event(kind: u8, id: u32, length: u32) -> Result<Header, Qwen4WorkerError> {
 
 #[test]
 fn native_terminal_is_explicit_and_generation_scoped() -> Result<(), Qwen4WorkerError> {
-    let mut run = Generation::new(1, 2, 5);
+    let mut run = Generation::new(
+        1,
+        2,
+        Qwen4Admission {
+            tokens: 5,
+            positions: 5,
+        },
+        false,
+    );
     let token = [0x24, 0, 0, 0, 0xc3];
     assert_eq!(
         run.accept(event(4, 1, 5)?, &token, |_| {}),
@@ -171,7 +179,15 @@ fn default_output_is_8k_at_32k_and_above() -> Result<(), Box<dyn Error>> {
 
 #[test]
 fn extended_output_stream_requires_its_exact_terminal_count() -> Result<(), Qwen4WorkerError> {
-    let mut generation = Generation::new(1, 8_192, 1);
+    let mut generation = Generation::new(
+        1,
+        8_192,
+        Qwen4Admission {
+            tokens: 1,
+            positions: 1,
+        },
+        false,
+    );
     generation.accept(event(2, 1, 0)?, &[], |_| {})?;
     generation.accept(event(9, 1, 4)?, &1_u32.to_le_bytes(), |_| {})?;
     generation.accept(event(3, 1, 0)?, &[], |_| {})?;
@@ -186,6 +202,41 @@ fn extended_output_stream_requires_its_exact_terminal_count() -> Result<(), Qwen
         generation.accept(event(5, 1, 5)?, &[1, 0, 0x20, 0, 0], |_| {})?,
         Some(Qwen4Finish::OutputLimit)
     );
+    Ok(())
+}
+
+#[test]
+fn cached_prefix_is_reported_once_and_limited_by_exact_admission() -> Result<(), Qwen4WorkerError> {
+    let prompt = Qwen4Admission {
+        tokens: 10,
+        positions: 5,
+    };
+    let mut run = Generation::new(1, 2, prompt, true);
+    run.accept(event(2, 1, 0)?, &[], |_| {})?;
+    let prefix = event(10, 1, 8)?;
+    let report =
+        |positions: u32, tokens: u32| [positions.to_le_bytes(), tokens.to_le_bytes()].concat();
+    for payload in [report(5, 9), report(4, 10), report(0, 1)] {
+        assert_eq!(
+            run.accept(prefix, &payload, |_| {}),
+            Err(Qwen4WorkerError::InvalidResponse)
+        );
+    }
+    let mut observed = false;
+    run.accept(prefix, &report(4, 9), |event| {
+        observed = event == Qwen4WorkerEvent::PrefixReused(9);
+    })?;
+    assert!(observed);
+    assert_eq!(
+        run.accept(prefix, &report(4, 9), |_| {}),
+        Err(Qwen4WorkerError::InvalidResponse)
+    );
+    assert_eq!(
+        run.accept(event(9, 1, 4)?, &4_u32.to_le_bytes(), |_| {}),
+        Err(Qwen4WorkerError::InvalidResponse)
+    );
+    run.accept(event(9, 1, 4)?, &5_u32.to_le_bytes(), |_| {})?;
+    run.accept(event(3, 1, 0)?, &[], |_| {})?;
     Ok(())
 }
 
@@ -288,6 +339,71 @@ fn structured_prefill_waits_for_the_current_admission_receipt() -> Result<(), Bo
         );
         worker.retire()?;
     }
+    Ok(())
+}
+
+#[test]
+fn cached_count_requests_keep_the_pipe_open_and_advance_its_request_id()
+-> Result<(), Box<dyn Error>> {
+    let request = chat_request(vec![PromptContent::Text("Read this once.".into())]);
+    let chat = Qwen4Chat::new(&request, Qwen4Effort::Off, &[])?;
+    let fixture = Fixture::worker(&format!(
+        "#!/bin/sh\n\
+        /bin/dd bs=4 count=1 of=/dev/null 2>/dev/null\n\
+        printf '\\001\\000\\000\\000\\000\\004\\000\\000\\000\\000\\200\\000\\000'\n\
+        operation() {{ /bin/dd bs=1 count=5 2>/dev/null | /usr/bin/od -An -tx1 | /usr/bin/tr -d '[:space:]'; }}\n\
+        discard() {{ /bin/dd bs=1 count={} of=/dev/null 2>/dev/null; }}\n\
+        [ \"$(operation)\" = '0501000000' ] || exit 1\n\
+        discard\n\
+        printf '\\006\\001\\000\\000\\000\\010\\000\\000\\000\\042\\000\\000\\000\\041\\000\\000\\000'\n\
+        [ \"$(operation)\" = '0502000000' ] || exit 1\n\
+        discard\n\
+        printf '\\007\\002\\000\\000\\000\\000\\000\\000\\000'\n\
+        [ \"$(operation)\" = '0203000000' ] || exit 1\n\
+        discard\n\
+        printf '\\006\\003\\000\\000\\000\\010\\000\\000\\000\\042\\000\\000\\000\\041\\000\\000\\000'\n\
+        [ \"$(operation)\" = '0303000000' ] || exit 1\n\
+        printf '\\002\\003\\000\\000\\000\\000\\000\\000\\000'\n\
+        printf '\\012\\003\\000\\000\\000\\010\\000\\000\\000\\040\\000\\000\\000\\041\\000\\000\\000'\n\
+        printf '\\011\\003\\000\\000\\000\\004\\000\\000\\000\\041\\000\\000\\000'\n\
+        printf '\\003\\003\\000\\000\\000\\000\\000\\000\\000'\n\
+        printf '\\005\\003\\000\\000\\000\\005\\000\\000\\000\\000\\000\\000\\000\\000'\n",
+        12 + chat.json.len()
+    ))?;
+    let cancel = DownloadCancellation::new();
+    let mut worker = fixture.pinned.start(
+        &fixture.files()?,
+        &cancel,
+        Qwen4WorkerMode::CachedInference(QWEN4_CONTEXT_TOKENS),
+    )?;
+    let admitted = worker.count_chat(&chat, 8, &cancel)?;
+    assert_eq!(
+        admitted,
+        Qwen4Admission {
+            tokens: 34,
+            positions: 33
+        }
+    );
+    assert_eq!(
+        worker.count_chat(&chat, 8, &cancel),
+        Err(Qwen4WorkerError::InvalidAdmission)
+    );
+    assert!(worker.is_running());
+    let mut reused = None;
+    let finish = worker.generate_chat(
+        &chat,
+        8,
+        &cancel,
+        |receipt| receipt == admitted,
+        |event| {
+            if let Qwen4WorkerEvent::PrefixReused(tokens) = event {
+                reused = Some(tokens);
+            }
+        },
+    )?;
+    assert_eq!(reused, Some(33));
+    assert_eq!(finish, Qwen4Finish::EndOfGeneration);
+    worker.retire()?;
     Ok(())
 }
 

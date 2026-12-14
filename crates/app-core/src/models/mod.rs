@@ -12,6 +12,8 @@ mod selection_tests;
 pub(super) mod tuning;
 #[cfg(unix)]
 pub(super) use qwen4::Qwen4Service;
+#[cfg(unix)]
+pub(crate) use qwen4::{Qwen4CacheScope, Qwen4Request};
 
 #[cfg(test)]
 pub(crate) use lifecycle::{

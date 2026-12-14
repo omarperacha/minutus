@@ -5,6 +5,8 @@ These instructions apply to the entire repository. Read
 architectural or substantial Rust changes. The workspace boundaries documented
 in `crates/README.md` are authoritative. For model-facing tools, orchestration,
 context handling or recovery changes, also read `docs/agent-design.md`.
+For a new local chat model or a runtime revision that changes prompt state,
+follow the prefix-cache qualification protocol in `docs/engineering-house-style.md`.
 
 ## Ownership and structure
 
