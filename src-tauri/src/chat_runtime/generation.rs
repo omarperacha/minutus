@@ -375,11 +375,19 @@ fn execute_chat_generation(
         &mut tool_state,
         settings,
     );
-    let terminal = terminal_after_mutation(
-        terminal,
-        tool_state.answer_recovery.is_some()
-            && tool_state.operation_ledger.workspace_mutation_verified(),
-    );
+    let mutation_applied = tool_state.operation_ledger.workspace_mutation_verified();
+    let terminal = if let Some(answer) = &tool_state.answer_recovery {
+        let terminal = if matches!(terminal, ChatTerminal::Error { .. }) {
+            answer
+                .partial_terminal(mutation_applied)
+                .unwrap_or(terminal)
+        } else {
+            terminal
+        };
+        terminal_after_mutation(terminal, mutation_applied)
+    } else {
+        terminal
+    };
     let terminal = plan_pending::annotate_terminal(terminal, tool_state.plan_pending.as_ref());
     telemetry.finish(core, request_id, conversation, &terminal);
     terminal
@@ -518,7 +526,10 @@ fn execute_chat_generation_inner(
                     &conversation,
                 ));
             match &answer_recovery {
-                Some((binding, limit)) => context.for_answer_only_recovery(binding.clone(), *limit),
+                Some(answer) => context.for_answer_only_recovery(
+                    answer.binding_sha256.clone(),
+                    answer.partial_answer.clone(),
+                ),
                 None => context,
             }
         };
@@ -668,18 +679,10 @@ fn execute_chat_generation_inner(
                 continue;
             }
         };
-        if answer_recovery.is_some()
-            && (!generated.calls.is_empty() || generated.content.trim().is_empty())
+        if let Some(answer) = &answer_recovery
+            && let Err(terminal) = answer.finish(&mut generated)
         {
-            return terminal_error(
-                IpcError {
-                    code: IpcErrorCode::Internal,
-                    message: "The local model could not finish its answer. You can try again."
-                        .to_owned(),
-                    retryable: true,
-                },
-                GenerationFailureCategory::Inference,
-            );
+            return terminal;
         }
         if !generated.calls.is_empty() {
             emit_chat_phase(
@@ -797,7 +800,7 @@ fn execute_chat_generation_inner(
             );
             continue;
         }
-        if tool_state.schedule_answer_recovery(&generated, round) {
+        if tool_state.schedule_answer_recovery(&mut generated, round) {
             #[cfg(debug_assertions)]
             core.record_development_tool_trace(&serde_json::json!({
                 "event":"qwen4_answer_only_recovery","requestId":request_id.0,

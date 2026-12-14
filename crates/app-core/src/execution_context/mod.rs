@@ -463,7 +463,13 @@ pub struct ToolOrchestrationContext {
     phase_directive: Option<ToolPhaseDirective>,
     recovery_diagnostic: Option<ToolRecoveryDiagnostic>,
     active_task_references: Vec<ToolTaskReference>,
-    answer_recovery: Option<(String, u32)>,
+    answer_recovery: Option<AnswerRecovery>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct AnswerRecovery {
+    binding_sha256: String,
+    partial_answer: String,
 }
 
 /// Bounded non-authoritative task state retained by the host across focused rounds.
@@ -721,18 +727,28 @@ impl ToolOrchestrationContext {
         }
     }
 
-    /// Requests one tool-free Qwen4 answer with the binding and ceiling of the prior pass.
+    /// Requests one tool-free Qwen4 answer using the binding of the prior pass.
     #[must_use]
-    pub fn for_answer_only_recovery(mut self, binding_sha256: String, output_tokens: u32) -> Self {
-        self.answer_recovery = Some((binding_sha256, output_tokens));
+    pub fn for_answer_only_recovery(
+        mut self,
+        binding_sha256: String,
+        partial_answer: String,
+    ) -> Self {
+        self.answer_recovery = Some(AnswerRecovery {
+            binding_sha256,
+            partial_answer,
+        });
         self.phase_directive = None;
         self
     }
 
-    pub(crate) fn answer_recovery(&self) -> Option<(&str, u32)> {
-        self.answer_recovery
-            .as_ref()
-            .map(|(binding, limit)| (binding.as_str(), *limit))
+    pub(crate) fn answer_recovery(&self) -> Option<(&str, &str)> {
+        self.answer_recovery.as_ref().map(|recovery| {
+            (
+                recovery.binding_sha256.as_str(),
+                recovery.partial_answer.as_str(),
+            )
+        })
     }
 
     /// Sets the exact host-derived execution state for this round.

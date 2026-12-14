@@ -143,7 +143,6 @@ fn model_round_trace_reports_shape_and_limit_without_model_content() {
         reason: GenerationCompletion::Length,
         image_ids: Vec::new(),
         binding_sha256: "a".repeat(64),
-        output_tokens: 1024,
         timing: RoundTiming::default(),
     };
     let admission = RoundAdmissionTelemetry {
@@ -249,7 +248,6 @@ fn request_telemetry_uses_verified_digest_counts_not_asset_ids() {
         reason: GenerationCompletion::Stop,
         image_ids,
         binding_sha256: "a".repeat(64),
-        output_tokens: 1024,
         timing: RoundTiming::default(),
     };
     telemetry.record_round(&round(vec![ipc_types::AssetId("asset".to_owned())]));

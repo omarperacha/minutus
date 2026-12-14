@@ -80,8 +80,16 @@ fn saved_requests() -> TestResult<(PromptRenderRequest, PromptRenderRequest)> {
     let mut old_conversation = conversation.clone();
     old_conversation.messages =
         focused_phase_messages(&conversation, &old_ids, 0..conversation.messages.len());
-    let old = request(&old_conversation, context(progress.clone()))?;
-    let fixed = request(&conversation, context(progress))?;
+    let old = request(
+        &old_conversation,
+        context(progress.clone()),
+        ModelAdapterKind::QwenNative,
+    )?;
+    let fixed = request(
+        &conversation,
+        context(progress),
+        ModelAdapterKind::QwenNative,
+    )?;
     assert_eq!(old.tools, fixed.tools);
     assert_eq!(old.messages.first(), fixed.messages.first());
     Ok((old, fixed))

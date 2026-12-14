@@ -667,6 +667,13 @@ Read this reference when changing agent behaviour, tools or orchestration; the
   output-limit selector; legacy saved extended-output preferences remain accepted. The host gives the model the
   actual per-round allowance and reserves it during exact prompt admission.
   The native worker enforces the context-dependent ceiling.
+- A length-exhausted Qwen4 round can receive one additional answer-only pass
+  with up to 4,096 generated tokens when no tool call, forecast or required
+  outcome is outstanding. Bind the pass to the same model and context, disable
+  thinking and tools, and reserve its allowance during exact admission. Carry a
+  partial answer as inert assistant history and append the continuation once.
+  Preserve a valid partial reply if the continuation fails. Cancellation still
+  stops the request immediately.
 - Treat private reasoning as capacity spent, not visible progress. Ask the model
   to think only enough to choose and form the next action; do not reward task,
   plan, schema, evidence or argument restatement. Map latency-oriented work to the
@@ -676,9 +683,11 @@ Read this reference when changing agent behaviour, tools or orchestration; the
   effort retain their native overrides.
   Adapters without a hard switch use a supported low directive and retain a
   strict total generation ceiling. Use publisher sampling for the selected mode.
-  Select complete-artefact argument capacity independently of reasoning effort:
-  when an exposed tool accepts bulk file content or table rows, permit the
-  configured product output ceiling, including during repairs. Do not truncate
+  Reserve room for complete artefacts whenever an exposed tool accepts bulk
+  file content or table rows, including during repairs. Qwen4 Quick uses up to
+  4,096 tokens for those rounds and asks the model to put contents directly in
+  the tool arguments after resolving any ambiguity. Other profiles can use the
+  configured product ceiling for bulk arguments. Do not truncate
   whole-artefact calls with a small generic mutation profile. Exact context,
   time, call, output and permission limits still apply; partial calls never run.
 - Do not equate accumulated corrections with semantic ambiguity. Corrections may

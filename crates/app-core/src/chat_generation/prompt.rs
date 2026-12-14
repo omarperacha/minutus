@@ -20,31 +20,32 @@ mod final_answer_tests;
 #[cfg(test)]
 mod tests;
 
+const QWEN4_ANSWER_ONLY_OUTPUT_TOKENS: u32 = 4_096;
+const QWEN4_QUICK_BULK_OUTPUT_TOKENS: u32 = 4_096;
+
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ChatPromptScope<'a> {
     pub(crate) activity: Option<&'a Arc<ChatActivityLease>>,
     pub(crate) cancellation: Option<&'a AtomicBool>,
-    pub(crate) answer_recovery_output_limit: Option<u32>,
+    pub(crate) answer_only_recovery: bool,
 }
 
 impl ChatPromptScope<'_> {
     fn bind_answer_recovery(
         mut self,
-        recovery: Option<(&str, u32)>,
+        recovery: Option<(&str, &str)>,
         binding: &GenerationBinding,
         tools: &[PromptToolDefinition],
-        maximum_output_tokens: u32,
     ) -> Result<Self, AppCoreError> {
-        if let Some((expected, limit)) = recovery {
+        if let Some((expected, _)) = recovery {
             if self.activity.is_none()
                 || !tools.is_empty()
-                || !(2..=maximum_output_tokens).contains(&limit)
                 || binding.adapter() != ModelAdapterKind::Qwen4Native
                 || binding.identity_sha256() != expected
             {
                 return Err(InferenceError::ProfileBindingMismatch.into());
             }
-            self.answer_recovery_output_limit = Some(limit);
+            self.answer_only_recovery = true;
         }
         Ok(self)
     }
@@ -61,13 +62,14 @@ impl ChatPromptScope<'_> {
             ledger,
             profile,
             maximum_output_tokens,
-            self.answer_recovery_output_limit,
+            self.answer_only_recovery,
             (adapter, context_tokens),
         );
-        let strength = self.answer_recovery_output_limit.map_or_else(
-            || provider_reasoning_strength(adapter, profile),
-            |_| ReasoningStrength::Disabled,
-        );
+        let strength = if self.answer_only_recovery {
+            ReasoningStrength::Disabled
+        } else {
+            provider_reasoning_strength(adapter, profile)
+        };
         (budget, final_response, strength)
     }
 }
@@ -100,6 +102,38 @@ fn append_capsule_content(messages: &mut Vec<PromptMessage>, capsule: PromptCont
         _ => messages.push(PromptMessage::User {
             content: vec![capsule],
         }),
+    }
+}
+
+fn append_partial_answer(
+    messages: &mut Vec<PromptMessage>,
+    context: Option<&ToolOrchestrationContext>,
+) {
+    if let Some((_, partial)) = context.and_then(ToolOrchestrationContext::answer_recovery)
+        && !partial.is_empty()
+    {
+        messages.push(PromptMessage::Assistant {
+            reasoning: None,
+            content: vec![PromptContent::Text(partial.to_owned())],
+            tool_calls: Vec::new(),
+        });
+    }
+}
+
+fn append_output_guidance(
+    host_tail: &mut Vec<String>,
+    limit: Option<u32>,
+    quick_qwen4_tools: bool,
+) {
+    if let Some(limit) = limit {
+        let guidance = if quick_qwen4_tools {
+            "Aim to keep private reasoning within 256 tokens. When a tool is needed, emit the call as soon as its arguments are clear. Put artefact contents directly in structured arguments and use reasoning only for decisions or unresolved ambiguities. Once the work is complete, answer directly."
+        } else {
+            "Keep private reasoning brief, do not reproduce long source material, and leave room to emit the required action or answer."
+        };
+        host_tail.push(format!(
+            "\n<generation_output_limit trust=\"host\">This generation has a provider limit of {limit} output tokens total, shared by thinking, answer text and tool calls. The provider stops when the limit is reached. {guidance}</generation_output_limit>"
+        ));
     }
 }
 
@@ -174,7 +208,7 @@ fn prepare_provider_prompt(
             if binding.adapter() == ModelAdapterKind::Qwen4Native {
                 let prompt =
                     crate::Qwen4Prompt::new(request, scope.activity).for_conversation(conversation);
-                let prompt = if scope.answer_recovery_output_limit.is_some() {
+                let prompt = if scope.answer_only_recovery {
                     prompt.for_answer_only_recovery()
                 } else {
                     prompt
@@ -193,7 +227,7 @@ fn selected_round_budget(
     ledger: Option<&ExecutionLedger>,
     execution_profile: ExecutionProfileDecision,
     maximum_output_tokens: u32,
-    answer_recovery_output_limit: Option<u32>,
+    answer_only_recovery: bool,
     selected_profile: (ModelAdapterKind, u32),
 ) -> (ExecutionRoundBudget, u64) {
     let default_final_response = u64::from(maximum_output_tokens)
@@ -201,20 +235,27 @@ fn selected_round_budget(
     let final_response_reserve = ledger.map_or(default_final_response, |ledger| {
         ledger.budgets().final_response_tokens
     });
-    let mut budget = execution_round_budget(
-        execution_profile,
-        maximum_output_tokens,
-        final_response_reserve,
-    );
+    let round_ceiling = if selected_profile.0 == ModelAdapterKind::Qwen4Native
+        && execution_profile.profile == ExecutionProfile::Latency
+        && execution_profile.bulk_arguments
+    {
+        maximum_output_tokens.min(QWEN4_QUICK_BULK_OUTPUT_TOKENS)
+    } else {
+        maximum_output_tokens
+    };
+    let mut budget =
+        execution_round_budget(execution_profile, round_ceiling, final_response_reserve);
+    if answer_only_recovery {
+        budget.output_tokens = QWEN4_ANSWER_ONLY_OUTPUT_TOKENS.min(maximum_output_tokens);
+        budget.reasoning_reserve_tokens = 0;
+        budget.final_answer_output_override = budget.output_tokens > budget.profile_output_tokens;
+        return (budget, u64::from(budget.output_tokens));
+    }
     // More answer/tool capacity must not increase private reasoning at 32k or above.
     if selected_profile.0 == ModelAdapterKind::Qwen4Native && selected_profile.1 >= 32_768 {
         budget.reasoning_reserve_tokens = execution_profile
             .profile
             .reasoning_reserve(maximum_output_tokens.min(4_096));
-    }
-    if let Some(limit) = answer_recovery_output_limit {
-        budget.output_tokens = budget.output_tokens.min(limit);
-        budget.final_answer_output_override = budget.output_tokens > budget.profile_output_tokens;
     }
     (budget, default_final_response)
 }
@@ -534,11 +575,10 @@ impl AppCore {
             orchestration.answer_recovery(),
             profile.binding(),
             &tools,
-            maximum_output_tokens,
         )?;
         // Rebuild from selected evidence without replaying capsules from tool-capable rounds.
-        let continuation = continuation
-            .filter(|value| scope.answer_recovery_output_limit.is_none() && value.has_history());
+        let continuation =
+            continuation.filter(|value| !scope.answer_only_recovery && value.has_history());
         let working = working_context::continuity::prepare(self, conversation)?;
         let prepare = |working: &working_context::WorkingConversation,
                        compact_completed_exchanges,
@@ -718,7 +758,7 @@ impl AppCore {
                 ledger.as_ref().map(ExecutionLedger::budgets),
                 budget.reasoning_reserve_tokens,
                 default_final_response,
-                scope.cancellation,
+                scope,
             )?;
         Ok(PreparedChatGeneration {
             prompt_continuation,
@@ -872,7 +912,7 @@ impl AppCore {
                 "\n<authoritative_execution_ledger trust=\"host\">{encoded}</authoritative_execution_ledger>"
             ));
         }
-        if let Some(orchestration) = orchestration {
+        if let Some(orchestration) = orchestration.as_ref() {
             let tail = orchestration.render_tail();
             if !tail.is_empty() {
                 host_tail.push(format!("\n{tail}"));
@@ -913,13 +953,16 @@ impl AppCore {
                     .to_owned(),
             );
         }
-        if let Some(limit) = output_token_limit {
-            host_tail.push(format!(
-                "\n<generation_output_limit trust=\"host\">This generation has a provider limit of {limit} output tokens total, shared by thinking, answer text and tool calls. The provider stops when the limit is reached. Keep private reasoning brief, do not reproduce long source material, and leave room to emit the required action or answer.</generation_output_limit>"
-            ));
-        }
+        append_output_guidance(
+            &mut host_tail,
+            output_token_limit,
+            adapter == ModelAdapterKind::Qwen4Native
+                && reasoning_strength == ReasoningStrength::Low
+                && !tools.is_empty(),
+        );
         let historical_tool_names = selected_tool_names(&history);
         messages.extend(history);
+        append_partial_answer(&mut messages, orchestration.as_ref());
         append_host_capsule(&mut messages, &host_tail);
         Ok((
             PromptRenderRequest {
@@ -941,20 +984,26 @@ impl AppCore {
     fn admit_chat_prompt(
         &self,
         prompt: &PreparedChatPrompt,
-        scope: (&str, &[AssetId]),
+        request: (&str, &[AssetId]),
         output_tokens: u32,
         profile: &model_runtime::ActiveInferenceProfile,
         ledger_budgets: Option<ExecutionBudgets>,
         reasoning: u64,
         default_final_response: u64,
-        cancellation: Option<&AtomicBool>,
+        scope: ChatPromptScope<'_>,
     ) -> Result<(u64, String, PromptPreparationTiming), AppCoreError> {
         if output_tokens < 2 || output_tokens > profile.output_tokens() {
             return Err(AppCoreError::InvalidInferenceLimits);
         }
-        let (prompt_tokens, rendered_provider_prompt, prompt_preparation_timing) =
-            self.rendered_prompt_admission(prompt, scope, output_tokens, profile, cancellation)?;
-        let images = u64::try_from(scope.1.len())
+        let (prompt_tokens, rendered_provider_prompt, prompt_preparation_timing) = self
+            .rendered_prompt_admission(
+                prompt,
+                request,
+                output_tokens,
+                profile,
+                scope.cancellation,
+            )?;
+        let images = u64::try_from(request.1.len())
             .map_err(|_| ContextAdmissionError::ArithmeticOverflow)?
             .checked_mul(profile.image_tokens().map_or(0_u64, u64::from))
             .ok_or(ContextAdmissionError::ArithmeticOverflow)?;
@@ -967,21 +1016,37 @@ impl AppCore {
             final_response_tokens: default_final_response,
             tool_output_bytes: 0,
         });
-        ContextAdmissionController::new(ContextAdmissionPolicy::new(
-            u64::from(profile.context_tokens()),
-            reasoning,
-        )?)
-        .admit_tool_round(
-            RoundAllowance {
-                remaining,
-                tools_enabled: true,
-            },
-            ContextTokenEstimate {
-                conversation_history: prompt_tokens,
-                images,
-                ..ContextTokenEstimate::default()
-            },
-        )?;
+        let estimate = ContextTokenEstimate {
+            conversation_history: prompt_tokens,
+            images,
+            ..ContextTokenEstimate::default()
+        };
+        let context_window = u64::from(profile.context_tokens());
+        if scope.answer_only_recovery {
+            let required = estimate
+                .input_tokens()?
+                .saturating_add(u64::from(output_tokens));
+            let available = context_window.min(remaining.context_tokens);
+            if required > available {
+                return Err(ContextAdmissionError::ContextLimitExceeded {
+                    required_tokens: required,
+                    available_tokens: available,
+                }
+                .into());
+            }
+        } else {
+            ContextAdmissionController::new(ContextAdmissionPolicy::new(
+                context_window,
+                reasoning,
+            )?)
+            .admit_tool_round(
+                RoundAllowance {
+                    remaining,
+                    tools_enabled: true,
+                },
+                estimate,
+            )?;
+        }
         Ok((
             prompt_tokens,
             rendered_provider_prompt,

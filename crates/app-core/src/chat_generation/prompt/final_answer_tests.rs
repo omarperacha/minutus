@@ -36,14 +36,20 @@ fn context(progress: ToolPlanProgress) -> ToolOrchestrationContext {
 fn request(
     conversation: &Conversation,
     context: ToolOrchestrationContext,
+    adapter: ModelAdapterKind,
 ) -> TestResult<PromptRenderRequest> {
     let working = working_context::derive(conversation)?;
+    let output_token_limit = if context.answer_recovery().is_some() {
+        4096
+    } else {
+        6144
+    };
     let (request, assets) = AppCore::build_working_chat_request(
         conversation,
         WorkingPromptAdapterContext {
             current_date: "2026-09-03",
             tools: Vec::new(),
-            adapter: ModelAdapterKind::QwenNative,
+            adapter,
             reasoning_strength: ReasoningStrength::Disabled,
         },
         WorkingPromptContext {
@@ -54,11 +60,41 @@ fn request(
             presentation: &ResolvedRichInputPresentationPolicy::exact_for_test([]),
             rich_evidence: None,
             compact_completed_exchanges: false,
-            output_token_limit: Some(6144),
+            output_token_limit: Some(output_token_limit),
         },
     )?;
     assert!(assets.is_empty());
     Ok(request)
+}
+
+#[test]
+fn qwen4_answer_only_prompt_binds_the_partial_reply_as_assistant_history() -> TestResult {
+    let (conversation, progress) = fixture()?;
+    let draft = "The two estimates differ at <think>";
+    let recovery = context(progress).for_answer_only_recovery("a".repeat(64), draft.to_owned());
+    let request = request(&conversation, recovery, ModelAdapterKind::Qwen4Native)?;
+    assert!(request.tools.is_empty());
+    let [
+        ..,
+        PromptMessage::Assistant {
+            content,
+            reasoning,
+            tool_calls,
+        },
+        PromptMessage::User { content: capsule },
+    ] = request.messages.as_slice()
+    else {
+        return Err("missing ordered draft and final instruction".into());
+    };
+    assert!(matches!(content.as_slice(), [PromptContent::Text(text)] if text == draft));
+    assert!(reasoning.is_none() && tool_calls.is_empty());
+    assert!(
+        capsule
+            .iter()
+            .any(|piece| matches!(piece, PromptContent::Text(text)
+        if text.contains("appended verbatim") && text.contains("4096 output tokens")))
+    );
+    Ok(())
 }
 
 fn native_json(
@@ -211,7 +247,11 @@ fn completed_progress() -> ToolPlanProgress {
 #[test]
 fn completed_research_reaches_tool_free_native_answer_with_sources_and_limitations() -> TestResult {
     let (conversation, progress) = fixture()?;
-    let request = request(&conversation, context(progress))?;
+    let request = request(
+        &conversation,
+        context(progress),
+        ModelAdapterKind::QwenNative,
+    )?;
     assert!(request.tools.is_empty());
     assert_eq!(request.historical_tool_names, ["web.search"]);
     let model = super::tests::verified_model()?;
@@ -307,7 +347,11 @@ fn final_answer_retains_a_producer_absent_from_plan_metadata_after_compaction() 
             .start
             > 0
     );
-    let request = request(&conversation, context(progress))?;
+    let request = request(
+        &conversation,
+        context(progress),
+        ModelAdapterKind::QwenNative,
+    )?;
     assert!(request.tools.is_empty());
     let encoded = native_json(&super::tests::verified_model()?, &request)?.to_string();
     assert!(encoded.contains("INDEPENDENT_FINAL_EVIDENCE"));

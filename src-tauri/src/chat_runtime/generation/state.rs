@@ -26,13 +26,57 @@ pub(super) struct GenerationToolState {
     pub(super) outcome_recovery_used: bool,
     pub(super) outcome_recovery_attempts: usize,
     pub(super) outcome_recovery_from_length: bool,
-    pub(super) answer_recovery: Option<(String, u32)>,
+    pub(super) answer_recovery: Option<AnswerRecovery>,
     pub(super) post_write_decision_pending: bool,
     pub(super) active_stage_contract: Option<BoundedStageContract>,
     pub(super) bounded_stage_failures: BTreeMap<String, usize>,
     pub(super) recovery: RecoveryCoordinator,
     pub(super) plan_pending: Option<super::plan_pending::PlanPending>,
     pub(super) preplan_result_call_ids: Vec<String>,
+}
+
+#[derive(Clone)]
+pub(super) struct AnswerRecovery {
+    pub(super) binding_sha256: String,
+    pub(super) partial_answer: String,
+    reasoning: String,
+}
+
+impl AnswerRecovery {
+    pub(super) fn finish(&self, generated: &mut ChatGenerationRound) -> Result<(), ChatTerminal> {
+        if !generated.calls.is_empty()
+            || generated.content.trim().is_empty()
+            || generated
+                .content
+                .len()
+                .saturating_add(self.partial_answer.len())
+                > ipc_types::MAX_FINAL_RESPONSE_BYTES
+        {
+            return Err(terminal_error(
+                IpcError {
+                    code: IpcErrorCode::Internal,
+                    message: "The local model could not finish its answer. You can try again."
+                        .to_owned(),
+                    retryable: true,
+                },
+                GenerationFailureCategory::Inference,
+            ));
+        }
+        generated.content.insert_str(0, &self.partial_answer);
+        generated.reasoning.insert_str(0, &self.reasoning);
+        Ok(())
+    }
+
+    pub(super) fn partial_terminal(&self, mutation_applied: bool) -> Option<ChatTerminal> {
+        (!self.partial_answer.is_empty()
+            && self.partial_answer.len() <= ipc_types::MAX_FINAL_RESPONSE_BYTES)
+            .then(|| ChatTerminal::Final {
+                reasoning: (!self.reasoning.is_empty()).then(|| self.reasoning.clone()),
+                text: self.partial_answer.clone(),
+                reason: FinishReason::Length,
+                mutation_applied,
+            })
+    }
 }
 
 pub(super) struct StableExecutionPrefix {
@@ -88,7 +132,7 @@ pub(super) fn longest_common_rendered_prefix(previous: &str, current: &str) -> O
 impl GenerationToolState {
     pub(super) fn schedule_answer_recovery(
         &mut self,
-        generated: &ChatGenerationRound,
+        generated: &mut ChatGenerationRound,
         round: usize,
     ) -> bool {
         if self.answer_recovery.is_some()
@@ -96,11 +140,19 @@ impl GenerationToolState {
             || self.plan_pending.is_some()
             || self.plan_policy.forecast_required()
             || self.plan_policy.requires_outcome_recovery()
-            || !generated.qwen4_answer_exhausted()
+            || !generated.qwen4_answer_hit_limit()
         {
             return false;
         }
-        self.answer_recovery = Some((generated.binding_sha256.clone(), generated.output_tokens));
+        self.answer_recovery = Some(AnswerRecovery {
+            binding_sha256: generated.binding_sha256.clone(),
+            partial_answer: if generated.content.trim().is_empty() {
+                String::new()
+            } else {
+                std::mem::take(&mut generated.content)
+            },
+            reasoning: std::mem::take(&mut generated.reasoning),
+        });
         true
     }
 

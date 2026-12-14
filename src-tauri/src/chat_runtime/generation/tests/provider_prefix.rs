@@ -275,7 +275,6 @@ fn explicit_completed_answer_closes_tools_and_repairs_stale_control() -> Result<
         reason: GenerationCompletion::Stop,
         image_ids: Vec::new(),
         binding_sha256: "a".repeat(64),
-        output_tokens: 1024,
         timing: RoundTiming::default(),
     };
     assert!(matches!(

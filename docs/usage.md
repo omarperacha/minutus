@@ -70,8 +70,13 @@ allowance. Near-limit prompts can require substantially more memory than the
 to an 8,192-token output ceiling per model round at 32k and above, with the
 previous standard reasoning allowances retained. At 16k, the ceiling remains
 4,096 tokens. There is no separate output-limit selector. Effort can set a
-lower allowance for a round. Reasoning, answers and tool calls share the
-allowance, which is reserved from the selected context.
+lower allowance for a round. Quick rounds with tools that carry a whole file or
+table use up to 4,096 tokens. Reasoning, answers and tool calls share the
+round's allowance, which is reserved from the selected context.
+When Qwen4 reaches its limit while answering, Minutus can use one additional
+4,096-token pass to finish the reply. This pass uses the same model and selected
+context, with thinking and tools disabled. Outstanding tool work stays on the
+ordinary recovery path.
 Audio and video input are outside the Qwen4 profile. Qwen4 draft acceleration is
 deferred, so the setup list contains the four ordinary generation files.
 

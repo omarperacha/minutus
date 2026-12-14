@@ -63,8 +63,16 @@ impl ToolOrchestrationContext {
         } else {
             " No project folder currently permits file changes. If the request requires a file change, explain the restriction and mention Project settings > Folder access > Read and write."
         };
+        let continuation = if self
+            .answer_recovery()
+            .is_some_and(|(_, answer)| !answer.is_empty())
+        {
+            " Continue the unfinished assistant answer immediately before this instruction. Emit only the additional answer text. Your output will be appended verbatim, including any leading whitespace it needs."
+        } else {
+            " Write the answer directly from the evidence already present."
+        };
         format!(
-            "<answer_recovery trust=\"host\">Write the answer directly from the evidence already present. No tools are callable in this pass.{access}</answer_recovery>"
+            "<answer_recovery trust=\"host\">No tools are callable in this pass.{access}{continuation}</answer_recovery>"
         )
     }
 

@@ -30,30 +30,32 @@ fn write_result(state: &mut GenerationToolState, id: &str) {
     );
 }
 
-#[test]
-fn qwen4_reasoning_limit_cannot_save_a_blank_final() {
-    let mut round = ChatGenerationRound {
+fn exhausted_qwen4_round(content: &str) -> ChatGenerationRound {
+    ChatGenerationRound {
         adapter: ModelAdapterKind::Qwen4Native,
         activities: Vec::new(),
         reasoning: "Still thinking".to_owned(),
-        content: " \n".to_owned(),
+        content: content.to_owned(),
         calls: Vec::new(),
         reason: GenerationCompletion::Length,
         image_ids: Vec::new(),
         binding_sha256: "a".repeat(64),
-        output_tokens: 1024,
         timing: RoundTiming::default(),
-    };
+    }
+}
+
+#[test]
+fn qwen4_reasoning_limit_cannot_save_a_blank_final() {
+    let mut round = exhausted_qwen4_round(" \n");
     let policy = PlanPolicy::default();
     let mut state = GenerationToolState::default();
     assert!(round.qwen4_answer_exhausted());
-    assert!(!state.schedule_answer_recovery(&round, MAX_CHAT_TOOL_ROUNDS));
-    assert!(state.schedule_answer_recovery(&round, 0));
-    assert_eq!(
-        state.answer_recovery,
-        Some((round.binding_sha256.clone(), round.output_tokens))
-    );
-    assert!(!state.schedule_answer_recovery(&round, 1));
+    assert!(!state.schedule_answer_recovery(&mut round, MAX_CHAT_TOOL_ROUNDS));
+    assert!(state.schedule_answer_recovery(&mut round, 0));
+    assert!(state.answer_recovery.as_ref().is_some_and(|answer| {
+        answer.binding_sha256 == round.binding_sha256 && answer.partial_answer.is_empty()
+    }));
+    assert!(!state.schedule_answer_recovery(&mut round, 1));
     assert!(matches!(
         terminal_without_tool_calls(&mut round, &policy),
         Some(ChatTerminal::Error {
@@ -70,6 +72,43 @@ fn qwen4_reasoning_limit_cannot_save_a_blank_final() {
             ..
         })
     ));
+}
+
+#[test]
+fn qwen4_answer_only_pass_appends_once_and_retains_the_draft_on_invalid_output()
+-> Result<(), IpcError> {
+    let mut round = exhausted_qwen4_round("The answer is");
+    let mut state = GenerationToolState::default();
+    assert!(state.schedule_answer_recovery(&mut round, 0));
+    assert!(round.content.is_empty());
+    assert!(!state.schedule_answer_recovery(&mut round, 1));
+    let answer = state
+        .answer_recovery
+        .as_ref()
+        .ok_or_else(IpcError::internal)?;
+    let mut follow_up = exhausted_qwen4_round(" complete.");
+    follow_up.reason = GenerationCompletion::Stop;
+    follow_up.reasoning.clear();
+    follow_up.calls.push(ParsedToolCall {
+        call_id: "unexpected".to_owned(),
+        recipient: "filesystem.write_text".to_owned(),
+        name: "filesystem.write_text".to_owned(),
+        arguments: BTreeMap::new(),
+    });
+    assert!(matches!(
+        answer.finish(&mut follow_up),
+        Err(ChatTerminal::Error {
+            category: GenerationFailureCategory::Inference,
+            ..
+        })
+    ));
+    assert!(matches!(answer.partial_terminal(false),
+        Some(ChatTerminal::Final { text, reason: FinishReason::Length, .. }) if text == "The answer is"));
+    follow_up.calls.clear();
+    assert!(answer.finish(&mut follow_up).is_ok());
+    assert_eq!(follow_up.content, "The answer is complete.");
+    assert_eq!(follow_up.reasoning, "Still thinking");
+    Ok(())
 }
 
 #[test]
@@ -101,7 +140,6 @@ fn verified_write_allows_model_final_without_fabricating_read_completion() -> Re
         reason: GenerationCompletion::Stop,
         image_ids: Vec::new(),
         binding_sha256: "a".repeat(64),
-        output_tokens: 1024,
         timing: RoundTiming::default(),
     };
     assert!(matches!(
@@ -169,5 +207,6 @@ fn checkpoint_only_cannot_substitute_for_a_verified_write() -> Result<(), IpcErr
     assert!(state.plan_policy.forecast_complete());
     assert!(!state.plan_policy.final_response_ready());
     assert!(state.plan_policy.requires_outcome_recovery());
+    assert!(!state.schedule_answer_recovery(&mut exhausted_qwen4_round("Partial"), 4));
     Ok(())
 }

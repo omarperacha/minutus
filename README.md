@@ -122,9 +122,11 @@ In the chat composer, **Capacity** offers **Small · 16k**, **Default · 32k**,
 Longer prompts need more memory and take longer to process.
 
 At 32k and above, the per-round output ceiling is 8,192 tokens. Reasoning
-allowances retain their previous baseline. Deep effort can use the full output allowance. If Qwen4 hits the
-limit mid-answer in a regular chat, Minutus saves the partial reply and ends
-the turn. Send a follow-up to continue from where it stopped.
+allowances retain their previous baseline. A round with a bulk tool can use the
+full ceiling at Balanced or Deep. Quick bulk-tool rounds use up to 4,096
+tokens. If an eligible Qwen4 answer reaches its limit,
+Minutus can use one extra answer-only pass of up to 4,096 tokens. This pass
+continues any partial reply with thinking and tools disabled.
 
 An M1 Pro with 32 GiB unified memory and macOS 26.7.3 completed near-limit
 synthetic prompts at 64k and 128k. The 256k, 512k and 1M settings passed

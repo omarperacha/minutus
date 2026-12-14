@@ -72,7 +72,7 @@ impl AppCore {
             ledger.as_ref(),
             decision,
             maximum_output,
-            None,
+            false,
             (binding.adapter(), context_tokens),
         );
         #[cfg(unix)]

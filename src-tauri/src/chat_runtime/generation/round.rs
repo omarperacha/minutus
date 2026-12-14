@@ -29,6 +29,22 @@ pub(super) fn execute_chat_generation_round(
 ) -> Result<ChatGenerationRound, ChatTerminal> {
     let mut display = RoundStreamDisplay::new(request_id.clone(), round);
     emit_chat_event(app, &conversation.id, display.reset(sequence));
+    if let Some(answer) = &tool_state.answer_recovery {
+        let mut prefix = answer.partial_answer.as_str();
+        while !prefix.is_empty() {
+            let end = prefix.floor_char_boundary(ipc_types::MAX_GENERATION_DELTA_BYTES);
+            let (text, rest) = prefix.split_at(end);
+            if let Some(event) = display.project(
+                &ModelGenerationEvent::ContentPreviewDelta {
+                    text: text.to_owned(),
+                },
+                sequence,
+            ) {
+                emit_chat_event(app, &conversation.id, event);
+            }
+            prefix = rest;
+        }
+    }
     emit_model_pass_activity(
         app,
         &conversation.id,
@@ -406,7 +422,6 @@ pub(super) fn execute_chat_generation_round(
         reason,
         image_ids: asset_ids,
         binding_sha256: binding.identity_sha256(),
-        output_tokens,
         #[cfg(debug_assertions)]
         timing: RoundTiming {
             preparation: u64::try_from(preparation_ms).unwrap_or(u64::MAX),
