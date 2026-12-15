@@ -756,6 +756,11 @@ Read this reference when changing agent behaviour, tools or orchestration; the
   deferred operation from a completed read whose output was withheld; provide
   bounded later-batch retry guidance without replaying writes or resetting the
   request ceilings.
+- For batches of independent reads, use grant-checked file sizes when estimating
+  exact text-read results. Charge the actual serialised response against the
+  existing retention budget because a file can change after the size check.
+  When repairing a collector item, use the schema selected by its operation and
+  report discovery selectors as alternatives.
 - A batch with exactly one safely repairable malformed call may preserve valid
   siblings only when every call is a known read-only operation and plan admission
   succeeds first. Mutation-bearing, unknown, unsafe or multiply malformed batches

@@ -336,6 +336,31 @@ fn bounded_received_value(value: &serde_json::Value) -> serde_json::Value {
     }
 }
 
+fn operation_variant<'a>(
+    variants: &'a [serde_json::Value],
+    value: &serde_json::Value,
+) -> Option<&'a serde_json::Value> {
+    let operation = value.get("operation")?.as_str()?;
+    let mut selected = None;
+    for variant in variants {
+        let operations = variant
+            .get("properties")?
+            .get("operation")?
+            .get("enum")?
+            .as_array()?;
+        if operations
+            .iter()
+            .any(|entry| entry.as_str() == Some(operation))
+        {
+            if selected.is_some() {
+                return None;
+            }
+            selected = Some(variant);
+        }
+    }
+    selected
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one deterministic schema traversal keeps path selection and supported keywords auditable"
@@ -346,22 +371,32 @@ fn schema_defect(
     path: String,
 ) -> Option<SchemaDefect> {
     if let Some(variants) = schema.get("oneOf").and_then(serde_json::Value::as_array) {
-        let defects = variants
-            .iter()
-            .map(|variant| schema_defect(variant, value, path.clone()))
-            .collect::<Vec<_>>();
-        if defects.iter().all(Option::is_some) {
-            return defects.into_iter().flatten().next();
+        if let Some(variant) = operation_variant(variants, value) {
+            if let Some(defect) = schema_defect(variant, value, path.clone()) {
+                return Some(defect);
+            }
+        } else {
+            let defects = variants
+                .iter()
+                .map(|variant| schema_defect(variant, value, path.clone()))
+                .collect::<Vec<_>>();
+            if defects.iter().all(Option::is_some) {
+                return defects.into_iter().flatten().next();
+            }
         }
     }
-    if let Some(variants) = schema.get("anyOf").and_then(serde_json::Value::as_array) {
-        let defects = variants
+    if let Some(variants) = schema.get("anyOf").and_then(serde_json::Value::as_array)
+        && variants
             .iter()
-            .map(|variant| schema_defect(variant, value, path.clone()))
-            .collect::<Vec<_>>();
-        if defects.iter().all(Option::is_some) {
-            return defects.into_iter().flatten().next();
-        }
+            .all(|variant| schema_defect(variant, value, path.clone()).is_some())
+    {
+        return Some(SchemaDefect {
+            path,
+            expected: format!(
+                "an object satisfying at least one alternative {}",
+                serde_json::Value::Array(variants.clone())
+            ),
+        });
     }
     if let Some(expected) = schema.get("enum").and_then(serde_json::Value::as_array)
         && !expected.contains(value)

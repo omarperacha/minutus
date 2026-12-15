@@ -50,6 +50,7 @@ use super::{
         prepare_invalid_tool_correction, prepare_unknown_tool_correction,
         unknown_tool_call_is_safely_bounded,
     },
+    filesystem::chat_text_read_metadata,
     validation::chat_tool_contract,
 };
 
@@ -113,11 +114,23 @@ pub(crate) fn execute_chat_tool_batch(
         return prepared.iter().map(|_| Err(IpcError::internal())).collect();
     };
     let mut plan = plan_batch(&prepared);
+    let deadline = Instant::now() + Duration::from_millis(limits.max_elapsed_ms());
+    let size_read_results = plan.concurrent_reads && plan.execution_order.len() > 1;
     plan.execution_order = admit_execution_order(
         &plan.execution_order,
-        &prepared,
         limits.max_calls(),
         limits.max_output_bytes(),
+        |index| {
+            if should_stop(cancellation_requested, deadline) {
+                return usize::MAX;
+            }
+            let tool = &prepared[index];
+            let estimate = estimated_output_bytes(&tool.call);
+            if !size_read_results || tool.call.name != "filesystem.read_text" {
+                return estimate;
+            }
+            estimate_text_read_bytes(core, &conversation.project_id, tool).unwrap_or(estimate)
+        },
     );
     let results = execute_plan(
         app,
@@ -128,7 +141,7 @@ pub(crate) fn execute_chat_tool_batch(
         operation_ledger,
         remaining_image_slots,
         cancellation_requested,
-        Duration::from_millis(limits.max_elapsed_ms()),
+        deadline,
     );
     retain_bounded_results(
         &mut events,
@@ -150,9 +163,8 @@ fn execute_plan(
     operation_ledger: &OperationLedger,
     remaining_image_slots: &mut usize,
     cancellation_requested: &std::sync::Arc<AtomicBool>,
-    max_elapsed: Duration,
+    deadline: Instant,
 ) -> Vec<Option<Result<ChatToolExchange, IpcError>>> {
-    let started = Instant::now();
     let mut results = prepared
         .iter()
         .map(|tool| {
@@ -175,7 +187,7 @@ fn execute_plan(
         .collect::<Vec<_>>();
     if plan.concurrent_reads {
         for wave in plan.execution_order.chunks(MAX_PARALLEL_READS) {
-            if should_stop(cancellation_requested, started, max_elapsed) {
+            if should_stop(cancellation_requested, deadline) {
                 break;
             }
             thread::scope(|scope| {
@@ -210,7 +222,7 @@ fn execute_plan(
             if results[*index].is_some() {
                 continue;
             }
-            if should_stop(cancellation_requested, started, max_elapsed) {
+            if should_stop(cancellation_requested, deadline) {
                 break;
             }
             let image_slot_available = *remaining_image_slots > 0;
@@ -356,16 +368,16 @@ fn plan_batch(prepared: &[PreparedChatTool]) -> BatchPlan {
 
 fn admit_execution_order(
     order: &[usize],
-    prepared: &[PreparedChatTool],
     max_calls: usize,
     max_output_bytes: usize,
+    mut estimate_bytes: impl FnMut(usize) -> usize,
 ) -> Vec<usize> {
     let mut output_bytes = 0_usize;
     order
         .iter()
         .copied()
         .filter(|index| {
-            let estimate = estimated_output_bytes(&prepared[*index].call);
+            let estimate = estimate_bytes(*index);
             let admitted = output_bytes
                 .checked_add(estimate)
                 .is_some_and(|total| total <= max_output_bytes);
@@ -569,12 +581,8 @@ fn emit_finish(events: &mut BatchEventSink<'_>, exchange: &ChatToolExchange) {
     );
 }
 
-fn should_stop(
-    cancellation_requested: &AtomicBool,
-    started: Instant,
-    max_elapsed: Duration,
-) -> bool {
-    cancellation_requested.load(Ordering::Acquire) || started.elapsed() >= max_elapsed
+fn should_stop(cancellation_requested: &AtomicBool, deadline: Instant) -> bool {
+    cancellation_requested.load(Ordering::Acquire) || Instant::now() >= deadline
 }
 
 fn equivalence_key(call: &ParsedToolCall) -> String {
@@ -634,6 +642,24 @@ fn estimated_output_bytes(call: &ParsedToolCall) -> usize {
         "web.search" => 32 * 1024,
         _ => usize::MAX,
     }
+}
+
+fn estimate_text_read_bytes(
+    core: &AppCore,
+    project_id: &ipc_types::ProjectId,
+    tool: &PreparedChatTool,
+) -> Option<usize> {
+    let workspace = tool.workspace.as_ref()?;
+    let metadata = chat_text_read_metadata(core, project_id, workspace, &tool.call).ok()?;
+    let bytes = usize::try_from(metadata.byte_size?).ok()?;
+    // JSON escaping costs up to six bytes per input byte. The fixed allowance
+    // covers the result envelope, ID, digest and size. A file may change after
+    // stat, so retention still enforces the exact serialized result budget.
+    let estimate = bytes
+        .saturating_add(metadata.relative_path.len())
+        .saturating_mul(6)
+        .saturating_add(1024);
+    Some(estimate.min(estimated_output_bytes(&tool.call)))
 }
 
 #[cfg(test)]

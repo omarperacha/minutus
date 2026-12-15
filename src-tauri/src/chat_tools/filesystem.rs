@@ -29,11 +29,34 @@ pub(super) fn run_chat_filesystem_tool(
     workspace: &ChatToolWorkspace,
     call: &ParsedToolCall,
 ) -> Result<ExecutedChatTool, IpcError> {
+    let access = workspace_access(core, project_id, workspace)?;
+    run_chat_filesystem_tool_at_root(core, workspace, call, access.path())
+}
+
+pub(super) fn chat_text_read_metadata(
+    core: &AppCore,
+    project_id: &ProjectId,
+    workspace: &ChatToolWorkspace,
+    call: &ParsedToolCall,
+) -> Result<ipc_types::FilesystemMetadata, IpcError> {
+    let access = workspace_access(core, project_id, workspace)?;
+    core.filesystem_stat(
+        &workspace.grant_id,
+        access.path(),
+        required_string_argument(&call.arguments, "path")?,
+    )
+    .map_err(app_core_error)
+}
+
+fn workspace_access(
+    core: &AppCore,
+    project_id: &ProjectId,
+    workspace: &ChatToolWorkspace,
+) -> Result<workspace_bookmark::SecurityScopedWorkspace, IpcError> {
     let bookmark_data = core
         .project_workspace_bookmark_data(project_id, &workspace.grant_id)
         .map_err(app_core_error)?;
-    let access = workspace_bookmark::access(&bookmark_data).map_err(bookmark_access_error)?;
-    run_chat_filesystem_tool_at_root(core, workspace, call, access.path())
+    workspace_bookmark::access(&bookmark_data).map_err(bookmark_access_error)
 }
 
 fn run_chat_filesystem_tool_at_root(

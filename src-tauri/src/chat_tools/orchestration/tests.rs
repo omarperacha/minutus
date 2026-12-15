@@ -30,6 +30,17 @@ fn prepared(id: &str, name: &str, path: &str) -> PreparedChatTool {
     }
 }
 
+fn admit_with_default_estimates(
+    order: &[usize],
+    calls: &[PreparedChatTool],
+    max_calls: usize,
+    max_output_bytes: usize,
+) -> Vec<usize> {
+    admit_execution_order(order, max_calls, max_output_bytes, |index| {
+        estimated_output_bytes(&calls[index].call)
+    })
+}
+
 #[test]
 fn aggregate_reads_are_prioritized_and_independent_reads_share_a_wave() {
     let calls = vec![
@@ -133,10 +144,12 @@ fn web_calls_consume_the_shared_call_and_output_budgets() {
     let plan = plan_batch(&calls);
     assert_eq!(estimated_output_bytes(&calls[0].call), 64 * 1024);
     assert_eq!(
-        admit_execution_order(&plan.execution_order, &calls, 1, 64 * 1024),
+        admit_with_default_estimates(&plan.execution_order, &calls, 1, 64 * 1024),
         vec![0]
     );
-    assert!(admit_execution_order(&plan.execution_order, &calls, 2, 64 * 1024 - 1).is_empty());
+    assert!(
+        admit_with_default_estimates(&plan.execution_order, &calls, 2, 64 * 1024 - 1).is_empty()
+    );
 }
 
 #[test]
@@ -166,10 +179,55 @@ fn call_and_output_budgets_are_applied_before_execution() {
     ];
     let plan = plan_batch(&calls);
     assert_eq!(
-        admit_execution_order(&plan.execution_order, &calls, 2, 132 * 1024),
+        admit_with_default_estimates(&plan.execution_order, &calls, 2, 132 * 1024),
         vec![0, 2]
     );
-    assert!(admit_execution_order(&plan.execution_order, &calls, 8, 4_095).is_empty());
+    assert!(admit_with_default_estimates(&plan.execution_order, &calls, 8, 4_095).is_empty());
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn four_short_workspace_text_reads_fit_the_same_batch() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::TempDir::new()?;
+    let wiki = directory.path().join("wiki");
+    std::fs::create_dir(&wiki)?;
+    let core = AppCore::initialize(directory.path().join("data"))?;
+    let now = "2026-12-15T00:00:00Z";
+    let project = core.create_project("Read scheduling", now)?;
+    let bookmark = crate::workspace_bookmark::create(&wiki).map_err(|()| "workspace bookmark")?;
+    let grant = core.add_project_workspace(&project.id, &wiki, bookmark, now)?;
+    let paths = [
+        "decisions.md",
+        "home.md",
+        "core-loop.md",
+        "scope-targets.md",
+    ];
+    let mut calls = Vec::new();
+    for (path, size) in paths.into_iter().zip([11_574, 5_967, 6_365, 2_185]) {
+        std::fs::write(wiki.join(path), "#".repeat(size))?;
+        let mut read = prepared(path, "filesystem.read_text", path);
+        read.workspace.as_mut().ok_or("workspace missing")?.grant_id = grant.grant_id.clone();
+        calls.push(read);
+    }
+    let plan = plan_batch(&calls);
+    let limit = 2 * 1024 * 1024;
+    assert_eq!(
+        admit_with_default_estimates(&plan.execution_order, &calls, 8, limit),
+        vec![0, 1]
+    );
+    let estimate = |index: usize| {
+        estimate_text_read_bytes(&core, &project.id, &calls[index]).unwrap_or(usize::MAX)
+    };
+    assert_eq!(
+        admit_execution_order(&plan.execution_order, 8, limit, estimate),
+        vec![0, 1, 2, 3]
+    );
+    assert_eq!(
+        admit_execution_order(&plan.execution_order, 2, limit, estimate),
+        vec![0, 1]
+    );
+    assert!(admit_execution_order(&plan.execution_order, 8, 1_024, estimate).is_empty());
+    Ok(())
 }
 
 #[test]
@@ -192,7 +250,7 @@ fn scheduling_deferrals_and_withheld_reads_never_poison_exact_retry() {
         assert!(ledger.reusable_exchange(&retry, None).is_none());
         let plan = plan_batch(std::slice::from_ref(&retry));
         assert_eq!(
-            admit_execution_order(
+            admit_with_default_estimates(
                 &plan.execution_order,
                 std::slice::from_ref(&retry),
                 1,
@@ -303,8 +361,7 @@ fn cancellation_stops_new_waves_and_a_new_batch_never_reuses_stale_state() {
     let cancelled = AtomicBool::new(true);
     assert!(should_stop(
         &cancelled,
-        Instant::now(),
-        Duration::from_secs(1)
+        Instant::now() + Duration::from_secs(1)
     ));
 
     let calls = vec![prepared(
@@ -723,15 +780,17 @@ fn valid_contract_calls_fit_the_batch_budget_and_remain_serial() -> Result<(), I
         assert!(!plan.concurrent_reads, "{name}");
         assert_eq!(estimated_output_bytes(&calls[0].call), estimate);
         assert_eq!(
-            admit_execution_order(&plan.execution_order, &calls, 8, 2 * 1024 * 1024),
+            admit_with_default_estimates(&plan.execution_order, &calls, 8, 2 * 1024 * 1024),
             [0],
             "{name} must fit the default batch"
         );
         assert_eq!(
-            admit_execution_order(&plan.execution_order, &calls, 1, estimate),
+            admit_with_default_estimates(&plan.execution_order, &calls, 1, estimate),
             [0]
         );
-        assert!(admit_execution_order(&plan.execution_order, &calls, 1, estimate - 1).is_empty());
+        assert!(
+            admit_with_default_estimates(&plan.execution_order, &calls, 1, estimate - 1).is_empty()
+        );
     }
     Ok(())
 }

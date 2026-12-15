@@ -408,8 +408,15 @@ fn parse_items(
             _ => return Err(invalid_operation(index)),
         };
         let class = operation.class();
-        if text_count > MAX_TEXT_ITEMS || image_count > MAX_IMAGE_ITEMS {
-            return Err(invalid_arguments());
+        if text_count > MAX_TEXT_ITEMS {
+            return Err(IpcError::invalid_request(format!(
+                "items[{index}] exceeds the limit of {MAX_TEXT_ITEMS} exact text loads per call. Keep the most relevant text items in this call and load the others in a later call if needed"
+            )));
+        }
+        if image_count > MAX_IMAGE_ITEMS {
+            return Err(IpcError::invalid_request(format!(
+                "items[{index}] exceeds the limit of {MAX_IMAGE_ITEMS} exact image load per call. Load other images in later calls if needed"
+            )));
         }
         let (mut query, exact_path) = if operation == EvidenceOperation::FindMatches {
             let scope = match object.get("scope").and_then(serde_json::Value::as_str) {
