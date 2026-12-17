@@ -9,6 +9,7 @@ import { CreateProjectDialog } from "./components/CreateProjectDialog";
 import { ProjectSettings } from "./components/ProjectSettings";
 import { ProjectSidebar } from "./components/ProjectSidebar";
 import type { SkillImportRequest } from "./components/skills/importRequest";
+import { SkillsWorkspace } from "./components/skills/SkillsWorkspace";
 import { SpeechModelSettings } from "./components/SpeechModelSettings";
 import { WebSearchSettings } from "./components/WebSearchSettings";
 import { ReleaseUpdateSettings } from "./components/ReleaseUpdateSettings";
@@ -30,7 +31,6 @@ import type {
   PublicWalletState,
 } from "./generated/ipc";
 
-const SkillsWorkspace = lazy(() => import("./components/skills/SkillsWorkspace").then((module) => ({ default: module.SkillsWorkspace })));
 const ModelFileActions = lazy(() => import("./components/models/ModelFileActions").then((module) => ({ default: module.ModelFileActions })));
 
 type RuntimeStatus = "connecting" | "ready" | "preview";
@@ -474,9 +474,7 @@ export function App() {
         ) : null}
 
         {showSkills ? (
-          <Suspense fallback={<p role="status">Loading skills…</p>}>
-            <SkillsWorkspace request={skillImportRequest} />
-          </Suspense>
+          <SkillsWorkspace request={skillImportRequest} />
         ) : showWallet ? (
           <WalletWorkspace wallet={wallet} onChange={setWallet} />
         ) : showAppSettings ? (

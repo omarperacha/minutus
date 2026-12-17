@@ -44,8 +44,7 @@ function SkillMetadata({ details }: { details: SkillDetails }) {
 }
 
 export function SkillsWorkspace({ request }: { request: SkillImportRequest | null }) {
-  const [installed, setInstalled] = useState<InstalledSkill[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const [installed, setInstalled] = useState<InstalledSkill[] | "loading" | "unavailable">("loading");
   const [url, setUrl] = useState("");
   const [showGitHub, setShowGitHub] = useState(request !== null);
   const [review, setReview] = useState<ReviewState | null>(null);
@@ -53,6 +52,8 @@ export function SkillsWorkspace({ request }: { request: SkillImportRequest | nul
   const [removal, setRemoval] = useState<InstalledSkill | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const loading = installed === "loading";
+  const importDisabled = loading || busy;
   const mounted = useRef(false);
   const operation = useRef(false);
   const pending = useRef<string | null>(null);
@@ -72,10 +73,14 @@ export function SkillsWorkspace({ request }: { request: SkillImportRequest | nul
 
   async function refresh() {
     const version = ++listVersion.current;
-    const skills = await invoke<InstalledSkill[]>("list_skills");
-    if (mounted.current && version === listVersion.current) {
-      setInstalled(skills);
-      setLoaded(true);
+    try {
+      const skills = await invoke<InstalledSkill[]>("list_skills");
+      if (mounted.current && version === listVersion.current) setInstalled(skills);
+    } catch (reason) {
+      if (mounted.current && version === listVersion.current) {
+        setInstalled((current) => current === "loading" ? "unavailable" : current);
+        throw reason;
+      }
     }
   }
 
@@ -120,14 +125,14 @@ export function SkillsWorkspace({ request }: { request: SkillImportRequest | nul
   }, []);
 
   useEffect(() => {
-    if (!request || consumedRequest.current === request) return;
+    if (loading || !request || consumedRequest.current === request) return;
     consumedRequest.current = request;
     if (request.kind === "github") {
       setUrl(request.url);
       void run(() => openGitHub(request.url));
     }
     // The request originates in a user send action and is consumed once.
-  }, [request]);
+  }, [loading, request]);
 
   function importFolder() {
     void run(async () => {
@@ -146,28 +151,27 @@ export function SkillsWorkspace({ request }: { request: SkillImportRequest | nul
   }
 
   return (
-    <section className="model-management skills-workspace" aria-labelledby="skills-title" aria-busy={busy}>
+    <section className="model-management skills-workspace" aria-labelledby="skills-title">
       <header className="model-management-header skills-heading">
         <h1 id="skills-title">Skills</h1>
         <div className="skills-actions">
-          <button type="button" className="secondary-action" disabled={busy} onClick={importFolder}>Import Folder</button>
-          <button type="button" className="secondary-action" disabled={busy} aria-expanded={showGitHub} onClick={() => setShowGitHub(!showGitHub)}>Add from GitHub</button>
+          <button type="button" className="secondary-action" disabled={importDisabled} onClick={importFolder}>Import Folder</button>
+          <button type="button" className="secondary-action" disabled={importDisabled} aria-expanded={showGitHub} onClick={() => setShowGitHub(!showGitHub)}>Add from GitHub</button>
         </div>
       </header>
       {showGitHub ? (
         <form className="app-settings-section app-settings-section-body skills-source-form" onSubmit={(event) => {
           event.preventDefault();
-          if (url.trim()) void run(() => openGitHub(url.trim()));
+          if (!importDisabled && url.trim()) void run(() => openGitHub(url.trim()));
         }}>
           <label htmlFor="skill-source-url">Public GitHub link</label>
           <div className="skills-actions">
-            <input id="skill-source-url" type="url" value={url} maxLength={2048} onChange={(event) => setUrl(event.target.value)} placeholder="https://github.com/owner/repo" required />
-            <button className="secondary-action" type="submit" disabled={busy || !url.trim()}>Find Skills</button>
+            <input id="skill-source-url" type="url" value={url} maxLength={2048} onChange={(event) => setUrl(event.target.value)} placeholder="https://github.com/owner/repo" disabled={importDisabled} required />
+            <button className="secondary-action" type="submit" disabled={importDisabled || !url.trim()}>Find Skills</button>
           </div>
           {request?.kind === "source" ? <p>Enter one GitHub link or choose Import Folder.</p> : null}
         </form>
       ) : null}
-      {busy ? <p className="model-management-subheading phase-note" role="status">Working…</p> : null}
       {error ? <p className="download-error" role="alert">{error}</p> : null}
       {review?.kind === "selection" ? (
         <section className="app-settings-section" aria-labelledby="skill-selection-title">
@@ -223,9 +227,10 @@ export function SkillsWorkspace({ request }: { request: SkillImportRequest | nul
       ) : null}
       <section aria-labelledby="installed-skills-title">
         <header className="model-management-subheading"><h2 id="installed-skills-title">Installed skills</h2></header>
-        <div className="model-management-list">
-          {loaded && installed.length === 0 ? <p className="phase-note">No skills installed.</p> : null}
-          {installed.map((skill) => (
+        {loading || busy ? <p className="phase-note" role="status">{loading ? "Loading skills…" : "Working…"}</p> : null}
+        <div className="model-management-list" aria-busy={importDisabled}>
+          {Array.isArray(installed) && installed.length === 0 && !busy ? <p className="phase-note">No skills installed.</p> : null}
+          {Array.isArray(installed) && installed.map((skill) => (
             <article className="managed-model-card" key={skill.id}>
               <header className="managed-model-heading"><h3>{skill.details.name}</h3></header>
               <div className="managed-model-body"><p>{skill.details.description}</p></div>
