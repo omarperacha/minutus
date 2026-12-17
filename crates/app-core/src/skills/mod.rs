@@ -24,6 +24,8 @@ mod metadata;
 mod script;
 pub use script::PreparedPythonSkillScript;
 mod snapshot;
+mod staging;
+pub use staging::{PythonSkillInputReview, StagedPythonSkillFiles};
 
 #[cfg(test)]
 mod tests;

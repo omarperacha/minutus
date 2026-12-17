@@ -29,6 +29,7 @@ model-runtime.workspace = true
 permissions.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 time.workspace = true
 transaction-policy.workspace = true
 uuid.workspace = true
@@ -46,6 +47,5 @@ getrandom.workspace = true
 zeroize.workspace = true
 image.workspace = true
 reqwest.workspace = true
-tempfile.workspace = true
 tokio.workspace = true
 web-retrieval = { workspace = true, features = ["test-support"] }

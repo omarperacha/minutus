@@ -7,11 +7,13 @@ use super::{
 
 mod filesystem;
 mod operation_gate;
+mod project_read;
 
 #[cfg(test)]
 mod tests;
 
 pub(crate) use operation_gate::WorkspaceOperationGate;
+pub(crate) use project_read::project_read_capability_revision;
 
 impl AppCore {
     pub(crate) fn open_workspace(

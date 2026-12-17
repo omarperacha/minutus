@@ -43,6 +43,166 @@ impl From<&str> for TestFailure {
     }
 }
 
+const NOW: &str = "2026-12-17T12:00:00Z";
+
+#[test]
+fn python_staging_copies_reviewed_bytes_and_rechecks_the_project_grant() -> Result<(), TestFailure>
+{
+    let base = tempfile::tempdir()?;
+    let source = base.path().join("form-helper");
+    let project_root = base.path().join("project");
+    fs::create_dir_all(source.join("scripts"))?;
+    fs::create_dir(&project_root)?;
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: form-helper\ndescription: Help fill forms\n---\nRun scripts/fill.py.\n",
+    )?;
+    fs::write(source.join("scripts/fill.py"), "pass")?;
+    fs::write(project_root.join("input.pdf"), "reviewed document")?;
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        project_root.join("input.pdf"),
+        project_root.join("link.pdf"),
+    )?;
+    let app = AppCore::initialize(base.path().join("app-data"))?;
+    let preview = app.stage_skill_folder(&source)?;
+    app.confirm_skill_install(&preview.review_id, false)?;
+    let project = app.create_project("Python staging", NOW)?;
+    let grant = app.add_project_workspace(&project.id, &project_root, vec![1], NOW)?;
+    let selection = app
+        .skill_requested_in_message("Use the form-helper skill to fill the form.")?
+        .ok_or("missing skill")?;
+    let activity = Arc::new(app.begin_chat_activity()?);
+    let active = app.activate_skill(selection, &activity)?;
+    let review = |paths: &[&str]| {
+        app.review_python_skill_inputs(
+            app.prepare_python_skill_script(&active, "scripts/fill.py", &[])?,
+            &project.id,
+            &grant.grant_id,
+            &project_root,
+            paths,
+        )
+    };
+    assert!(review(&["../input.pdf"]).is_err());
+    assert!(review(&["input.pdf", "input.pdf"]).is_err());
+    #[cfg(unix)]
+    assert!(review(&["link.pdf"]).is_err());
+    let pending = review(&["input.pdf"])?;
+    assert_eq!(
+        pending.inputs().next().map(|(path, size, _)| (path, size)),
+        Some(("input.pdf", 17))
+    );
+    fs::write(project_root.join("input.pdf"), "changed after review")?;
+    let staged = app.stage_confirmed_python_skill_inputs(pending)?;
+    let scratch = staged.root().to_owned();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&scratch)?.permissions().mode() & 0o777, 0o700);
+    }
+    assert_eq!(fs::read(scratch.join("inputs/1"))?, b"reviewed document");
+    assert_eq!(fs::read(scratch.join("skill/scripts/fill.py"))?, b"pass");
+    assert_eq!(
+        fs::read(project_root.join("input.pdf"))?,
+        b"changed after review"
+    );
+    drop(staged);
+    assert!(!scratch.exists());
+
+    let pending = review(&["input.pdf"])?;
+    assert!(app.remove_project_workspace(&project.id, &grant.grant_id, NOW)?);
+    assert!(app.stage_confirmed_python_skill_inputs(pending).is_err());
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "requires a signed Python qualification bundle and the pinned PDF workflow inputs"]
+fn pinned_pdf_through_packaged_python_worker() -> Result<(), TestFailure> {
+    use std::{path::PathBuf, process::Command};
+
+    let environment = |name| {
+        std::env::var_os(name)
+            .map(PathBuf::from)
+            .ok_or("missing qualification path")
+    };
+    let host = environment("MINUTUS_PYTHON_QUALIFICATION_HOST")?;
+    let source = environment("MINUTUS_PYTHON_QUALIFICATION_SKILL")?;
+    let grant_root = environment("MINUTUS_PYTHON_QUALIFICATION_INPUTS")?;
+    let results = environment("MINUTUS_PYTHON_QUALIFICATION_RESULTS")?;
+    let base = tempfile::tempdir()?;
+    let app = AppCore::initialize(base.path().join("app-data"))?;
+    let project = app.create_project("PDF qualification", NOW)?;
+    let grant = app.add_project_workspace(&project.id, &grant_root, vec![1], NOW)?;
+    let preview = app.stage_skill_folder(&source)?;
+    app.confirm_skill_install(&preview.review_id, false)?;
+    let selection = app
+        .skill_requested_in_message("Use the pdf skill to fill the form.")?
+        .ok_or("missing pinned PDF skill")?;
+    let activity = Arc::new(app.begin_chat_activity()?);
+    let active = app.activate_skill(selection, &activity)?;
+    let original = fs::read(grant_root.join("input.pdf"))?;
+    let steps: &[(&str, &[&str])] = &[
+        ("check_fillable_fields.py", &["inputs/1"]),
+        (
+            "extract_form_field_info.py",
+            &["inputs/1", "outputs/fields.json"],
+        ),
+        (
+            "convert_pdf_to_images.py",
+            &["inputs/1", "outputs/original"],
+        ),
+        (
+            "fill_fillable_fields.py",
+            &["inputs/1", "inputs/2", "outputs/filled.pdf"],
+        ),
+        (
+            "convert_pdf_to_images.py",
+            &["outputs/filled.pdf", "outputs/filled"],
+        ),
+    ];
+    let first_path = format!("scripts/{}", steps[0].0);
+    let first_args = ["inputs/1".to_owned()];
+    let review = app.review_python_skill_inputs(
+        app.prepare_python_skill_script(&active, &first_path, &first_args)?,
+        &project.id,
+        &grant.grant_id,
+        &grant_root,
+        &["input.pdf", "values.json"],
+    )?;
+    let staged = app.stage_confirmed_python_skill_inputs(review)?;
+    let scratch = fs::canonicalize(staged.root())?;
+    let output = scratch.join("outputs");
+    fs::create_dir(output.join("original"))?;
+    fs::create_dir(output.join("filled"))?;
+    for (name, args) in steps {
+        let path = format!("scripts/{name}");
+        let arguments = args.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let script = app.prepare_python_skill_script(&active, &path, &arguments)?;
+        let status = Command::new(&host)
+            .arg(&scratch)
+            .arg(format!("skill/{}", script.relative_path()))
+            .args(script.arguments())
+            .status()?;
+        let log = fs::read_to_string(output.join("worker.log")).unwrap_or_default();
+        assert!(status.success(), "{name}: {status}\n{log}");
+        println!("{name}: {log}");
+    }
+    assert_eq!(fs::read(grant_root.join("input.pdf"))?, original);
+    for artifact in [
+        "fields.json",
+        "filled.pdf",
+        "original/page_1.png",
+        "filled/page_1.png",
+    ] {
+        let target = results.join(artifact);
+        let parent = target.parent().ok_or("results path has no parent")?;
+        fs::create_dir_all(parent)?;
+        fs::copy(output.join(artifact), target)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn automatic_offers_respect_policy_at_discovery_and_activation() -> Result<(), TestFailure> {
     let base = tempfile::tempdir()?;

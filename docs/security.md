@@ -78,6 +78,14 @@ snapshot. The skill cannot widen tool permissions or skip existing approvals.
 Minutus keeps the injected instructions and read results out of saved tool
 history and recall. The model's response can contain material from the skill.
 
+The local Python qualification route is separate from chat. It reviews stable
+copies through a project read grant, rechecks that grant and the selected skill
+revision, and stages the copies in a private scratch directory. The signed test
+worker runs Python with a deny-default policy, reads the staged snapshot and
+inputs, and writes under the run's output directory. It uses a fixed local
+qualification toolchain. Desktop chat retains the text-only skill contract
+while packaged worker admission and cleanup for arbitrary scripts are pending.
+
 ## Local machine trust
 
 Minutus assumes a trusted macOS account and operating system. Its Ollama server
