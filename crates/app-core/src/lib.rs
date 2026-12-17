@@ -84,8 +84,6 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 const MAX_PRODUCT_CONTEXT_TOKENS: u32 = 262_144;
 const MAX_PRODUCT_OUTPUT_TOKENS: u32 = 8_192;
 const DEFAULT_CONVERSATION_TITLE: &str = "New conversation";
-#[cfg(test)]
-const RECOMMENDED_MODEL_ID: &str = "qwen/qwen3.8-27b";
 const GLIMMER_OLLAMA_TAG: &str = "zeta/muse-glimmer-30b:4cc57c0f5104-v2";
 
 mod execution_context;
@@ -142,7 +140,7 @@ pub use models::ExternalModelAccess;
 mod shutdown;
 mod skills;
 use models::ollama_service::{OllamaService, OllamaShutdown};
-pub use skills::{ActiveSkill, SkillPrompt, SkillResource};
+pub use skills::{ActiveSkill, SkillOffer, SkillPrompt, SkillResource};
 mod working_context;
 mod workspace;
 

@@ -44,6 +44,60 @@ impl From<&str> for TestFailure {
 }
 
 #[test]
+fn automatic_offers_respect_policy_at_discovery_and_activation() -> Result<(), TestFailure> {
+    let base = tempfile::tempdir()?;
+    let app = AppCore::initialize(base.path().join("data"))?;
+    for (name, policy) in [
+        ("release-summary", "disable-model-invocation: false\n"),
+        ("manual-review", "disable-model-invocation: true\n"),
+    ] {
+        let source = base.path().join(name);
+        fs::create_dir(&source)?;
+        fs::write(
+            source.join("SKILL.md"),
+            format!(
+                "---\nname: {name}\ndescription: PRIVATE DESCRIPTION\n{policy}---\nPRIVATE BODY\n"
+            ),
+        )?;
+        let preview = app.stage_skill_folder(&source)?;
+        app.confirm_skill_install(&preview.review_id, false)?;
+    }
+    let (offers, partial) = app.offered_skills()?;
+    assert!(!partial);
+    let [offer] = offers.as_slice() else {
+        return Err("expected one offered skill".into());
+    };
+    assert_eq!(offer.name, "release-summary");
+    let manual = app
+        .skill_requested_in_message("Use the manual-review skill: Review this.")?
+        .ok_or("missing explicit skill")?;
+    let activity = Arc::new(app.begin_chat_activity()?);
+    assert!(
+        app.activate_model_selected_skill(manual.clone(), &activity)
+            .is_err()
+    );
+    assert!(!app.activate_skill(manual, &activity)?.model_selected());
+    assert!(
+        app.activate_model_selected_skill(offer.selection.clone(), &activity)
+            .is_err()
+    );
+    drop(activity);
+
+    let activity = Arc::new(app.begin_chat_activity()?);
+    let active = app.activate_model_selected_skill(offer.selection.clone(), &activity)?;
+    assert!(active.model_selected());
+    app.set_skill_availability(&offer.selection.id, &offer.selection.revision, true, true)?;
+    assert!(activity.is_cancelled());
+    assert!(app.validate_active_skill(&active).is_err());
+    assert!(app.offered_skills()?.0.is_empty());
+    assert!(
+        app.activate_model_selected_skill(offer.selection.clone(), &activity)
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn explicit_activation_reads_only_reviewed_text_and_expires_with_the_turn()
 -> Result<(), TestFailure> {
     let base = tempfile::tempdir()?;

@@ -12,6 +12,14 @@ Write documentation and user-facing prose in British English. Preserve exact
 commands, API identifiers, file paths, official names, licence texts and quoted
 source material.
 
+## Recommended model and default
+
+Use the recommended chat model as the automatic default when it is installed
+and usable on the current host. Change the recommendation and automatic
+default together and keep them on the same platform preference order. An
+explicit app or project choice takes precedence. Existing chats keep their
+bound model.
+
 ## Core principle: organise around responsibility
 
 Each crate, module, type and function should have one coherent reason to change.

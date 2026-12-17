@@ -11,7 +11,6 @@ import type {
   ChatGenerationAccepted,
   ChatGenerationEvent,
   ChatRequest,
-  InstalledSkill,
   CatalogueModel,
   Conversation,
   ConversationId,
@@ -51,7 +50,6 @@ import type { ActiveChatResponse } from "./chat/generationActivity";
 import { resolveComposerModel } from "./chat/modelSelection";
 import type { ScopedModelSelection } from "./chat/modelSelection";
 import { DictationButton, DictationStatus } from "./chat/ComposerDictation";
-import { ComposerSkillPicker } from "./chat/ComposerSkillPicker";
 import { ComposerSettings } from "./chat/ComposerSettings";
 import { contextTokensForModel, EXTRA_LARGE_CONTEXT_TOKENS, savedContextCapacity, supportsExtendedQwen4Output } from "./models/availability";
 import type { CapacityChoice } from "./models/availability";
@@ -377,11 +375,6 @@ export function ChatWorkspace({
   const [generation, setGeneration] = useState<GenerationState | null>(null);
   const generating = generation !== null && isActive(generation.phase);
   const modelScope = conversation?.id ?? `${projectId}:new`;
-  const [pickedSkill, setPickedSkill] = useState<{ scope: string; skill: InstalledSkill } | null>(null);
-  const selectedSkill = pickedSkill?.scope === modelScope ? pickedSkill.skill : null;
-  useEffect(() => {
-    setPickedSkill((current) => current?.scope === modelScope ? current : null);
-  }, [modelScope]);
   const [savedModel, setSavedModel] = useState<ScopedModelSelection | null>(null);
   const [pickedModel, setPickedModel] = useState<ScopedModelSelection | null>(null);
   const { selection: selectedModel, overridesSaved } = resolveComposerModel(
@@ -761,7 +754,6 @@ export function ChatWorkspace({
       text,
       assetIds: attachments.map(({ receipt }) => receipt.assetId),
       modelSelection: selectedModel,
-      skillSelection: selectedSkill ? { id: selectedSkill.id, revision: selectedSkill.details.revision } : undefined,
       contextTokens: contextTokensForModel(capacity, selectedCatalogue),
       extendedOutput: extendedOutput && supportsExtendedQwen4Output(capacity, selectedCatalogue),
       effort,
@@ -789,7 +781,6 @@ export function ChatWorkspace({
     try {
       const accepted = await invoke<ChatGenerationAccepted>("start_chat_generation", { request });
       acceptedByHost = true;
-      setPickedSkill((current) => current?.scope === modelScope && current.skill === selectedSkill ? null : current);
       if (conversation === null) {
         window.localStorage.setItem(
           `minutus-response-settings:${accepted.conversation.id}`,
@@ -814,7 +805,7 @@ export function ChatWorkspace({
       onConversationChanged(accepted.conversation);
       onHistoryChanged();
     } catch (error) {
-      if (!acceptedByHost && selectedSkill && draftRevision.current === sentDraftRevision
+      if (!acceptedByHost && draftRevision.current === sentDraftRevision
         && activeProjectId.current === projectId && activeConversation.current?.id === conversation?.id) {
         updateDraft(draft);
       }
@@ -1195,14 +1186,7 @@ export function ChatWorkspace({
               next, effort, extendedOutput && supportsExtendedQwen4Output(next, selectedCatalogue),
             )}
             onEffortChange={(next) => updateResponseSettings(capacity, next)}
-          >
-            <ComposerSkillPicker
-              selected={selectedSkill}
-              visible={!hidden}
-              disabled={generating || dictation.active}
-              onSelect={(skill) => setPickedSkill(skill ? { scope: modelScope, skill } : null)}
-            />
-          </ComposerSettings>
+          />
         </div>
         <DictationStatus
           state={dictation.state}

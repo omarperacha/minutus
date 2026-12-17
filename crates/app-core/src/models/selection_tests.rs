@@ -1,5 +1,21 @@
-use super::lifecycle::resolve_new_conversation_selection;
+use super::lifecycle::{decode_default_model, resolve_new_conversation_selection};
 use ipc_types::ModelSelection;
+
+#[test]
+fn legacy_qwen38_default_can_follow_the_recommendation_but_explicit_choices_stay_pinned()
+-> Result<(), Box<dyn std::error::Error>> {
+    let qwen38 = ModelSelection {
+        model_id: "qwen/qwen3.8-27b".into(),
+        model_version: "gguf".into(),
+    };
+    let explicit = serde_json::json!({"explicitModel": qwen38});
+    assert_eq!(
+        decode_default_model(&serde_json::to_string(&qwen38)?)?,
+        None
+    );
+    assert_eq!(decode_default_model(&explicit.to_string())?, Some(qwen38));
+    Ok(())
+}
 
 #[test]
 fn installed_platform_preference_never_overwrites_an_explicit_choice() {

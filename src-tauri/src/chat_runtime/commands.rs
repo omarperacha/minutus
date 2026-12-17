@@ -39,12 +39,15 @@ fn start_chat_generation_blocking(
     request: ChatRequest,
 ) -> Result<ChatGenerationAccepted, IpcError> {
     request.validate()?;
+    let skill_selection = match request.skill_selection {
+        Some(selection) => Some(selection),
+        None => core.skill_requested_in_message(&request.text)?,
+    };
     let started_at = current_timestamp()?;
     let request_id = RequestId(uuid::Uuid::now_v7().to_string());
     let activity = core.begin_chat_activity().map_err(app_core_error)?;
     let chat_activity = control.begin(request_id.clone(), activity)?;
-    let active_skill = match request
-        .skill_selection
+    let active_skill = match skill_selection
         .map(|skill| core.activate_skill(skill, &chat_activity))
         .transpose()
     {

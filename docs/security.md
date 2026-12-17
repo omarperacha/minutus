@@ -70,7 +70,7 @@ transaction. Removal revokes the registered revision and removes its managed
 snapshot. Preview and inspection present instructions as text, with no
 automatic loading of links or assets.
 
-Explicit activation binds a single chat request to the selected enabled
+Activation binds a single chat request to the selected enabled
 revision. Disabling, replacing or removing that revision cancels its active
 request. Minutus passes the instructions to the local model as untrusted data
 and allows only bounded reads of supported text at exact paths in the reviewed

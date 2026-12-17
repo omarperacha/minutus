@@ -107,12 +107,13 @@ Review the instructions, source and any declared requirements before installing.
 Minutus saves a private snapshot. The Skills tab can inspect, disable, replace
 and remove that copy. Replacement preserves your availability settings.
 
-To use an installed skill, choose it under **Skill** in the chat composer.
-The chip shows which skill will apply to your next message. Use its clear
-button to send without the skill. Minutus checks the selected revision when
-you send. During the response, the model can read bundled text references and
-templates as needed. The activity timeline shows the explicit activation and
-its revision. Choose the skill again to use it on another message.
+Describe the task you want done. Minutus offers eligible installed skills to
+the model, which can select a suitable one and read its bundled text references
+and templates as needed. To name a particular skill, start the message with
+“Use the release-summary skill to summarise these notes.” **Only when named in
+chat** reserves a skill for this form of request.
+The activity timeline shows how the skill was selected and which revision was
+used. Activation applies to the current response.
 
 ## Optional features
 

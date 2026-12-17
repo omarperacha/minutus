@@ -27,6 +27,7 @@ function message(error: unknown): string {
 
 function SkillMetadata({ details }: { details: SkillDetails }) {
   const { source } = details;
+  const ignored = details.ignoredFields.filter((field) => field !== "disable-model-invocation");
   return (
     <>
       <p>{details.description}</p>
@@ -37,7 +38,7 @@ function SkillMetadata({ details }: { details: SkillDetails }) {
         {details.license ? <><dt>License</dt><dd>{details.license}</dd></> : null}
         {details.compatibility ? <><dt>Requirements</dt><dd>{details.compatibility}</dd></> : null}
         {details.hasScripts ? <><dt>Scripts</dt><dd>Bundled scripts are currently unavailable to run.</dd></> : null}
-        {details.ignoredFields.length ? <><dt>Ignored settings</dt><dd>{details.ignoredFields.join(", ")}</dd></> : null}
+        {ignored.length ? <><dt>Ignored settings</dt><dd>{ignored.join(", ")}</dd></> : null}
       </dl>
     </>
   );
@@ -198,7 +199,7 @@ export function SkillsWorkspace({ request }: { request: SkillImportRequest | nul
           <div className="app-settings-section-body skills-panel-body">
             <SkillMetadata details={review.value.details} />
             <p>{review.value.details.authorExplicitOnly || review.value.replaces?.explicitOnly
-              ? "Explicit selection only." : "Eligible for model selection when enabled."}</p>
+                ? "Available only when named in chat." : "Eligible for automatic selection when enabled."}</p>
             {review.value.replaces ? <p>This install replaces the current snapshot of {review.value.replaces.details.name} and preserves its settings.</p> : null}
             <pre className="skills-instructions" tabIndex={0} aria-label="Skill instructions">{review.value.instructions}</pre>
           </div>
@@ -236,7 +237,7 @@ export function SkillsWorkspace({ request }: { request: SkillImportRequest | nul
               <div className="managed-model-body"><p>{skill.details.description}</p></div>
               <div className="app-settings-actions skills-settings-actions">
                 <label><input type="checkbox" checked={skill.enabled} disabled={busy} onChange={(event) => change(skill, event.target.checked, skill.explicitOnly)} /> Enabled</label>
-                <label><input type="checkbox" checked={skill.explicitOnly || skill.details.authorExplicitOnly} disabled={busy || skill.details.authorExplicitOnly} onChange={(event) => change(skill, skill.enabled, event.target.checked)} /> Explicit selection only</label>
+                <label><input type="checkbox" checked={skill.explicitOnly || skill.details.authorExplicitOnly} disabled={busy || skill.details.authorExplicitOnly} onChange={(event) => change(skill, skill.enabled, event.target.checked)} /> Only when named in chat</label>
                 <button type="button" className="secondary-action" disabled={busy} onClick={() => void run(async () => {
                   cancelReview();
                   setInspected(await invoke<InspectedSkill>("inspect_skill", { id: skill.id, revision: skill.details.revision }));

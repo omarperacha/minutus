@@ -8,6 +8,7 @@ const MAX_FRONTMATTER: usize = 16 * 1024;
 const MAX_SKILL: usize = 64 * 1024;
 const MAX_EVENTS: usize = 1024;
 const MAX_DEPTH: usize = 8;
+const MAX_IGNORED_FIELDS: usize = 24;
 
 enum Value {
     Text(String),
@@ -133,6 +134,22 @@ fn split_frontmatter(file: &str) -> Result<(&str, &str), IpcError> {
     ))
 }
 
+pub(super) fn may_have_legacy_invocation_policy(details: &SkillDetails) -> bool {
+    details.ignored_fields.len() >= MAX_IGNORED_FIELDS
+        || details
+            .ignored_fields
+            .iter()
+            .any(|field| field == "disable-model-invocation")
+}
+
+fn claude_explicit_only(values: &BTreeMap<String, Value>) -> bool {
+    match values.get("disable-model-invocation") {
+        None => false,
+        Some(Value::Text(value)) => !value.eq_ignore_ascii_case("false"),
+        Some(_) => true,
+    }
+}
+
 pub(super) fn parse(
     file: &[u8],
     codex: Option<&[u8]>,
@@ -208,9 +225,10 @@ fn build_details(
                 .take(80)
                 .collect()
         })
-        .take(24)
+        .take(MAX_IGNORED_FIELDS)
         .collect();
-    let author_explicit_only = codex.is_some_and(|data| codex_controls(data, &mut ignored_fields));
+    let codex_explicit_only = codex.is_some_and(|data| codex_controls(data, &mut ignored_fields));
+    let author_explicit_only = codex_explicit_only || claude_explicit_only(values);
     Ok((
         SkillDetails {
             name,

@@ -40,7 +40,7 @@ fn new_chat_selection_covers_install_and_provider_state_matrix() {
         model_version: "g".to_owned(),
     };
     let qwen = ModelSelection {
-        model_id: RECOMMENDED_MODEL_ID.to_owned(),
+        model_id: "qwen/qwen3.8-27b".to_owned(),
         model_version: "q".to_owned(),
     };
 

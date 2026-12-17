@@ -146,7 +146,7 @@ pub(crate) async fn model_preferences(
     tauri::async_runtime::spawn_blocking(move || {
         Ok(ModelPreferences {
             default_model: core
-                .ensure_installed_default(&current_timestamp()?)
+                .new_default_conversation_model()
                 .map_err(app_core_error)?,
         })
     })
@@ -321,14 +321,11 @@ pub(crate) async fn download_catalogue_model(
         );
         control.finish();
         result
-            .and_then(|installed| {
-                core.ensure_installed_default(&installed_at)?;
-                Ok(ModelInstallReceipt {
-                    model_id,
-                    model_version,
-                    installed_bytes: installed.installed_bytes(),
-                    artifact_ids: installed.artifact_ids().to_vec(),
-                })
+            .map(|installed| ModelInstallReceipt {
+                model_id,
+                model_version,
+                installed_bytes: installed.installed_bytes(),
+                artifact_ids: installed.artifact_ids().to_vec(),
             })
             .map_err(app_core_error)
     })

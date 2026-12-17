@@ -61,12 +61,17 @@ impl ApplicationStore {
     ///
     /// # Errors
     /// Returns a storage error if the check fails.
-    pub fn skill_enabled(&self, id: &str, revision: &str) -> Result<bool, StorageError> {
+    pub fn skill_enabled(
+        &self,
+        id: &str,
+        revision: &str,
+        model_selected: bool,
+    ) -> Result<bool, StorageError> {
         Ok(self
             .connection
             .query_row(
-                "SELECT enabled FROM installed_skills WHERE id = ?1 AND revision = ?2",
-                params![id, revision],
+                "SELECT enabled AND (NOT ?3 OR NOT explicit_only) FROM installed_skills WHERE id = ?1 AND revision = ?2",
+                params![id, revision, model_selected],
                 |row| row.get(0),
             )
             .optional()?

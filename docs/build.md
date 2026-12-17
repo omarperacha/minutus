@@ -25,6 +25,11 @@ terminal sessions and running development servers may retain an older Node;
 select the pinned version and restart those servers. Do not loosen the engine
 check to bypass a version mismatch.
 
+`pnpm tauri:dev` uses the Qwen4 worker and checksum staged in this checkout by
+`python3 scripts/bootstrap.py`. Restart the development app after staging the
+worker. Qwen4 uses the app-managed runtime, so launch without
+`ZETA_DEV_OLLAMA_ADDRESS` when importing or using Qwen4 in development.
+
 ## Run the release build
 
 Install the prerequisites listed in the root README, then run from the checkout:

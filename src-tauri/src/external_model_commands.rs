@@ -1,5 +1,5 @@
 //! Native-selected external model references. No frontend-supplied filesystem paths.
-use crate::{app_core_error, app_state::ModelDownloadControl, current_timestamp};
+use crate::{app_core_error, app_state::ModelDownloadControl};
 use app_core::AppCore;
 use ipc_types::{ExternalModelProgress, IpcError, ModelSelection};
 use std::sync::Arc;
@@ -104,8 +104,6 @@ pub(crate) async fn register_external_model(
             },
         )
         .map_err(app_core_error)?;
-        core.ensure_installed_default(&current_timestamp()?)
-            .map_err(app_core_error)?;
         Ok(true)
     })
     .await
@@ -168,8 +166,6 @@ pub(crate) async fn download_model_module(
             None => core.download_required_multipart_modules(&key, &cancellation, emit),
         }
         .map_err(app_core_error)?;
-        core.ensure_installed_default(&current_timestamp()?)
-            .map_err(app_core_error)?;
         Ok(())
     })
     .await

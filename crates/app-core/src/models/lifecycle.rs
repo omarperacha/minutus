@@ -8,6 +8,18 @@ use crate::{
     ProjectId, Rfc3339, SettingKey, SettingValue, StorageError, fs, restrict_directory_permissions,
 };
 
+pub(super) fn decode_default_model(value: &str) -> Result<Option<ModelSelection>, AppCoreError> {
+    let mut record: serde_json::Value =
+        serde_json::from_str(value).map_err(|_| AppCoreError::InstalledModelInvalid)?;
+    let explicit = record.get_mut("explicitModel").map(serde_json::Value::take);
+    let is_explicit = explicit.is_some();
+    let selection: ModelSelection = serde_json::from_value(explicit.unwrap_or(record))
+        .map_err(|_| AppCoreError::InstalledModelInvalid)?;
+    // Older releases saved their automatic Qwen3.8 default in the same shape
+    // as a user choice. New user choices record their origin explicitly.
+    Ok((is_explicit || selection.model_id != "qwen/qwen3.8-27b").then_some(selection))
+}
+
 impl AppCore {
     /// Fully verifies and loads one installed catalogue model.
     ///
@@ -356,7 +368,7 @@ impl AppCore {
         Ok(model)
     }
 
-    /// Returns the default model assigned only when a new chat is created.
+    /// Returns the saved choice for new chats, if the user chose one.
     ///
     /// # Errors
     ///
@@ -367,11 +379,7 @@ impl AppCore {
         else {
             return Ok(None);
         };
-        value
-            .map(|value| {
-                serde_json::from_str(&value).map_err(|_| AppCoreError::InstalledModelInvalid)
-            })
-            .transpose()
+        value.as_deref().map_or(Ok(None), decode_default_model)
     }
 
     /// Persists a completely installed catalogue release as the new-chat default.
@@ -385,8 +393,7 @@ impl AppCore {
         updated_at: &str,
     ) -> Result<(), AppCoreError> {
         self.validated_chat_selection(selection)?;
-        let encoded =
-            serde_json::to_string(selection).map_err(|_| AppCoreError::InstalledModelInvalid)?;
+        let encoded = serde_json::json!({ "explicitModel": selection }).to_string();
         self.with_storage(|storage| {
             storage.set_setting(&SettingValue::SelectedModel(Some(encoded)), updated_at)
         })
@@ -436,54 +443,12 @@ impl AppCore {
         self.with_storage(|storage| storage.set_project_model(project_id, selection, updated_at))
     }
 
-    /// Persists the platform-preferred installed model, or the sole installed model,
-    /// when the user has not selected one yet.
+    /// Resolves the app-wide default for a new chat. Automatic defaults follow
+    /// the platform's recommendation order as models become available.
     ///
     /// # Errors
     ///
     /// Returns an error when installation state or settings persistence fails.
-    pub fn ensure_installed_default(
-        &self,
-        updated_at: &str,
-    ) -> Result<Option<ModelSelection>, AppCoreError> {
-        let configured = self.default_model()?;
-        if let Some(selection) = &configured
-            && self.model_catalogue.models().iter().any(|model| {
-                model.key().id() == selection.model_id
-                    && model.key().version() == selection.model_version
-                    && self.catalogue_chat_supported(model)
-            })
-        {
-            return Ok(configured);
-        }
-        let mut installed = Vec::new();
-        for model in self
-            .model_catalogue
-            .models()
-            .iter()
-            .filter(|model| self.catalogue_chat_supported(model))
-        {
-            if self.catalogue_model_installed(model.key())? {
-                installed.push((
-                    ModelSelection {
-                        model_id: model.key().id().to_owned(),
-                        model_version: model.key().version().to_owned(),
-                    },
-                    true,
-                ));
-            }
-        }
-        let Some(selection) = resolve_new_conversation_selection(None, &installed) else {
-            return Ok(None);
-        };
-        // An unavailable experimental preference stays saved for experimental
-        // mode; normal mode reports the effective installed default instead.
-        if configured.is_none() {
-            self.set_default_model(&selection, updated_at)?;
-        }
-        Ok(Some(selection))
-    }
-
     /// Loads the exact release currently bound to a chat.
     ///
     /// # Errors
@@ -571,9 +536,12 @@ impl AppCore {
         self.resolve_new_conversation_model(preferred.as_ref())
     }
 
-    pub(crate) fn new_default_conversation_model(
-        &self,
-    ) -> Result<Option<ModelSelection>, AppCoreError> {
+    /// Resolves the app-wide default for a new chat using the saved choice or
+    /// the platform's order of installed recommendations.
+    ///
+    /// # Errors
+    /// Returns an error when installation state or preferences cannot be read.
+    pub fn new_default_conversation_model(&self) -> Result<Option<ModelSelection>, AppCoreError> {
         let preferred = self.default_model()?;
         self.resolve_new_conversation_model(preferred.as_ref())
     }

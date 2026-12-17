@@ -16,6 +16,8 @@ use crate::AppCore;
 
 mod activation;
 pub use activation::{ActiveSkill, SkillPrompt, SkillResource};
+mod discovery;
+pub use discovery::SkillOffer;
 mod folder;
 mod github;
 mod metadata;
@@ -66,9 +68,23 @@ impl AppCore {
     /// # Errors
     /// Returns a sanitized storage error on failure.
     pub fn list_skills(&self) -> Result<Vec<InstalledSkill>, IpcError> {
-        self.skill_store()?
+        let mut installed = self
+            .skill_store()?
             .installed_skills()
-            .map_err(|_| IpcError::internal())
+            .map_err(|_| IpcError::internal())?;
+        for skill in &mut installed {
+            if !skill.details.author_explicit_only
+                && metadata::may_have_legacy_invocation_policy(&skill.details)
+            {
+                // Older registry rows treated the Claude control as an ignored field.
+                skill.details.author_explicit_only = self
+                    .read_skill_snapshot(&skill.id, &skill.details.revision)
+                    .map_or(true, |(verified, _, _)| {
+                        verified.details.author_explicit_only
+                    });
+            }
+        }
+        Ok(installed)
     }
 
     /// Stages a skill selected by the native folder picker.
@@ -274,7 +290,7 @@ impl AppCore {
         id: &str,
         expected_revision: &str,
     ) -> Result<(InstalledSkill, snapshot::Snapshot, String), IpcError> {
-        let (installed, bytes) = self
+        let (mut installed, bytes) = self
             .skill_store()?
             .installed_skill_snapshot(id)
             .map_err(|_| IpcError::internal())?
@@ -293,6 +309,11 @@ impl AppCore {
             &installed.details.name,
             expected_revision.into(),
         )?;
+        if metadata::may_have_legacy_invocation_policy(&installed.details)
+            && details.author_explicit_only
+        {
+            installed.details.author_explicit_only = true;
+        }
         if details != installed.details {
             return Err(IpcError::internal());
         }
@@ -322,7 +343,9 @@ impl AppCore {
         {
             return Err(stale());
         }
-        if !enabled && let Some(active) = active.as_ref() {
+        if let Some(active) = active.as_ref()
+            && (!enabled || (explicit_only && active.model_selected()))
+        {
             active.revoke(id, revision);
         }
         Ok(())

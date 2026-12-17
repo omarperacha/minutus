@@ -296,7 +296,7 @@ Read this reference when changing agent behaviour, tools or orchestration; the
 
 ## Discovery and request binding
 
-- An explicit skill is bound to one foreground request and one verified enabled
+- A skill is bound to one foreground request and one verified enabled
   snapshot revision. The provider receives literal skill data with the current
   user prompt, outside the host authority capsule. A phase-local operation can
   read supported bundled text on demand. Instructions and cumulative resources
@@ -304,6 +304,13 @@ Read this reference when changing agent behaviour, tools or orchestration; the
   data and the read exchange live in request memory. Saved activity identifies
   the activation and revision. Revocation stops the active request, and the
   ordinary tool approvals apply throughout.
+- The first tool-capable pass can offer a bounded catalogue with canonical
+  names and request-local IDs. It excludes unavailable and explicit-only
+  skills, and author descriptions stay in library review. Selection is a
+  standalone operation before planning and is validated against the offered
+  revision and current invocation policy. A leading explicit user invocation
+  takes precedence. A rejected or oversized model selection can fall back to
+  an ordinary response.
 
 - Interpret relevant-tool exposure as a bounded credible option set, not a
   single predicted happy path. Keep recovery controls such as semantic-plan
