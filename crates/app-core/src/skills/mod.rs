@@ -17,7 +17,7 @@ use crate::AppCore;
 mod activation;
 pub use activation::{ActiveSkill, SkillPrompt, SkillResource};
 mod discovery;
-pub use discovery::SkillOffer;
+pub use discovery::{SkillCataloguePrompt, SkillOffer};
 mod folder;
 mod github;
 mod metadata;

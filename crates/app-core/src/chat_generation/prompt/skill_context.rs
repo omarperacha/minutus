@@ -12,9 +12,9 @@ type SkillTokenScope<'a> = (&'a str, Option<&'a ChatActivityLease>, &'a Conversa
 
 pub(super) fn append_to_current_user(
     history: &mut [PromptMessage],
-    skill: Option<&SkillPrompt>,
+    text: Option<String>,
 ) -> Result<(), AppCoreError> {
-    let Some(skill) = skill else {
+    let Some(text) = text else {
         return Ok(());
     };
     let Some(content) = history.iter_mut().rev().find_map(|message| match message {
@@ -25,7 +25,7 @@ pub(super) fn append_to_current_user(
     };
     // This is provider data attached to the current user prompt copy, outside
     // the host authority capsule. It can never enter durable history or recall.
-    content.push(PromptContent::Text(skill.render()));
+    content.push(PromptContent::Text(text));
     Ok(())
 }
 
@@ -207,7 +207,7 @@ mod tests {
         );
         for _ in 0..2 {
             request.messages.clone_from(&history);
-            append_to_current_user(&mut request.messages, Some(&skill))?;
+            append_to_current_user(&mut request.messages, Some(skill.render()))?;
             assert_eq!(&request.messages[..2], &history[..2]);
             let rendered = render_model_prompt(ModelAdapterKind::GlimmerAtem, &request)?;
             assert_eq!(rendered.matches("Skill marker").count(), 1);

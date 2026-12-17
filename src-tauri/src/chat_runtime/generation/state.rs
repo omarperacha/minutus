@@ -267,6 +267,7 @@ impl GenerationToolState {
         projected_image_count: usize,
         execution_profile: ExecutionProfileDecision,
         answer_recovery: bool,
+        skill_correction: Option<super::skills::ActivationCorrection>,
     ) -> Result<(), ChatTerminal> {
         let fingerprint = serde_json::json!({
             "planRevision": self.plan_policy.revision(),
@@ -281,6 +282,10 @@ impl GenerationToolState {
             "lengthRecovery": self.outcome_recovery_from_length,
             "answerOnlyRecovery": answer_recovery,
             "boundedStage": self.active_stage_contract.as_ref().map(BoundedStageContract::operation),
+            // Skill evidence stays in turn memory. Count admitted resources and
+            // distinguish host corrections without fingerprinting their contents.
+            "skillState": self.skill.as_ref().map(super::skills::SkillTurn::admission_state),
+            "skillCorrection": skill_correction.map(super::skills::ActivationCorrection::diagnostic_name),
         })
         .to_string();
         match self.recovery.admit_inference(fingerprint) {

@@ -962,7 +962,7 @@ impl AppCore {
             .collect::<Result<Vec<_>, AppCoreError>>()?;
         skill_context::append_to_current_user(
             &mut history,
-            orchestration.and_then(ToolOrchestrationContext::skill_prompt),
+            orchestration.and_then(ToolOrchestrationContext::skill_user_data),
         )?;
         if let Some(summary) = summary {
             messages.push(PromptMessage::User {

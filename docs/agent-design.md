@@ -304,13 +304,18 @@ Read this reference when changing agent behaviour, tools or orchestration; the
   data and the read exchange live in request memory. Saved activity identifies
   the activation and revision. Revocation stops the active request, and the
   ordinary tool approvals apply throughout.
-- The first tool-capable pass can offer a bounded catalogue with canonical
-  names and request-local IDs. It excludes unavailable and explicit-only
-  skills, and author descriptions stay in library review. Selection is a
-  standalone operation before planning and is validated against the offered
-  revision and current invocation policy. A leading explicit user invocation
-  takes precedence. A rejected or oversized model selection can fall back to
-  an ordinary response.
+- Inference recovery recognises newly admitted bundled skill text and host
+  activation corrections as changes to the request. Repeated reads and
+  unchanged corrections do not reset the no-progress guard. Development
+  telemetry records skill operation outcomes without arguments or skill content.
+- The first tool-capable pass can offer canonical names and short publisher
+  descriptions as untrusted data in the current user prompt. The catalogue
+  excludes unavailable and explicit-only skills. Selection is a standalone
+  operation before planning. The host resolves the offered name to an exact
+  revision and checks its current invocation policy. A malformed request gets
+  one correction while sibling calls remain undispatched. A leading explicit
+  user invocation takes precedence. An unavailable or oversized selection can
+  fall back to an ordinary response.
 
 - Interpret relevant-tool exposure as a bounded credible option set, not a
   single predicted happy path. Keep recovery controls such as semantic-plan

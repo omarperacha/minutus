@@ -462,6 +462,7 @@ fn execute_chat_generation_inner(
     } else {
         None
     };
+    let mut next_skill_correction = None;
     let mut provider_prefix = ProviderPromptPrefixTracker::default();
     for round in 0..=MAX_CHAT_TOOL_ROUNDS {
         let answer_recovery = tool_state.answer_recovery.clone();
@@ -495,14 +496,18 @@ fn execute_chat_generation_inner(
         {
             return terminal;
         }
-        let offered_skills = skill_catalogue.as_ref().filter(|_| round == 0);
-        if answer_recovery.is_none() && !tool_state.plan_policy.final_response_ready() {
-            if tool_state.skill.is_some() {
-                tools.push(skills::resource_tool());
-            } else if let Some(catalogue) = offered_skills {
-                tools.push(catalogue.tool());
-            }
+        let skill_correction = next_skill_correction.take();
+        let skill_round =
+            answer_recovery.is_none() && !tool_state.plan_policy.final_response_ready();
+        let offered_skills = skill_catalogue.as_ref().filter(|_| {
+            skill_round && tool_state.skill.is_none() && (round == 0 || skill_correction.is_some())
+        });
+        if skill_round && tool_state.skill.is_some() {
+            tools.push(skills::resource_tool());
+        } else if let Some(catalogue) = offered_skills {
+            tools.push(catalogue.tool(skill_correction));
         }
+        let catalogue_prompt = offered_skills.map(skills::SkillCatalogue::prompt);
         let provisional_profile = tool_state.execution_profile(&conversation, 0, false);
         let provisional_profile = if tool_state.active_stage_contract.is_some() {
             provisional_profile.for_bounded_action()
@@ -544,7 +549,8 @@ fn execute_chat_generation_inner(
                 .with_active_task_references(crate::chat_tools::active_task_references(
                     &conversation,
                 ))
-                .with_skill_prompt(state.skill.as_ref().map(skills::SkillTurn::prompt));
+                .with_skill_prompt(state.skill.as_ref().map(skills::SkillTurn::prompt))
+                .with_skill_catalogue_prompt(catalogue_prompt.clone());
             match &answer_recovery {
                 Some(answer) => context.for_answer_only_recovery(
                     answer.binding_sha256.clone(),
@@ -602,6 +608,7 @@ fn execute_chat_generation_inner(
             image_count,
             execution_profile,
             answer_recovery.is_some(),
+            skill_correction,
         ) {
             return terminal;
         }
@@ -681,7 +688,7 @@ fn execute_chat_generation_inner(
                         request_id,
                         sequence,
                         model_passes,
-                        skills::skipped_activity(request_id, error),
+                        skills::context_limit_activity(request_id, error),
                     );
                     continue;
                 }
@@ -762,13 +769,21 @@ fn execute_chat_generation_inner(
                 skills::READ_SKILL_RESOURCE
             };
             if !tools.iter().any(|tool| tool.name == tool_name) {
+                skills::trace_operation(
+                    core,
+                    (request_id, &conversation.id),
+                    round,
+                    tool_name,
+                    "not_offered",
+                    generated.calls.len(),
+                );
                 return terminal_error(
                     skills::not_available(),
                     GenerationFailureCategory::ToolValidation,
                 );
             }
             tool_state.record_calls(&generated.calls);
-            let activity = if activates_skill {
+            let (activity, outcome) = if activates_skill {
                 let Some(catalogue) = offered_skills else {
                     return terminal_error(
                         skills::not_available(),
@@ -778,23 +793,57 @@ fn execute_chat_generation_inner(
                 match catalogue.activate(core, chat_activity, &generated.calls) {
                     Ok(skill) => {
                         tool_state.skill = Some(skill);
-                        None
+                        (None, "activated")
                     }
-                    Err(error) => Some(skills::skipped_activity(request_id, &error)),
+                    Err(skills::ActivationFailure::InvalidCall(correction)) if round == 0 => {
+                        next_skill_correction = Some(correction);
+                        (
+                            Some(skills::retry_activity(request_id, correction)),
+                            correction.diagnostic_name(),
+                        )
+                    }
+                    Err(skills::ActivationFailure::InvalidCall(correction)) => (
+                        Some(skills::activation_failed_activity(
+                            request_id,
+                            correction.detail(),
+                        )),
+                        correction.diagnostic_name(),
+                    ),
+                    Err(skills::ActivationFailure::Unavailable(error)) => (
+                        Some(skills::activation_failed_activity(
+                            request_id,
+                            &error.message,
+                        )),
+                        "unavailable",
+                    ),
                 }
             } else if let Some(skill) = tool_state.skill.as_mut() {
-                Some(skill.read_round(
+                let activity = skill.read_round(
                     core,
                     (request_id, chat_activity, &conversation),
                     round,
                     &generated.calls,
-                ))
+                );
+                let outcome = match activity.status {
+                    TaskActivityStatus::Completed => "read",
+                    TaskActivityStatus::Reused => "reused",
+                    _ => "read_rejected",
+                };
+                (Some(activity), outcome)
             } else {
                 return terminal_error(
                     skills::not_available(),
                     GenerationFailureCategory::ToolValidation,
                 );
             };
+            skills::trace_operation(
+                core,
+                (request_id, &conversation.id),
+                round,
+                tool_name,
+                outcome,
+                generated.calls.len(),
+            );
             if let Some(activity) = activity {
                 skills::emit_activity(
                     app,

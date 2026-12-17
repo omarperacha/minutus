@@ -465,6 +465,7 @@ pub struct ToolOrchestrationContext {
     active_task_references: Vec<ToolTaskReference>,
     answer_recovery: Option<AnswerRecovery>,
     skill_prompt: Option<crate::SkillPrompt>,
+    skill_catalogue_prompt: Option<crate::SkillCataloguePrompt>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -726,6 +727,7 @@ impl ToolOrchestrationContext {
             active_task_references: Vec::new(),
             answer_recovery: None,
             skill_prompt: None,
+            skill_catalogue_prompt: None,
         }
     }
 
@@ -736,7 +738,27 @@ impl ToolOrchestrationContext {
         self
     }
 
-    /// Whether the round includes an explicitly activated skill.
+    /// Carries request-only skill metadata separately from host guidance.
+    #[must_use]
+    pub fn with_skill_catalogue_prompt(
+        mut self,
+        catalogue: Option<crate::SkillCataloguePrompt>,
+    ) -> Self {
+        self.skill_catalogue_prompt = catalogue;
+        self
+    }
+
+    pub(crate) fn skill_user_data(&self) -> Option<String> {
+        self.skill_prompt()
+            .map(crate::SkillPrompt::render)
+            .or_else(|| {
+                self.skill_catalogue_prompt
+                    .as_ref()
+                    .map(|catalogue| catalogue.render().to_owned())
+            })
+    }
+
+    /// Whether the round includes an activated skill.
     #[must_use]
     pub const fn has_skill_prompt(&self) -> bool {
         self.skill_prompt.is_some()

@@ -140,7 +140,7 @@ pub use models::ExternalModelAccess;
 mod shutdown;
 mod skills;
 use models::ollama_service::{OllamaService, OllamaShutdown};
-pub use skills::{ActiveSkill, SkillOffer, SkillPrompt, SkillResource};
+pub use skills::{ActiveSkill, SkillCataloguePrompt, SkillOffer, SkillPrompt, SkillResource};
 mod working_context;
 mod workspace;
 

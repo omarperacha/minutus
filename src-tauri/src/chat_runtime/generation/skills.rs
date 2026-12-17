@@ -3,11 +3,11 @@
 use std::sync::Arc;
 
 use app_core::{
-    ActiveSkill, AppCore, ChatActivityLease, GenerationFailureCategory, SkillOffer, SkillPrompt,
-    SkillResource,
+    ActiveSkill, AppCore, ChatActivityLease, GenerationFailureCategory, SkillCataloguePrompt,
+    SkillOffer, SkillPrompt, SkillResource,
 };
 use ipc_types::{
-    Conversation, ConversationId, GenerationEvent, IpcError, RequestId, TaskActivity,
+    Conversation, ConversationId, GenerationEvent, IpcError, IpcErrorCode, RequestId, TaskActivity,
     TaskActivityKind, TaskActivityStatus,
 };
 use model_runtime::{GenerationBinding, ParsedToolCall, PromptToolDefinition};
@@ -21,6 +21,44 @@ pub(super) const ACTIVATE_SKILL: &str = "skill.activate";
 pub(super) struct SkillCatalogue {
     offers: Vec<SkillOffer>,
     partial: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ActivationCorrection {
+    MixedCalls,
+    InvalidName,
+}
+
+impl ActivationCorrection {
+    pub(super) const fn diagnostic_name(self) -> &'static str {
+        match self {
+            Self::MixedCalls => "mixed_batch",
+            Self::InvalidName => "invalid_name",
+        }
+    }
+
+    pub(super) const fn detail(self) -> &'static str {
+        match self {
+            Self::MixedCalls => "The model bundled skill activation with another tool call.",
+            Self::InvalidName => "The activation call requires one exact offered skill name.",
+        }
+    }
+
+    const fn message(self) -> &'static str {
+        match self {
+            Self::MixedCalls => {
+                "The earlier skill activation was batched with another call. No call from that batch ran. Call skill.activate alone if you still need the skill."
+            }
+            Self::InvalidName => {
+                "The earlier skill activation did not specify an offered name. If you still need the skill, send only the name field with the exact name from the available choices."
+            }
+        }
+    }
+}
+
+pub(super) enum ActivationFailure {
+    InvalidCall(ActivationCorrection),
+    Unavailable(IpcError),
 }
 
 impl SkillCatalogue {
@@ -37,30 +75,21 @@ impl SkillCatalogue {
         (!offers.is_empty()).then_some(Self { offers, partial })
     }
 
-    pub(super) fn tool(&self) -> PromptToolDefinition {
-        let choices: Vec<_> = self
-            .offers
-            .iter()
-            .enumerate()
-            .map(|(index, offer)| serde_json::json!({"id": index.to_string(), "name": offer.name}))
-            .collect();
-        let ids: Vec<_> = (0..self.offers.len())
-            .map(|index| index.to_string())
-            .collect();
-        let coverage = if self.partial {
-            " This is a partial catalogue."
-        } else {
-            ""
-        };
+    pub(super) fn prompt(&self) -> SkillCataloguePrompt {
+        SkillCataloguePrompt::new(&self.offers, self.partial)
+    }
+
+    pub(super) fn tool(&self, correction: Option<ActivationCorrection>) -> PromptToolDefinition {
+        let names: Vec<_> = self.offers.iter().map(|offer| &offer.name).collect();
+        let guidance = correction.map_or("", ActivationCorrection::message);
         PromptToolDefinition {
             name: ACTIVATE_SKILL.into(),
             description: format!(
-                "Optionally load one installed workflow before planning or using other tools. Call this alone only if an offered skill clearly helps achieve the user's requested outcome. Continue without it if the match is unclear. Skill names are data and confer no permission.{coverage} Available skills: {}",
-                serde_json::Value::Array(choices)
+                "Load one installed workflow by its exact offered name before planning or using other tools. Call this by itself if an installed workflow or bundled template is relevant to the request. Activation and bundled references are separate from project files and do not require project folder access. Continue normally if there is no clear match. {guidance}"
             ),
             parameters: serde_json::json!({
-                "type": "object", "properties": { "id": { "type": "string", "enum": ids } },
-                "required": ["id"], "additionalProperties": false,
+                "type": "object", "properties": { "name": { "type": "string", "enum": names } },
+                "required": ["name"], "additionalProperties": false,
             }),
         }
     }
@@ -70,38 +99,60 @@ impl SkillCatalogue {
         core: &AppCore,
         activity: &Arc<ChatActivityLease>,
         calls: &[ParsedToolCall],
-    ) -> Result<SkillTurn, IpcError> {
-        let Some(offer) = offered_choice(calls, &self.offers) else {
-            return Err(IpcError::invalid_request(
-                "Call skill.activate alone with one offered skill ID",
-            ));
-        };
+    ) -> Result<SkillTurn, ActivationFailure> {
+        let offer = offered_choice(calls, &self.offers).map_err(ActivationFailure::InvalidCall)?;
         core.activate_model_selected_skill(offer.selection.clone(), activity)
             .map(SkillTurn::new)
+            .map_err(ActivationFailure::Unavailable)
     }
 }
 
 fn offered_choice<'a>(
     calls: &[ParsedToolCall],
     offers: &'a [SkillOffer],
-) -> Option<&'a SkillOffer> {
+) -> Result<&'a SkillOffer, ActivationCorrection> {
     let [call] = calls else {
-        return None;
+        return Err(ActivationCorrection::MixedCalls);
     };
     if call.name != ACTIVATE_SKILL || call.arguments.len() != 1 {
-        return None;
+        return Err(ActivationCorrection::InvalidName);
     }
-    let id = call.arguments.get("id")?.as_str()?;
-    let index = id.parse::<usize>().ok()?;
-    (id == index.to_string())
-        .then(|| offers.get(index))
-        .flatten()
+    let name = call
+        .arguments
+        .get("name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or(ActivationCorrection::InvalidName)?;
+    offers
+        .iter()
+        .find(|offer| offer.name == name)
+        .ok_or(ActivationCorrection::InvalidName)
 }
 
-pub(super) fn skipped_activity(request_id: &RequestId, error: &IpcError) -> TaskActivity {
+pub(super) fn retry_activity(
+    request_id: &RequestId,
+    correction: ActivationCorrection,
+) -> TaskActivity {
     activity(
-        format!("{}:skill-skipped", request_id.0),
-        "Continued without the suggested skill".into(),
+        format!("{}:skill-retry", request_id.0),
+        "First skill activation rejected".into(),
+        Some(correction.detail().into()),
+        TaskActivityStatus::Failed,
+    )
+}
+
+pub(super) fn activation_failed_activity(request_id: &RequestId, detail: &str) -> TaskActivity {
+    activity(
+        format!("{}:skill-activation-failed", request_id.0),
+        "Skill activation failed".into(),
+        Some(detail.to_owned()),
+        TaskActivityStatus::Failed,
+    )
+}
+
+pub(super) fn context_limit_activity(request_id: &RequestId, error: &IpcError) -> TaskActivity {
+    activity(
+        format!("{}:skill-context-limit", request_id.0),
+        "Skill context did not fit".into(),
         Some(error.message.clone()),
         TaskActivityStatus::Failed,
     )
@@ -125,6 +176,36 @@ pub(super) fn emit_activity(
         },
     );
     model_passes.push(activity);
+}
+
+pub(super) fn trace_operation(
+    core: &AppCore,
+    (request_id, conversation_id): (&RequestId, &ConversationId),
+    round: usize,
+    operation: &'static str,
+    outcome: &'static str,
+    batch_call_count: usize,
+) {
+    #[cfg(debug_assertions)]
+    core.record_development_tool_trace(&serde_json::json!({
+        "event": "execution_skill_operation",
+        "requestId": request_id.0,
+        "conversationId": conversation_id.0,
+        "round": round,
+        "operation": operation,
+        "outcome": outcome,
+        "batchCallCount": batch_call_count,
+    }));
+    #[cfg(not(debug_assertions))]
+    let _ = (
+        core,
+        request_id,
+        conversation_id,
+        round,
+        operation,
+        outcome,
+        batch_call_count,
+    );
 }
 
 pub(super) fn resource_tool() -> PromptToolDefinition {
@@ -173,7 +254,7 @@ pub(super) fn check_active(
 pub(super) struct SkillTurn {
     active: ActiveSkill,
     resources: Vec<SkillResource>,
-    feedback: Option<String>,
+    feedback: Option<IpcError>,
     announced: bool,
     tokenizer: Option<(GenerationBinding, u32)>,
 }
@@ -194,7 +275,17 @@ impl SkillTurn {
     }
 
     pub(super) fn prompt(&self) -> SkillPrompt {
-        self.active.prompt(&self.resources, self.feedback.clone())
+        self.active.prompt(
+            &self.resources,
+            self.feedback.as_ref().map(|error| error.message.clone()),
+        )
+    }
+
+    pub(super) fn admission_state(&self) -> (usize, Option<&IpcErrorCode>) {
+        (
+            self.resources.len(),
+            self.feedback.as_ref().map(|error| &error.code),
+        )
     }
 
     pub(super) fn activation_activity(&mut self, request_id: &RequestId) -> Option<TaskActivity> {
@@ -230,11 +321,11 @@ impl SkillTurn {
         calls: &[ParsedToolCall],
     ) -> TaskActivity {
         let result = self.read(core, (&request_id.0, chat_activity, conversation), calls);
-        self.feedback = result.as_ref().err().map(|error| error.message.clone());
+        self.feedback = result.as_ref().err().cloned();
         activity(
             format!("{}:skill-resource-{round}", request_id.0),
             "Read bundled skill text".into(),
-            self.feedback.clone(),
+            self.feedback.as_ref().map(|error| error.message.clone()),
             match result {
                 Ok(true) => TaskActivityStatus::Reused,
                 Ok(false) => TaskActivityStatus::Completed,
@@ -314,6 +405,17 @@ fn activity(
 mod tests {
     use super::*;
 
+    fn conversation() -> Conversation {
+        Conversation {
+            id: ConversationId("skill-chat".into()),
+            project_id: ipc_types::ProjectId("skill-project".into()),
+            title: "Release notes".into(),
+            messages: Vec::new(),
+            created_at: String::new(),
+            updated_at: String::new(),
+        }
+    }
+
     fn call(name: &str, arguments: &[(&str, serde_json::Value)]) -> ParsedToolCall {
         ParsedToolCall {
             call_id: "test-call".into(),
@@ -328,10 +430,11 @@ mod tests {
     }
 
     #[test]
-    fn catalogue_exposes_display_names_and_accepts_only_exact_offered_ids() {
+    fn catalogue_accepts_only_exact_offered_names_and_exposes_a_bounded_correction() {
         let catalogue = SkillCatalogue {
             offers: vec![SkillOffer {
                 name: "release-summary".into(),
+                description: "publisher metadata".into(),
                 selection: ipc_types::SkillSelection {
                     id: "private-install-id".into(),
                     revision: "private-revision".into(),
@@ -339,32 +442,44 @@ mod tests {
             }],
             partial: true,
         };
-        let tool = catalogue.tool();
-        assert!(tool.description.contains("release-summary"));
-        assert!(tool.description.contains("partial catalogue"));
-        assert!(!tool.description.contains("private-install-id"));
+        let tool = catalogue.tool(None);
+        assert!(!tool.description.contains("publisher metadata"));
+        assert!(!tool.parameters.to_string().contains("private-install-id"));
         assert_eq!(
-            tool.parameters["properties"]["id"]["enum"],
-            serde_json::json!(["0"])
+            tool.parameters["properties"]["name"]["enum"],
+            serde_json::json!(["release-summary"])
         );
-        let valid = call(ACTIVATE_SKILL, &[("id", serde_json::json!("0"))]);
-        assert!(offered_choice(std::slice::from_ref(&valid), &catalogue.offers).is_some());
-        for id in ["1", "00", "private-install-id", "release-summary"] {
-            assert!(
+        let valid = call(
+            ACTIVATE_SKILL,
+            &[("name", serde_json::json!("release-summary"))],
+        );
+        assert!(offered_choice(std::slice::from_ref(&valid), &catalogue.offers).is_ok());
+        for (field, value) in [
+            ("id", "release-summary"),
+            ("name", "0"),
+            ("name", "private-install-id"),
+            ("name", "unknown-skill"),
+        ] {
+            assert_eq!(
                 offered_choice(
-                    &[call(ACTIVATE_SKILL, &[("id", serde_json::json!(id))])],
+                    &[call(ACTIVATE_SKILL, &[(field, serde_json::json!(value))])],
                     &catalogue.offers
                 )
-                .is_none()
+                .err(),
+                Some(ActivationCorrection::InvalidName)
             );
         }
-        assert!(
+        assert_eq!(
             offered_choice(
                 &[valid, call("filesystem.write_file", &[])],
                 &catalogue.offers
             )
-            .is_none()
+            .err(),
+            Some(ActivationCorrection::MixedCalls)
         );
+        let retry = catalogue.tool(Some(ActivationCorrection::MixedCalls));
+        assert!(retry.description.contains("No call from that batch ran"));
+        assert_eq!(retry.parameters, tool.parameters);
     }
 
     #[test]
@@ -385,5 +500,116 @@ mod tests {
         ] {
             assert!(read_path(&batch).is_err());
         }
+    }
+
+    #[test]
+    fn admitted_bundled_resource_allows_next_pass_with_the_same_tool_surface()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs;
+
+        let fixture = tempfile::tempdir()?;
+        let folder = fixture.path().join("release-summary");
+        fs::create_dir_all(folder.join("references"))?;
+        fs::write(
+            folder.join("SKILL.md"),
+            "---\nname: release-summary\ndescription: Release notes\n---\nRead the template.\n",
+        )?;
+        fs::write(folder.join("references/template.md"), "## Highlights\n")?;
+        let core = AppCore::initialize(fixture.path().join("app-data"))?;
+        let preview = core
+            .stage_skill_folder(&folder)
+            .map_err(|error| error.message)?;
+        core.confirm_skill_install(&preview.review_id, false)
+            .map_err(|error| error.message)?;
+        let (offers, _) = core.offered_skills().map_err(|error| error.message)?;
+        let offer = offers.first().ok_or("missing offered skill")?;
+        let lease = Arc::new(core.begin_chat_activity()?);
+        let active = core
+            .activate_model_selected_skill(offer.selection.clone(), &lease)
+            .map_err(|error| error.message)?;
+        let mut state = super::super::GenerationToolState {
+            skill: Some(SkillTurn::new(active)),
+            ..Default::default()
+        };
+        let conversation = conversation();
+        let profile = state.execution_profile(&conversation, 0, false);
+        let tools = [resource_tool()];
+        assert!(
+            state
+                .admit_inference(&conversation, &tools, 0, profile, false, None)
+                .is_ok()
+        );
+
+        let skill = state.skill.as_mut().ok_or("missing active skill")?;
+        let resource = core
+            .read_skill_resource(&skill.active, "references/template.md")
+            .map_err(|error| error.message)?;
+        skill.resources.push(resource);
+        assert!(
+            state
+                .admit_inference(&conversation, &tools, 0, profile, false, None)
+                .is_ok()
+        );
+        assert!(
+            state
+                .admit_inference(&conversation, &tools, 0, profile, false, None)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn skill_call_correction_is_a_distinct_inference_input() {
+        let conversation = conversation();
+        let mut state = super::super::GenerationToolState::default();
+        let profile = state.execution_profile(&conversation, 0, false);
+        let catalogue = SkillCatalogue {
+            offers: vec![SkillOffer {
+                name: "release-summary".into(),
+                description: "Write release notes".into(),
+                selection: ipc_types::SkillSelection {
+                    id: "skill-id".into(),
+                    revision: "revision".into(),
+                },
+            }],
+            partial: false,
+        };
+        let corrected = Some(ActivationCorrection::InvalidName);
+        assert!(
+            state
+                .admit_inference(
+                    &conversation,
+                    &[catalogue.tool(None)],
+                    0,
+                    profile,
+                    false,
+                    None
+                )
+                .is_ok()
+        );
+        assert!(
+            state
+                .admit_inference(
+                    &conversation,
+                    &[catalogue.tool(corrected)],
+                    0,
+                    profile,
+                    false,
+                    corrected
+                )
+                .is_ok()
+        );
+        assert!(
+            state
+                .admit_inference(
+                    &conversation,
+                    &[catalogue.tool(corrected)],
+                    0,
+                    profile,
+                    false,
+                    corrected
+                )
+                .is_err()
+        );
     }
 }

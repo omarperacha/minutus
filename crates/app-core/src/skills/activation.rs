@@ -67,7 +67,7 @@ impl fmt::Debug for SkillPrompt {
     }
 }
 
-fn literal_json(value: &serde_json::Value) -> String {
+pub(super) fn literal_json(value: &serde_json::Value) -> String {
     value
         .to_string()
         .replace('<', "\\u003c")
