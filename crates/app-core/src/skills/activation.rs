@@ -19,7 +19,7 @@ pub struct ActiveSkill {
     selection: SkillSelection,
     name: String,
     instructions: String,
-    snapshot: snapshot::Snapshot,
+    pub(super) snapshot: snapshot::Snapshot,
     activity: Weak<ChatActivityLease>,
     model_selected: bool,
 }
@@ -31,6 +31,12 @@ pub(super) struct SkillLease {
 }
 
 impl SkillLease {
+    fn matches(&self, skill: &ActiveSkill) -> bool {
+        self.selection == skill.selection
+            && self.activity.ptr_eq(&skill.activity)
+            && self.model_selected == skill.model_selected
+    }
+
     pub(super) const fn model_selected(&self) -> bool {
         self.model_selected
     }
@@ -300,9 +306,7 @@ impl AppCore {
     /// Releases a skill whose body could not be admitted to this request.
     pub fn release_skill(&self, skill: &ActiveSkill) {
         if let Ok(mut active) = self.skills.active.lock()
-            && active.as_ref().is_some_and(|lease| {
-                lease.selection == skill.selection && Weak::ptr_eq(&lease.activity, &skill.activity)
-            })
+            && active.as_ref().is_some_and(|lease| lease.matches(skill))
         {
             *active = None;
         }
@@ -332,6 +336,21 @@ impl AppCore {
             return Err(stale());
         }
         Ok(())
+    }
+
+    pub(super) fn validate_skill_script_activation(
+        &self,
+        skill: &ActiveSkill,
+    ) -> Result<(), IpcError> {
+        let active = self
+            .skills
+            .active
+            .lock()
+            .map_err(|_| IpcError::internal())?;
+        if !active.as_ref().is_some_and(|lease| lease.matches(skill)) {
+            return Err(unavailable());
+        }
+        self.validate_active_skill(skill)
     }
 
     /// Reads a bounded, exact text resource only from the active reviewed snapshot.

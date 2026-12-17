@@ -168,6 +168,78 @@ fn explicit_activation_reads_only_reviewed_text_and_expires_with_the_turn()
 }
 
 #[test]
+fn python_script_preparation_uses_the_bound_snapshot_and_literal_arguments()
+-> Result<(), TestFailure> {
+    let base = tempfile::tempdir()?;
+    let source = base.path().join("form-helper");
+    fs::create_dir_all(source.join("scripts/forms"))?;
+    fs::create_dir(source.join("references"))?;
+    fs::write(
+        source.join("SKILL.md"),
+        "---\nname: form-helper\ndescription: Help fill forms\n---\nUse scripts/forms/fill.py.\n",
+    )?;
+    let path = "scripts/forms/fill.py";
+    let reviewed = b"# coding: latin-1\n# Reviewed: \xe9\n";
+    fs::write(source.join(path), reviewed)?;
+    fs::write(source.join("scripts/fill.sh"), "exit 0")?;
+    fs::write(source.join("references/fill.py"), "pass")?;
+    let app = AppCore::initialize(base.path().join("app-data"))?;
+    let preview = app.stage_skill_folder(&source)?;
+    app.confirm_skill_install(&preview.review_id, false)?;
+    fs::write(source.join(path), "Modified after review")?;
+    let selected = app
+        .skill_requested_in_message("Use the form-helper skill to fill the form.")?
+        .ok_or("missing explicit skill")?;
+    let activity = Arc::new(app.begin_chat_activity()?);
+    let active = app.activate_skill(selected.clone(), &activity)?;
+    let arguments = [
+        "input with spaces.pdf".to_owned(),
+        "$(literal); *".to_owned(),
+    ];
+    let script = app.prepare_python_skill_script(&active, path, &arguments)?;
+    assert_eq!(script.relative_path(), path);
+    assert_eq!(script.skill().revision(), selected.revision);
+    assert_eq!(script.source(), reviewed);
+    assert_eq!(script.arguments(), arguments);
+    assert!(app.read_skill_resource(&active, path).is_err());
+
+    for rejected in [
+        "scripts/forms/Fill.py",
+        "scripts/forms/missing.py",
+        "scripts/forms/../forms/fill.py",
+        "scripts/forms/%66ill.py",
+        "scripts/forms/fill.py?version=1",
+        "scripts/fill.sh",
+        "references/fill.py",
+        "/tmp/fill.py",
+        "C:/scripts/fill.py",
+    ] {
+        assert!(
+            app.prepare_python_skill_script(&active, rejected, &[])
+                .is_err(),
+            "{rejected}"
+        );
+    }
+    for rejected in [
+        vec![String::new(); 65],
+        vec!["a".repeat(8 * 1024), "é".repeat(4 * 1024 + 1)],
+        vec!["embedded\0nul".into()],
+    ] {
+        assert!(
+            app.prepare_python_skill_script(&active, path, &rejected)
+                .is_err()
+        );
+    }
+
+    app.release_skill(&active);
+    assert!(app.prepare_python_skill_script(&active, path, &[]).is_err());
+    let active = app.activate_skill(selected.clone(), &activity)?;
+    app.set_skill_availability(&selected.id, &selected.revision, false, false)?;
+    assert!(app.prepare_python_skill_script(&active, path, &[]).is_err());
+    Ok(())
+}
+
+#[test]
 fn disabling_replacing_and_removing_cancel_the_bound_turn() -> Result<(), TestFailure> {
     let base = tempfile::tempdir()?;
     let source = base.path().join("meeting-notes");

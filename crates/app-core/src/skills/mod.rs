@@ -21,6 +21,8 @@ pub use discovery::{SkillCataloguePrompt, SkillOffer};
 mod folder;
 mod github;
 mod metadata;
+mod script;
+pub use script::PreparedPythonSkillScript;
 mod snapshot;
 
 #[cfg(test)]
