@@ -1,54 +1,63 @@
-.skills-workspace {
-  width: min(100%, 58rem);
-  padding: clamp(1rem, 4vw, 2.5rem);
-  margin-inline: auto;
-  overflow: auto;
-}
-
 .skills-heading,
 .skills-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 0.75rem;
+  gap: var(--space-3);
 }
 
 .skills-heading {
   justify-content: space-between;
-  margin-bottom: 1rem;
 }
 
-.skills-heading h1,
-.skills-card h2,
-.skills-card h3 {
+.skills-actions .secondary-action,
+.skills-candidates .secondary-action {
+  min-height: 38px;
   margin: 0;
+  padding-inline: var(--space-4);
 }
 
-.skills-card {
-  border: 1px solid currentColor;
-  border-color: color-mix(in srgb, currentColor 20%, transparent);
-  border-radius: 0.75rem;
-  margin-bottom: 1rem;
-  padding: 1rem;
-  min-width: 0;
+.skills-settings-actions {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.skills-source-form,
+.skills-settings-actions label {
+  color: var(--color-text-secondary);
+  font-size: 12px;
 }
 
 .skills-source-form label {
   display: block;
-  margin-bottom: 0.5rem;
+  margin-bottom: var(--space-2);
+  font-weight: 600;
 }
 
 .skills-source-form input {
   min-width: min(18rem, 100%);
+  min-height: 38px;
   flex: 1;
-  font: inherit;
-  padding: 0.55rem;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-small);
+  background: var(--color-surface);
+  color: var(--color-text-primary);
+  padding-inline: var(--space-3);
+}
+
+.skills-panel-body {
+  display: grid;
+  gap: var(--space-3);
 }
 
 .skills-metadata {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
-  gap: 0.45rem 1rem;
+  gap: var(--space-2) var(--space-4);
+  margin: 0;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  line-height: 1.65;
 }
 
 .skills-metadata dd {
@@ -57,24 +66,38 @@
 }
 
 .skills-instructions {
-  font-size: 0.85rem;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
+  margin: 0;
   max-height: 18rem;
   overflow: auto;
-  padding: 0.8rem;
-  border-radius: 0.5rem;
-  background: color-mix(in srgb, currentColor 8%, transparent);
+  padding: var(--space-3);
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-small);
+  background: var(--color-surface);
+  font: 12px/1.65 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .skills-candidates {
   display: grid;
-  gap: 0.4rem;
-  padding-left: 0;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
   list-style: none;
+}
+
+.skills-candidates button {
+  max-width: 100%;
   overflow-wrap: anywhere;
 }
 
-.skills-remove {
-  margin-top: 0.8rem;
+.skills-workspace .managed-model-heading h3 {
+  margin: 0;
+  font: 500 13px var(--font-body);
+}
+
+.skills-settings-actions label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
 }

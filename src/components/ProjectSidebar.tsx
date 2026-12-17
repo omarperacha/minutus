@@ -298,7 +298,7 @@ export function ProjectSidebar({
       {error ? <p className="conversation-error" role="alert">{error}</p> : null}
 
       <div className="application-navigation">
-        <button className="project-settings-link" type="button" data-selected={skillsSelected}
+        <button className="project-settings-link app-settings-link" type="button" data-selected={skillsSelected}
           onClick={skillsSelected ? onBack : onSkillsSelected} disabled={runtimeStatus !== "ready"}
           aria-label={skillsSelected ? backLabel : undefined}>
           {skillsSelected ? <NavigationBackIcon /> : <svg className="settings-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5" /></svg>}

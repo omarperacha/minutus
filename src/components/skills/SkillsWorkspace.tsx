@@ -146,8 +146,8 @@ export function SkillsWorkspace({ request }: { request: SkillImportRequest | nul
   }
 
   return (
-    <section className="skills-workspace" aria-labelledby="skills-title" aria-busy={busy}>
-      <header className="skills-heading">
+    <section className="model-management skills-workspace" aria-labelledby="skills-title" aria-busy={busy}>
+      <header className="model-management-header skills-heading">
         <h1 id="skills-title">Skills</h1>
         <div className="skills-actions">
           <button type="button" className="secondary-action" disabled={busy} onClick={importFolder}>Import Folder</button>
@@ -155,7 +155,7 @@ export function SkillsWorkspace({ request }: { request: SkillImportRequest | nul
         </div>
       </header>
       {showGitHub ? (
-        <form className="skills-card skills-source-form" onSubmit={(event) => {
+        <form className="app-settings-section app-settings-section-body skills-source-form" onSubmit={(event) => {
           event.preventDefault();
           if (url.trim()) void run(() => openGitHub(url.trim()));
         }}>
@@ -167,80 +167,92 @@ export function SkillsWorkspace({ request }: { request: SkillImportRequest | nul
           {request?.kind === "source" ? <p>Enter one GitHub link or choose Import Folder.</p> : null}
         </form>
       ) : null}
-      {busy ? <p role="status">Working…</p> : null}
+      {busy ? <p className="model-management-subheading phase-note" role="status">Working…</p> : null}
       {error ? <p className="download-error" role="alert">{error}</p> : null}
       {review?.kind === "selection" ? (
-        <section className="skills-card" aria-labelledby="skill-selection-title">
-          <h2 id="skill-selection-title">Choose a skill</h2>
-          <p>{review.value.repository} · <code>{review.value.commit}</code></p>
-          <ul className="skills-candidates">
-            {review.value.folders.map((folder) => <li key={folder}>
-              <button type="button" className="secondary-action" disabled={busy} onClick={() => void run(async () => {
-                const result = await invoke<SkillPreview>("stage_skill_github_candidate", { discoveryId: review.value.discoveryId, folder });
-                displayReview({ kind: "preview", value: result });
-              })}>{folder || "Repository root"}</button>
-            </li>)}
-          </ul>
-          <button type="button" className="secondary-action" disabled={busy} onClick={cancelReview}>Cancel</button>
+        <section className="app-settings-section" aria-labelledby="skill-selection-title">
+          <header className="app-settings-section-heading"><h2 id="skill-selection-title">Choose a skill</h2></header>
+          <div className="app-settings-section-body skills-panel-body">
+            <p>{review.value.repository} · <code>{review.value.commit}</code></p>
+            <ul className="skills-candidates">
+              {review.value.folders.map((folder) => <li key={folder}>
+                <button type="button" className="secondary-action" disabled={busy} onClick={() => void run(async () => {
+                  const result = await invoke<SkillPreview>("stage_skill_github_candidate", { discoveryId: review.value.discoveryId, folder });
+                  displayReview({ kind: "preview", value: result });
+                })}>{folder || "Repository root"}</button>
+              </li>)}
+            </ul>
+          </div>
+          <div className="app-settings-actions">
+            <button type="button" className="text-action" disabled={busy} onClick={cancelReview}>Cancel</button>
+          </div>
         </section>
       ) : null}
       {review?.kind === "preview" ? (
-        <section className="skills-card" aria-labelledby="skill-review-title">
-          <h2 id="skill-review-title">Review {review.value.details.name}</h2>
-          <SkillMetadata details={review.value.details} />
-          <p>{review.value.details.authorExplicitOnly || review.value.replaces?.explicitOnly
-            ? "Explicit selection only." : "Eligible for model selection when enabled."}</p>
-          {review.value.replaces ? <p>This install replaces the current snapshot of {review.value.replaces.details.name} and preserves its settings.</p> : null}
-          <pre className="skills-instructions" tabIndex={0} aria-label="Skill instructions">{review.value.instructions}</pre>
-          <div className="skills-actions">
+        <section className="app-settings-section" aria-labelledby="skill-review-title">
+          <header className="app-settings-section-heading"><h2 id="skill-review-title">Review {review.value.details.name}</h2></header>
+          <div className="app-settings-section-body skills-panel-body">
+            <SkillMetadata details={review.value.details} />
+            <p>{review.value.details.authorExplicitOnly || review.value.replaces?.explicitOnly
+              ? "Explicit selection only." : "Eligible for model selection when enabled."}</p>
+            {review.value.replaces ? <p>This install replaces the current snapshot of {review.value.replaces.details.name} and preserves its settings.</p> : null}
+            <pre className="skills-instructions" tabIndex={0} aria-label="Skill instructions">{review.value.instructions}</pre>
+          </div>
+          <div className="app-settings-actions">
             <button type="button" className="secondary-action" disabled={busy} onClick={() => void run(async () => {
               await invoke("confirm_skill_install", { reviewId: review.value.reviewId, replace: review.value.replaces !== null });
               pending.current = null;
               setReview(null);
               await refresh();
             })}>{review.value.replaces ? "Replace Skill" : "Install Skill"}</button>
-            <button type="button" className="secondary-action" disabled={busy} onClick={cancelReview}>Cancel</button>
+            <button type="button" className="text-action" disabled={busy} onClick={cancelReview}>Cancel</button>
           </div>
         </section>
       ) : null}
       {inspected ? (
-        <section className="skills-card" aria-labelledby="skill-inspection-title">
-          <h2 id="skill-inspection-title">{inspected.installed.details.name}</h2>
-          <SkillMetadata details={inspected.installed.details} />
-          <pre className="skills-instructions" tabIndex={0} aria-label="Skill instructions">{inspected.instructions}</pre>
-          <button type="button" className="secondary-action" onClick={() => setInspected(null)}>Close</button>
+        <section className="app-settings-section" aria-labelledby="skill-inspection-title">
+          <header className="app-settings-section-heading"><h2 id="skill-inspection-title">{inspected.installed.details.name}</h2></header>
+          <div className="app-settings-section-body skills-panel-body">
+            <SkillMetadata details={inspected.installed.details} />
+            <pre className="skills-instructions" tabIndex={0} aria-label="Skill instructions">{inspected.instructions}</pre>
+          </div>
+          <div className="app-settings-actions">
+            <button type="button" className="text-action" onClick={() => setInspected(null)}>Close</button>
+          </div>
         </section>
       ) : null}
-      <section aria-labelledby="installed-skills-title" className="skills-library">
-        <h2 id="installed-skills-title">Installed skills</h2>
-        {loaded && installed.length === 0 ? <p>No skills installed.</p> : null}
-        {installed.map((skill) => (
-          <article className="skills-card" key={skill.id}>
-            <h3>{skill.details.name}</h3>
-            <p>{skill.details.description}</p>
-            <div className="skills-actions">
-              <label><input type="checkbox" checked={skill.enabled} disabled={busy} onChange={(event) => change(skill, event.target.checked, skill.explicitOnly)} /> Enabled</label>
-              <label><input type="checkbox" checked={skill.explicitOnly || skill.details.authorExplicitOnly} disabled={busy || skill.details.authorExplicitOnly} onChange={(event) => change(skill, skill.enabled, event.target.checked)} /> Explicit selection only</label>
-              <button type="button" className="secondary-action" disabled={busy} onClick={() => void run(async () => {
-                cancelReview();
-                setInspected(await invoke<InspectedSkill>("inspect_skill", { id: skill.id, revision: skill.details.revision }));
-              })}>Inspect</button>
-              <button type="button" className="secondary-action" disabled={busy} onClick={() => setRemoval(skill)}>Remove</button>
-            </div>
-            {removal?.id === skill.id ? (
-              <div className="skills-actions skills-remove" role="group" aria-label={`Remove ${skill.details.name}`}>
-                <span>Remove {skill.details.name} from Minutus?</span>
+      <section aria-labelledby="installed-skills-title">
+        <header className="model-management-subheading"><h2 id="installed-skills-title">Installed skills</h2></header>
+        <div className="model-management-list">
+          {loaded && installed.length === 0 ? <p className="phase-note">No skills installed.</p> : null}
+          {installed.map((skill) => (
+            <article className="managed-model-card" key={skill.id}>
+              <header className="managed-model-heading"><h3>{skill.details.name}</h3></header>
+              <div className="managed-model-body"><p>{skill.details.description}</p></div>
+              <div className="app-settings-actions skills-settings-actions">
+                <label><input type="checkbox" checked={skill.enabled} disabled={busy} onChange={(event) => change(skill, event.target.checked, skill.explicitOnly)} /> Enabled</label>
+                <label><input type="checkbox" checked={skill.explicitOnly || skill.details.authorExplicitOnly} disabled={busy || skill.details.authorExplicitOnly} onChange={(event) => change(skill, skill.enabled, event.target.checked)} /> Explicit selection only</label>
                 <button type="button" className="secondary-action" disabled={busy} onClick={() => void run(async () => {
-                  await invoke("remove_skill", { id: removal.id, revision: removal.details.revision });
-                  if (inspected?.installed.id === removal.id) setInspected(null);
-                  setRemoval(null);
-                  await refresh();
-                })}>Confirm Removal</button>
-                <button type="button" className="secondary-action" disabled={busy} onClick={() => setRemoval(null)}>Cancel</button>
+                  cancelReview();
+                  setInspected(await invoke<InspectedSkill>("inspect_skill", { id: skill.id, revision: skill.details.revision }));
+                })}>Inspect</button>
+                <button type="button" className="text-action danger-action" disabled={busy} onClick={() => setRemoval(skill)}>Remove</button>
               </div>
-            ) : null}
-          </article>
-        ))}
+              {removal?.id === skill.id ? (
+                <div className="app-settings-actions inline-confirmation skills-settings-actions" role="group" aria-label={`Remove ${skill.details.name}`}>
+                  <span>Remove {skill.details.name} from Minutus?</span>
+                  <button type="button" disabled={busy} onClick={() => void run(async () => {
+                    await invoke("remove_skill", { id: removal.id, revision: removal.details.revision });
+                    if (inspected?.installed.id === removal.id) setInspected(null);
+                    setRemoval(null);
+                    await refresh();
+                  })}>Confirm Removal</button>
+                  <button type="button" disabled={busy} onClick={() => setRemoval(null)}>Cancel</button>
+                </div>
+              ) : null}
+            </article>
+          ))}
+        </div>
       </section>
     </section>
   );
