@@ -14,6 +14,8 @@ use uuid::Uuid;
 
 use crate::AppCore;
 
+mod activation;
+pub use activation::{ActiveSkill, SkillPrompt, SkillResource};
 mod folder;
 mod github;
 mod metadata;
@@ -28,6 +30,7 @@ const REVIEW_LIFETIME: Duration = Duration::from_mins(15);
 pub(crate) struct Skills {
     acquisition: Mutex<()>,
     pending: Mutex<Pending>,
+    active: Mutex<Option<activation::SkillLease>>,
 }
 
 #[derive(Default)]
@@ -222,6 +225,11 @@ impl AppCore {
             .replaces
             .as_ref()
             .map(|old| (old.id.as_str(), old.details.revision.as_str()));
+        let active = self
+            .skills
+            .active
+            .lock()
+            .map_err(|_| IpcError::internal())?;
         if !self
             .skill_store()?
             .publish_skill(
@@ -236,6 +244,11 @@ impl AppCore {
                 "The installation changed or the skill library is full. Refresh the list and review the skill again.",
             ));
         }
+        if let (Some(active), Some((id, revision))) = (active.as_ref(), expected)
+            && revision != preview.details.revision
+        {
+            active.revoke(id, revision);
+        }
         pending.review = None;
         Ok(())
     }
@@ -249,6 +262,18 @@ impl AppCore {
         id: &str,
         expected_revision: &str,
     ) -> Result<InspectedSkill, IpcError> {
+        let (installed, _, instructions) = self.read_skill_snapshot(id, expected_revision)?;
+        Ok(InspectedSkill {
+            installed,
+            instructions,
+        })
+    }
+
+    fn read_skill_snapshot(
+        &self,
+        id: &str,
+        expected_revision: &str,
+    ) -> Result<(InstalledSkill, snapshot::Snapshot, String), IpcError> {
         let (installed, bytes) = self
             .skill_store()?
             .installed_skill_snapshot(id)
@@ -271,10 +296,7 @@ impl AppCore {
         if details != installed.details {
             return Err(IpcError::internal());
         }
-        Ok(InspectedSkill {
-            installed,
-            instructions,
-        })
+        Ok((installed, content, instructions))
     }
 
     /// Changes availability of the exact installed revision selected by the user.
@@ -288,12 +310,20 @@ impl AppCore {
         enabled: bool,
         explicit_only: bool,
     ) -> Result<(), IpcError> {
+        let active = self
+            .skills
+            .active
+            .lock()
+            .map_err(|_| IpcError::internal())?;
         if !self
             .skill_store()?
             .set_skill_availability(id, revision, enabled, explicit_only)
             .map_err(|_| IpcError::internal())?
         {
             return Err(stale());
+        }
+        if !enabled && let Some(active) = active.as_ref() {
+            active.revoke(id, revision);
         }
         Ok(())
     }
@@ -305,12 +335,20 @@ impl AppCore {
     pub fn remove_skill(&self, id: &str, revision: &str) -> Result<(), IpcError> {
         // Also invalidate a review staged as a replacement for this row.
         let mut pending = self.skill_pending()?;
+        let active = self
+            .skills
+            .active
+            .lock()
+            .map_err(|_| IpcError::internal())?;
         if !self
             .skill_store()?
             .remove_skill(id, revision)
             .map_err(|_| IpcError::internal())?
         {
             return Err(stale());
+        }
+        if let Some(active) = active.as_ref() {
+            active.revoke(id, revision);
         }
         if pending.review.as_ref().is_some_and(|(_, review, _)| {
             review.replaces.as_ref().is_some_and(|skill| skill.id == id)

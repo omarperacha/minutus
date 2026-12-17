@@ -160,6 +160,7 @@ pub(super) fn run(
                         Vec::new()
                     },
                     model_selection: None,
+                    skill_selection: None,
                     context_tokens: settings.context_tokens,
                     extended_output: settings.extended_output,
                     effort: settings.effort,
@@ -304,6 +305,7 @@ fn trial(
         cancellation,
         None,
         settings,
+        None,
     );
     let _ = finished.send(());
     let _ = watchdog.join();

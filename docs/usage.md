@@ -107,6 +107,13 @@ Review the instructions, source and any declared requirements before installing.
 Minutus saves a private snapshot. The Skills tab can inspect, disable, replace
 and remove that copy. Replacement preserves your availability settings.
 
+To use an installed skill, choose it under **Skill** in the chat composer.
+The chip shows which skill will apply to your next message. Use its clear
+button to send without the skill. Minutus checks the selected revision when
+you send. During the response, the model can read bundled text references and
+templates as needed. The activity timeline shows the explicit activation and
+its revision. Choose the skill again to use it on another message.
+
 ## Optional features
 
 - **Web search:** save a Brave Search API key in **Minutus settings**. Queries go

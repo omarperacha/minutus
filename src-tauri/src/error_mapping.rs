@@ -69,6 +69,12 @@ pub(crate) fn generation_error(error: AppCoreError) -> IpcError {
             message: "The selected model’s vision projector is missing, inaccessible or needs verification. Open Settings to locate or download it.".to_owned(),
             retryable: false,
         },
+        AppCoreError::SkillInstructionLimit => IpcError::payload_too_large(
+            "The selected skill exceeds the 5,000-token instruction limit. Choose a shorter skill or clear the selection."
+        ),
+        AppCoreError::SkillResourceLimit => IpcError::payload_too_large(
+            "The bundled skill text exceeds the 4,000-token resource limit for this request."
+        ),
         AppCoreError::WorkingContext(agent_core::WorkingContextError::ContextCapacityGap) => IpcError {
             code: IpcErrorCode::Unsupported,
             message: "Context capacity gap: the required current inputs cannot fit safely. Select a model with a larger context or narrow the current input. This conversation and its exact historical inputs remain retained for recall.".to_owned(),

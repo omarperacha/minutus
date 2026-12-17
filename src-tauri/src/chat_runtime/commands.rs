@@ -43,6 +43,17 @@ fn start_chat_generation_blocking(
     let request_id = RequestId(uuid::Uuid::now_v7().to_string());
     let activity = core.begin_chat_activity().map_err(app_core_error)?;
     let chat_activity = control.begin(request_id.clone(), activity)?;
+    let active_skill = match request
+        .skill_selection
+        .map(|skill| core.activate_skill(skill, &chat_activity))
+        .transpose()
+    {
+        Ok(skill) => skill,
+        Err(error) => {
+            control.finish(&request_id);
+            return Err(error);
+        }
+    };
     let project_id = request.project_id;
     let conversation_id = match request.conversation_id {
         Some(conversation_id) => {
@@ -108,6 +119,7 @@ fn start_chat_generation_blocking(
                 chat_activity,
                 selection,
                 settings,
+                active_skill,
             );
         })
         .map_err(|_| {

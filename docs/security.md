@@ -70,6 +70,14 @@ transaction. Removal revokes the registered revision and removes its managed
 snapshot. Preview and inspection present instructions as text, with no
 automatic loading of links or assets.
 
+Explicit activation binds a single chat request to the selected enabled
+revision. Disabling, replacing or removing that revision cancels its active
+request. Minutus passes the instructions to the local model as untrusted data
+and allows only bounded reads of supported text at exact paths in the reviewed
+snapshot. The skill cannot widen tool permissions or skip existing approvals.
+Minutus keeps the injected instructions and read results out of saved tool
+history and recall. The model's response can contain material from the skill.
+
 ## Local machine trust
 
 Minutus assumes a trusted macOS account and operating system. Its Ollama server

@@ -57,6 +57,22 @@ impl ApplicationStore {
             .optional()?)
     }
 
+    /// Checks the live availability of the exact installed skill revision.
+    ///
+    /// # Errors
+    /// Returns a storage error if the check fails.
+    pub fn skill_enabled(&self, id: &str, revision: &str) -> Result<bool, StorageError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT enabled FROM installed_skills WHERE id = ?1 AND revision = ?2",
+                params![id, revision],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
     /// Publishes or replaces exactly the reviewed skill revision in one transaction.
     ///
     /// # Errors

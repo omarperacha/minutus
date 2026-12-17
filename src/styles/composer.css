@@ -362,3 +362,24 @@
   0%, 100% { opacity: 0.25; }
   50% { opacity: 1; }
 }
+
+.composer-skill-chip strong {
+  max-width: 12rem;
+  overflow: hidden;
+  color: var(--color-text-primary);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-skill-chip button {
+  flex: none;
+  padding: 0 var(--space-1);
+  border: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+}
+
+.composer-skill-chip button:hover:not(:disabled) {
+  color: var(--color-text-primary);
+}

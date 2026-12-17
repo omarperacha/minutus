@@ -86,6 +86,10 @@ pub enum AppCoreError {
     ConversationNotFound,
     /// Persisted conversation content is not supported by the active chat adapter.
     UnsupportedConversationContent,
+    /// The complete skill body exceeds the request's instruction allowance.
+    SkillInstructionLimit,
+    /// The bundled resources exceed the request's cumulative allowance.
+    SkillResourceLimit,
     /// Strict model prompt rendering rejected the conversation.
     ModelPrompt(PromptAdapterError),
     /// Trusted agent system-instruction assembly failed safely.
@@ -170,6 +174,12 @@ impl fmt::Display for AppCoreError {
             Self::UnsupportedConversationContent => {
                 formatter.write_str("conversation contains unsupported content")
             }
+            Self::SkillInstructionLimit => {
+                formatter.write_str("skill instructions exceed their token allowance")
+            }
+            Self::SkillResourceLimit => {
+                formatter.write_str("skill resources exceed their token allowance")
+            }
             Self::ModelPrompt(error) => error.fmt(formatter),
             Self::AgentSystemInstructions(error) => error.fmt(formatter),
             Self::WorkingContext(error) => error.fmt(formatter),
@@ -228,7 +238,9 @@ impl Error for AppCoreError {
             | Self::AssetOperationsUnavailable
             | Self::AssetNotFound
             | Self::ConversationNotFound
-            | Self::UnsupportedConversationContent => None,
+            | Self::UnsupportedConversationContent
+            | Self::SkillInstructionLimit
+            | Self::SkillResourceLimit => None,
             Self::WorkspaceAuthorization(error) => Some(error),
             Self::DiagnosticExport(error) => Some(error),
             Self::TransactionAudit(error) => Some(error),

@@ -74,6 +74,8 @@ impl ChatPromptScope<'_> {
     }
 }
 
+mod skill_context;
+
 struct WorkingPromptContext<'a> {
     working: &'a working_context::WorkingConversation,
     summary: Option<&'a agent_core::UntrustedWorkingContextSummary>,
@@ -542,6 +544,33 @@ impl AppCore {
         )
     }
 
+    fn chat_prompt_profile(
+        &self,
+        (generation_id, conversation): (&str, &Conversation),
+        limits: (Option<u32>, u32),
+        scope: ChatPromptScope<'_>,
+        skill: Option<&crate::SkillPrompt>,
+    ) -> Result<model_runtime::ActiveInferenceProfile, AppCoreError> {
+        if scope
+            .cancellation
+            .is_some_and(|flag| flag.load(Ordering::Acquire))
+        {
+            return Err(InferenceError::Cancelled.into());
+        }
+        let selection = self
+            .conversation_model(&conversation.id)?
+            .ok_or(AppCoreError::InstalledModelNotFound)?;
+        let profile = self.inference_profile_for_selection(&selection, limits)?;
+        if let Some(skill) = skill {
+            self.check_skill_prompt_budget(
+                skill,
+                (profile.binding(), profile.context_tokens()),
+                (generation_id, scope.activity.map(Arc::as_ref), conversation),
+            )?;
+        }
+        Ok(profile)
+    }
+
     #[expect(
         clippy::too_many_arguments,
         reason = "both preparation entry points share the same trusted admission inputs"
@@ -560,17 +589,12 @@ impl AppCore {
         context_tokens_override: Option<u32>,
         continuation: Option<&crate::ChatPromptContinuation>,
     ) -> Result<PreparedChatGeneration, AppCoreError> {
-        if scope
-            .cancellation
-            .is_some_and(|flag| flag.load(Ordering::Acquire))
-        {
-            return Err(InferenceError::Cancelled.into());
-        }
-        let selection = self
-            .conversation_model(&conversation.id)?
-            .ok_or(AppCoreError::InstalledModelNotFound)?;
-        let limits = (context_tokens_override, maximum_output_tokens);
-        let profile = self.inference_profile_for_selection(&selection, limits)?;
+        let profile = self.chat_prompt_profile(
+            (generation_id, conversation),
+            (context_tokens_override, maximum_output_tokens),
+            scope,
+            orchestration.skill_prompt(),
+        )?;
         let scope = scope.bind_answer_recovery(
             orchestration.answer_recovery(),
             profile.binding(),
@@ -895,16 +919,16 @@ impl AppCore {
             adapter,
             reasoning_strength,
         } = adapter_context;
+        let orchestration = orchestration.as_ref();
         let mut asset_ids = Vec::new();
-        let mut focused_call_ids = history_focus(conversation, orchestration.as_ref());
+        let mut focused_call_ids = history_focus(conversation, orchestration);
         presentation.extend_focus(conversation, &mut focused_call_ids);
         let mut host_tail = Vec::new();
         let mut messages = Vec::with_capacity(working.message_range().len().saturating_add(1));
         let system_content =
-            working_system_content(conversation, current_date, adapter, orchestration.as_ref())?;
-        let answer_recovery = orchestration
-            .as_ref()
-            .is_some_and(|context| context.answer_recovery().is_some());
+            working_system_content(conversation, current_date, adapter, orchestration)?;
+        let answer_recovery =
+            orchestration.is_some_and(|context| context.answer_recovery().is_some());
         if let Some(ledger) = ledger.filter(|_| !answer_recovery) {
             let encoded = serde_json::to_string(ledger)
                 .map_err(|_| WorkingContextError::InvalidCheckpoint)?;
@@ -912,7 +936,7 @@ impl AppCore {
                 "\n<authoritative_execution_ledger trust=\"host\">{encoded}</authoritative_execution_ledger>"
             ));
         }
-        if let Some(orchestration) = orchestration.as_ref() {
+        if let Some(orchestration) = orchestration {
             let tail = orchestration.render_tail();
             if !tail.is_empty() {
                 host_tail.push(format!("\n{tail}"));
@@ -932,10 +956,14 @@ impl AppCore {
             host_tail.push("\n<context_pressure_projection trust=\"host\">Older completed tool exchanges may be omitted from this projection. User dialogue, the current accepted plan, recent native pairs and the latest image producer remain selected. This does not change stored history, permissions or outcomes. Use the advertised scoped recall and its selection manifest for any needed omitted result; do not guess missing content.</context_pressure_projection>".to_owned());
         }
         append_selection_manifest(&mut host_tail, &tools, conversation, &history_source)?;
-        let history = history_source
+        let mut history = history_source
             .iter()
             .map(|message| prompt_message(message, &mut asset_ids, presentation, rich_evidence))
             .collect::<Result<Vec<_>, AppCoreError>>()?;
+        skill_context::append_to_current_user(
+            &mut history,
+            orchestration.and_then(ToolOrchestrationContext::skill_prompt),
+        )?;
         if let Some(summary) = summary {
             messages.push(PromptMessage::User {
                 content: vec![PromptContent::Text(summary.render_for_prompt()?)],
@@ -962,7 +990,7 @@ impl AppCore {
         );
         let historical_tool_names = selected_tool_names(&history);
         messages.extend(history);
-        append_partial_answer(&mut messages, orchestration.as_ref());
+        append_partial_answer(&mut messages, orchestration);
         append_host_capsule(&mut messages, &host_tail);
         Ok((
             PromptRenderRequest {

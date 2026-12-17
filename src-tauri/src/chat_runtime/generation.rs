@@ -48,6 +48,7 @@ mod recovery_flow;
 #[cfg(debug_assertions)]
 pub(crate) use recovery_flow::qualify_stage_argument_recovery;
 mod round;
+mod skills;
 mod state;
 mod stream_display;
 mod telemetry;
@@ -161,6 +162,7 @@ pub(super) fn run_chat_generation(
     chat_activity: Arc<ChatActivityLease>,
     selection: Option<ipc_types::ModelSelection>,
     settings: ChatGenerationSettings,
+    active_skill: Option<app_core::ActiveSkill>,
 ) {
     let conversation_id = conversation.id.clone();
     let mut sequence = 0_u32;
@@ -183,6 +185,7 @@ pub(super) fn run_chat_generation(
         &mut model_passes,
         selection.as_ref(),
         settings,
+        active_skill,
     );
     let event = match terminal {
         ChatTerminal::Final {
@@ -338,6 +341,7 @@ fn execute_chat_generation(
     model_passes: &mut Vec<TaskActivity>,
     selection: Option<&ipc_types::ModelSelection>,
     settings: ChatGenerationSettings,
+    active_skill: Option<app_core::ActiveSkill>,
 ) -> ChatTerminal {
     if let Some(selection) = selection
         && let Err(error) = core.activate_conversation_model(
@@ -360,6 +364,7 @@ fn execute_chat_generation(
     let mut telemetry = RequestExecutionTelemetry::new();
     let mut tool_state = GenerationToolState {
         recall_scope: recall_scope::RecallScope::for_conversation(conversation),
+        skill: active_skill.map(skills::SkillTurn::new),
         ..GenerationToolState::default()
     };
     let terminal = execute_chat_generation_inner(
@@ -455,8 +460,9 @@ fn execute_chat_generation_inner(
     let mut provider_prefix = ProviderPromptPrefixTracker::default();
     for round in 0..=MAX_CHAT_TOOL_ROUNDS {
         let answer_recovery = tool_state.answer_recovery.clone();
-        if chat_activity.is_cancelled() {
-            return ChatTerminal::Cancelled;
+        if let Err(terminal) = skills::check_active(core, tool_state.skill.as_ref(), chat_activity)
+        {
+            return terminal;
         }
         if let Err(terminal) = workspace_access::require_planned_write_access(
             tool_state,
@@ -470,7 +476,7 @@ fn execute_chat_generation_inner(
         tool_state.observe_recovery_checkpoint();
         tool_state.select_bounded_stage_contract(&all_tools, workspace_mutation_tools_available);
         let projected_tools = tool_state.projected_tools(&all_tools);
-        let tools = if answer_recovery.is_some() {
+        let mut tools = if answer_recovery.is_some() {
             Vec::new()
         } else if tool_state.plan_policy.uses_advisory_stages() {
             // V6 keeps one stable, permissive execution catalogue. The bounded
@@ -479,6 +485,12 @@ fn execute_chat_generation_inner(
         } else {
             bounded_stage_tools(projected_tools, tool_state.active_stage_contract.as_ref())
         };
+        if tool_state.skill.is_some()
+            && answer_recovery.is_none()
+            && !tool_state.plan_policy.final_response_ready()
+        {
+            tools.push(skills::resource_tool());
+        }
         if answer_recovery.is_none()
             && let Err(terminal) = tool_state.admit_stable_execution_prefix(&tools)
         {
@@ -524,7 +536,8 @@ fn execute_chat_generation_inner(
                 )
                 .with_active_task_references(crate::chat_tools::active_task_references(
                     &conversation,
-                ));
+                ))
+                .with_skill_prompt(state.skill.as_ref().map(skills::SkillTurn::prompt));
             match &answer_recovery {
                 Some(answer) => context.for_answer_only_recovery(
                     answer.binding_sha256.clone(),
@@ -679,6 +692,10 @@ fn execute_chat_generation_inner(
                 continue;
             }
         };
+        if let Err(terminal) = skills::check_active(core, tool_state.skill.as_ref(), chat_activity)
+        {
+            return terminal;
+        }
         if let Some(answer) = &answer_recovery
             && let Err(terminal) = answer.finish(&mut generated)
         {
@@ -697,6 +714,58 @@ fn execute_chat_generation_inner(
         telemetry.record_image_counts(tool_state.rich_input_presentations.counts());
         telemetry.set_plan_revision(tool_state.plan_policy.revision());
         let post_round_started = Instant::now();
+        if generated.calls.iter().any(skills::is_resource_call) {
+            if generated.reason != GenerationCompletion::Stop
+                || !tool_state.admits_tool_batch(round, &generated.calls)
+            {
+                return terminal_error(
+                    tool_loop_limit_error(),
+                    GenerationFailureCategory::ToolValidation,
+                );
+            }
+            if !tools
+                .iter()
+                .any(|tool| tool.name == skills::READ_SKILL_RESOURCE)
+            {
+                return terminal_error(
+                    skills::not_available(),
+                    GenerationFailureCategory::ToolValidation,
+                );
+            }
+            tool_state.record_calls(&generated.calls);
+            let Some(skill) = tool_state.skill.as_mut() else {
+                return terminal_error(
+                    skills::not_available(),
+                    GenerationFailureCategory::ToolValidation,
+                );
+            };
+            let activity = skill.read_round(
+                core,
+                (request_id, chat_activity, &conversation),
+                round,
+                &generated.calls,
+            );
+            emit_chat_event(
+                app,
+                &conversation.id,
+                GenerationEvent::Activity {
+                    request_id: request_id.clone(),
+                    sequence: next_sequence(sequence),
+                    activity: activity.clone(),
+                },
+            );
+            model_passes.push(activity);
+            telemetry.finish_round_post(
+                core,
+                request_id,
+                &conversation,
+                round,
+                post_round_started,
+                true,
+                false,
+            );
+            continue;
+        }
         match plan_pending::defer_preplan_calls(
             app,
             core,
@@ -1147,6 +1216,7 @@ pub(super) fn prepare_chat_generation(
         return Err(ChatTerminal::Cancelled);
     }
     let duplicate_tool_definition = has_duplicate_tool_names(&tools);
+    let has_skill = orchestration.has_skill_prompt();
     let prepared = core
         .prepare_chat_prompt_for_activity(
             &request_id.0,
@@ -1178,10 +1248,15 @@ pub(super) fn prepare_chat_generation(
                     duplicate_tool_definition,
                     &error,
                 );
-                terminal_error(
-                    generation_error(error),
-                    GenerationFailureCategory::PromptPreparation,
-                )
+                let error = if has_skill && matches!(
+                    error, AppCoreError::WorkingContext(agent_core::WorkingContextError::ContextCapacityGap)
+                        | AppCoreError::ContextAdmission(agent_core::ContextAdmissionError::ContextLimitExceeded { .. })
+                ) {
+                    IpcError::payload_too_large("The selected skill and chat exceed the available context. Choose a larger context or clear the skill and resend.")
+                } else {
+                    generation_error(error)
+                };
+                terminal_error(error, GenerationFailureCategory::PromptPreparation)
             }
         })?;
     if chat_activity.is_cancelled() {

@@ -34,10 +34,10 @@ use crate::{
     PermissionRequestId, ProjectId, ProjectSummary, ProjectWorkspaceRole, ProjectWorkspaceSummary,
     PublicWalletState, RenameConversationRequest, RequestId, RuntimeState,
     SetConversationModelRequest, SetDefaultModelRequest, SimulationState, SkillDetails,
-    SkillGitHubImport, SkillGitHubSelection, SkillPreview, SkillSource, StartDictationRequest,
-    TaskActivity, TaskActivityKind, TaskActivityStatus, ToolCallId, ToolName, ToolOutcome,
-    ToolRequest, ToolResult, ToolResultPart, TransactionAction, TransactionField,
-    TransactionProposal, TransactionProposalId, TransactionSimulation,
+    SkillGitHubImport, SkillGitHubSelection, SkillPreview, SkillSelection, SkillSource,
+    StartDictationRequest, TaskActivity, TaskActivityKind, TaskActivityStatus, ToolCallId,
+    ToolName, ToolOutcome, ToolRequest, ToolResult, ToolResultPart, TransactionAction,
+    TransactionField, TransactionProposal, TransactionProposalId, TransactionSimulation,
     UpdateProjectWorkspacePermissionRequest, WalletAvailability, WalletId, WorkspaceGrantId,
     WorkspacePermissionLevel, X402ApprovalDecision, X402ApprovalReviewOutcome,
 };
@@ -50,6 +50,7 @@ pub fn typescript_bindings() -> String {
     let declarations = [
         AssetId::decl(&config),
         SkillSource::decl(&config),
+        SkillSelection::decl(&config),
         SkillDetails::decl(&config),
         InstalledSkill::decl(&config),
         SkillPreview::decl(&config),

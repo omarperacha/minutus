@@ -67,7 +67,7 @@ pub use project::{
 };
 pub use skills::{
     InspectedSkill, InstalledSkill, SkillDetails, SkillGitHubImport, SkillGitHubSelection,
-    SkillPreview, SkillSource,
+    SkillPreview, SkillSelection, SkillSource,
 };
 pub use speech::{
     DictationAccepted, DictationBinding, DictationCommand, DictationEvent, DictationEventKind,

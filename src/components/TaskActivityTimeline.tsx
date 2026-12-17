@@ -15,6 +15,7 @@ const BOTTOM_THRESHOLD_PX = 24;
 const activityLabels: Record<TaskActivityKind, string> = {
   modelReasoning: "Model reasoning",
   modelPass: "Model pass",
+  skill: "Skill",
   fileRead: "File read",
   fileWrite: "File write",
   search: "Search",
@@ -29,6 +30,7 @@ const activityLabels: Record<TaskActivityKind, string> = {
 const activityMarks: Record<TaskActivityKind, string> = {
   modelReasoning: "✦",
   modelPass: "◌",
+  skill: "◇",
   fileRead: "↳",
   fileWrite: "↳",
   search: "⌕",

@@ -91,6 +91,21 @@ pub(super) fn execute_chat_generation_round(
         settings,
         &tool_state.prompt_continuation,
     )?;
+    if let Some(activity) = tool_state.skill.as_mut().and_then(|skill| {
+        skill.bind_tokenizer(&prepared.binding, prepared.context_tokens);
+        skill.activation_activity(request_id)
+    }) {
+        emit_chat_event(
+            app,
+            &conversation.id,
+            GenerationEvent::Activity {
+                request_id: request_id.clone(),
+                sequence: next_sequence(sequence),
+                activity: activity.clone(),
+            },
+        );
+        model_passes.push(activity);
+    }
     let preparation_ms = preparation_started.elapsed().as_millis();
     tool_state.contract_report.bind(
         &prepared.binding,

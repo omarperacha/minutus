@@ -464,6 +464,7 @@ pub struct ToolOrchestrationContext {
     recovery_diagnostic: Option<ToolRecoveryDiagnostic>,
     active_task_references: Vec<ToolTaskReference>,
     answer_recovery: Option<AnswerRecovery>,
+    skill_prompt: Option<crate::SkillPrompt>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -724,7 +725,25 @@ impl ToolOrchestrationContext {
             recovery_diagnostic: None,
             active_task_references: Vec::new(),
             answer_recovery: None,
+            skill_prompt: None,
         }
+    }
+
+    /// Carries one active skill's untrusted data in the request-local prompt.
+    #[must_use]
+    pub fn with_skill_prompt(mut self, skill: Option<crate::SkillPrompt>) -> Self {
+        self.skill_prompt = skill;
+        self
+    }
+
+    /// Whether the round includes an explicitly activated skill.
+    #[must_use]
+    pub const fn has_skill_prompt(&self) -> bool {
+        self.skill_prompt.is_some()
+    }
+
+    pub(crate) const fn skill_prompt(&self) -> Option<&crate::SkillPrompt> {
+        self.skill_prompt.as_ref()
     }
 
     /// Requests one tool-free Qwen4 answer using the binding of the prior pass.

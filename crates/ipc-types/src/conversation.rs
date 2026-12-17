@@ -163,6 +163,10 @@ pub struct ChatRequest {
     /// Optional installed model selected in the composer for this conversation.
     #[serde(default)]
     pub model_selection: Option<ModelSelection>,
+    /// Explicit skill selection scoped to this message.
+    #[serde(default)]
+    #[ts(optional)]
+    pub skill_selection: Option<crate::SkillSelection>,
     /// Selected total context capacity; absent uses the model's recommendation.
     #[serde(default)]
     pub context_tokens: Option<u32>,

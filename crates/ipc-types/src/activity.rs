@@ -11,6 +11,8 @@ pub enum TaskActivityKind {
     ModelReasoning,
     /// Host-observed model pass with content-free phase timing.
     ModelPass,
+    /// Explicit skill activation or a read of its local bundled resources.
+    Skill,
     /// Sandboxed computation with no project data authority.
     PureComputation,
     /// Sandboxed computation over explicitly bound project files.

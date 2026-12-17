@@ -439,6 +439,17 @@ impl ValidateIpc for ChatRequest {
             validate_id("modelVersion", &selection.model_version)?;
         }
 
+        if let Some(skill) = &self.skill_selection {
+            validate_non_empty_bounded("skillSelection.id", &skill.id, 36)?;
+            if skill.revision.len() != 64
+                || !skill.revision.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                return Err(IpcError::invalid_request(
+                    "skillSelection.revision must contain 64 hexadecimal characters",
+                ));
+            }
+        }
+
         if self.asset_ids.len() > MAX_CHAT_ASSETS {
             return Err(IpcError::payload_too_large(format!(
                 "assetIds exceeds the limit of {MAX_CHAT_ASSETS}"
@@ -717,6 +728,7 @@ mod tests {
             text: "x".repeat(MAX_CHAT_TEXT_BYTES + 1),
             asset_ids: Vec::new(),
             model_selection: None,
+            skill_selection: None,
             context_tokens: None,
             extended_output: false,
             effort: None,
@@ -732,6 +744,7 @@ mod tests {
             text: "hello".to_owned(),
             asset_ids: Vec::new(),
             model_selection: None,
+            skill_selection: None,
             context_tokens: None,
             extended_output: false,
             effort: None,
@@ -787,6 +800,7 @@ mod tests {
                 .map(|index| AssetId(format!("asset-{index}")))
                 .collect(),
             model_selection: None,
+            skill_selection: None,
             context_tokens: None,
             extended_output: false,
             effort: None,

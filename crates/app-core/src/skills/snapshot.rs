@@ -64,6 +64,10 @@ impl Snapshot {
         Ok(())
     }
 
+    pub(super) fn file(&self, path: &str) -> Option<&[u8]> {
+        self.files.get(path).map(Vec::as_slice)
+    }
+
     pub(super) fn remaining(&self) -> usize {
         (MAX_PACKAGE - self.size).min(MAX_FILE)
     }

@@ -21,6 +21,16 @@ folder: string,
  */
 commit: string, };
 
+export type SkillSelection = {
+/**
+ * Opaque installed skill identity.
+ */
+id: string,
+/**
+ * SHA-256 revision shown when the skill was selected.
+ */
+revision: string, };
+
 export type SkillDetails = {
 /**
  * Validated canonical name.
@@ -1885,7 +1895,7 @@ sha256: string, };
 
 export type JsonValue = null | boolean | number | string | Array<JsonValue> | { [key in string]: JsonValue };
 
-export type TaskActivityKind = "modelReasoning" | "modelPass" | "pureComputation" | "projectComputation" | "fileRead" | "fileWrite" | "search" | "proposedWrite" | "permissionDecision" | "transactionPreparation" | "transactionStatus";
+export type TaskActivityKind = "modelReasoning" | "modelPass" | "skill" | "pureComputation" | "projectComputation" | "fileRead" | "fileWrite" | "search" | "proposedWrite" | "permissionDecision" | "transactionPreparation" | "transactionStatus";
 
 export type TaskActivityStatus = "pending" | "inProgress" | "completed" | "reused" | "compacted" | "partial" | "failed" | "cancelled" | "approved" | "denied";
 
@@ -2108,6 +2118,10 @@ assetIds: Array<AssetId>,
  * Optional installed model selected in the composer for this conversation.
  */
 modelSelection: ModelSelection | null,
+/**
+ * Explicit skill selection scoped to this message.
+ */
+skillSelection?: SkillSelection,
 /**
  * Selected total context capacity; absent uses the model's recommendation.
  */

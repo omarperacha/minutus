@@ -10,6 +10,7 @@ pub(super) struct GenerationToolState {
     // Request-budget charges, excluding valid v6 advisory checkpoints. Telemetry
     // independently records every emitted call, including checkpoints/rejections.
     pub(super) total_calls: usize,
+    pub(super) skill: Option<super::skills::SkillTurn>,
     pub(super) recall_scope: super::recall_scope::RecallScope,
     pub(super) consecutive_discovery_calls: usize,
     pub(super) phase_correction_scopes: BTreeMap<String, usize>,

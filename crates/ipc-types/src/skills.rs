@@ -108,3 +108,13 @@ pub enum SkillGitHubImport {
     /// A repository with multiple candidates.
     Selection(SkillGitHubSelection),
 }
+
+/// Exact installed revision selected by the user for one message.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SkillSelection {
+    /// Opaque installed skill identity.
+    pub id: String,
+    /// SHA-256 revision shown when the skill was selected.
+    pub revision: String,
+}

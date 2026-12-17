@@ -44,6 +44,7 @@ export function milestoneLabel(activity: TaskActivity): string {
     case "transactionStatus": return "Checking transaction";
     case "modelReasoning": return "Thinking";
     case "modelPass": return "Reading context and generating";
+    case "skill": return activity.title;
   }
 }
 

@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import type { ChatEffort, CatalogueModel, ModelSelection } from "../../generated/ipc";
 import { capacityForModel, contextOptionsForModel } from "../models/availability";
 import type { CapacityChoice } from "../models/availability";
@@ -12,11 +13,12 @@ type ComposerSettingsProps = {
   onModelChange: (model: ModelSelection) => void;
   onCapacityChange: (capacity: CapacityChoice) => void;
   onEffortChange: (effort: ChatEffort | null) => void;
+  children?: ReactNode;
 };
 
 export function ComposerSettings({
   models, model, capacity, effort, disabled, loadingModel,
-  onModelChange, onCapacityChange, onEffortChange,
+  onModelChange, onCapacityChange, onEffortChange, children,
 }: ComposerSettingsProps) {
   const installed = models.filter((candidate) => candidate.installed && candidate.chatSelectable);
   const selected = models.find((candidate) => candidate.id === model?.modelId && candidate.version === model.modelVersion);
@@ -72,6 +74,7 @@ export function ComposerSettings({
           <option value="deep">Deep</option>
         </select>
       </label>
+      {children}
     </div>
   );
 }
