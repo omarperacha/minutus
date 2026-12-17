@@ -3,6 +3,128 @@
 
 export type AssetId = string;
 
+export type SkillSource = { "kind": "folder",
+/**
+ * Display name of the selected folder.
+ */
+folder: string, } | { "kind": "gitHub",
+/**
+ * Public repository in owner/repository form.
+ */
+repository: string,
+/**
+ * Path inside the repository.
+ */
+folder: string,
+/**
+ * Resolved commit identifier.
+ */
+commit: string, };
+
+export type SkillDetails = {
+/**
+ * Validated canonical name.
+ */
+name: string,
+/**
+ * Description supplied by the author.
+ */
+description: string,
+/**
+ * License declaration, if present.
+ */
+license: string | null,
+/**
+ * Environment requirements supplied by the author.
+ */
+compatibility: string | null,
+/**
+ * Uninterpreted extension or dependency declarations.
+ */
+ignoredFields: Array<string>,
+/**
+ * Whether the package contains scripts.
+ */
+hasScripts: boolean,
+/**
+ * Whether the author restricts the skill to explicit invocation.
+ */
+authorExplicitOnly: boolean,
+/**
+ * Source of the snapshot.
+ */
+source: SkillSource,
+/**
+ * Snapshot content digest.
+ */
+revision: string, };
+
+export type InstalledSkill = {
+/**
+ * Stable local identity.
+ */
+id: string,
+/**
+ * Installed snapshot information.
+ */
+details: SkillDetails,
+/**
+ * Whether the skill is enabled.
+ */
+enabled: boolean,
+/**
+ * Whether the user restricts it to explicit invocation.
+ */
+explicitOnly: boolean, };
+
+export type SkillPreview = {
+/**
+ * Short-lived identifier issued by the host.
+ */
+reviewId: string,
+/**
+ * Snapshot information.
+ */
+details: SkillDetails,
+/**
+ * Markdown instructions, presented as untrusted text.
+ */
+instructions: string,
+/**
+ * Current installation with the same canonical name, if any.
+ */
+replaces: InstalledSkill | null, };
+
+export type InspectedSkill = {
+/**
+ * Installed snapshot information.
+ */
+installed: InstalledSkill,
+/**
+ * Markdown instructions, presented as untrusted text.
+ */
+instructions: string, };
+
+export type SkillGitHubSelection = {
+/**
+ * Short-lived host discovery identifier.
+ */
+discoveryId: string,
+/**
+ * Public repository in owner/repository form.
+ */
+repository: string,
+/**
+ * Pinned commit.
+ */
+commit: string,
+/**
+ * Candidate folder paths in the pinned repository. Empty string is the root.
+ */
+folders: Array<string>, };
+
+export type SkillGitHubImport = { "kind": "preview", "value": SkillPreview } | { "kind": "selection", "value": SkillGitHubSelection };
+
 export type ConversationId = string;
 
 export type ProjectId = string;

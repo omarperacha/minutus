@@ -95,6 +95,18 @@ After changing folder permissions, you can retry in the same chat. Minutus can
 reuse previously discovered file references, subject to current access checks.
 See [security](security.md) for the exact boundary.
 
+## Skills
+
+Open **Skills** in the sidebar and select **Import Folder** for a local
+Agent Skills folder containing `SKILL.md`. Choose **Add from GitHub** to
+paste a public repository link and select a skill, or use a link to the skill
+folder or its `SKILL.md`. In chat, send something like
+`add this skill https://github.com/anthropics/skills` to open the same review.
+
+Review the instructions, source and any declared requirements before installing.
+Minutus saves a private snapshot. The Skills tab can inspect, disable, replace
+and remove that copy. Replacement preserves your availability settings.
+
 ## Optional features
 
 - **Web search:** save a Brave Search API key in **Minutus settings**. Queries go

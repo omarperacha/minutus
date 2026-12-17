@@ -22,11 +22,13 @@ type ProjectSidebarProps = {
   onCreateProject: () => void;
   onConversationSelected: (conversation: Conversation | null) => void;
   onWalletSelected: () => void;
+  onSkillsSelected: () => void;
   onAppSettingsSelected: () => void;
   onBack: () => void;
   backLabel: string;
   settingsSelected: boolean;
   walletSelected: boolean;
+  skillsSelected: boolean;
   appSettingsSelected: boolean;
   historyVersion: number;
   projectPending: boolean;
@@ -53,11 +55,13 @@ export function ProjectSidebar({
   onCreateProject,
   onConversationSelected,
   onWalletSelected,
+  onSkillsSelected,
   onAppSettingsSelected,
   onBack,
   backLabel,
   settingsSelected,
   walletSelected,
+  skillsSelected,
   appSettingsSelected,
   historyVersion,
   projectPending,
@@ -294,6 +298,12 @@ export function ProjectSidebar({
       {error ? <p className="conversation-error" role="alert">{error}</p> : null}
 
       <div className="application-navigation">
+        <button className="project-settings-link" type="button" data-selected={skillsSelected}
+          onClick={skillsSelected ? onBack : onSkillsSelected} disabled={runtimeStatus !== "ready"}
+          aria-label={skillsSelected ? backLabel : undefined}>
+          {skillsSelected ? <NavigationBackIcon /> : <svg className="settings-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14v16H5zM8 8h8M8 12h8M8 16h5" /></svg>}
+          {skillsSelected ? "Back" : "Skills"}
+        </button>
         <button className="project-settings-link wallet-link" type="button" data-selected={walletSelected} onClick={walletSelected ? onBack : onWalletSelected} aria-label={walletSelected ? backLabel : undefined}>
           {walletSelected ? <NavigationBackIcon /> : <svg className="wallet-glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7.5A2.5 2.5 0 0 1 6.5 5h11A2.5 2.5 0 0 1 20 7.5V9h-5.5A2.5 2.5 0 0 0 12 11.5v1a2.5 2.5 0 0 0 2.5 2.5H20v1.5a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5v-9Z"/><path d="M14.5 10.5H21v3h-6.5a1 1 0 0 1-1-1v-1a1 1 0 0 1 1-1Z"/></svg>}
           {walletSelected ? "Back" : "Wallet"}

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-confirm-skill-install"
+description = "Enables the confirm_skill_install command without any pre-configured scope."
+commands.allow = ["confirm_skill_install"]
+
+[[permission]]
+identifier = "deny-confirm-skill-install"
+description = "Denies the confirm_skill_install command without any pre-configured scope."
+commands.deny = ["confirm_skill_install"]

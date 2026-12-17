@@ -8,6 +8,7 @@ import type { ActiveChatResponse } from "./components/chat/generationActivity";
 import { CreateProjectDialog } from "./components/CreateProjectDialog";
 import { ProjectSettings } from "./components/ProjectSettings";
 import { ProjectSidebar } from "./components/ProjectSidebar";
+import type { SkillImportRequest } from "./components/skills/importRequest";
 import { SpeechModelSettings } from "./components/SpeechModelSettings";
 import { WebSearchSettings } from "./components/WebSearchSettings";
 import { ReleaseUpdateSettings } from "./components/ReleaseUpdateSettings";
@@ -29,6 +30,7 @@ import type {
   PublicWalletState,
 } from "./generated/ipc";
 
+const SkillsWorkspace = lazy(() => import("./components/skills/SkillsWorkspace").then((module) => ({ default: module.SkillsWorkspace })));
 const ModelFileActions = lazy(() => import("./components/models/ModelFileActions").then((module) => ({ default: module.ModelFileActions })));
 
 type RuntimeStatus = "connecting" | "ready" | "preview";
@@ -120,6 +122,8 @@ export function App() {
   const [showProjectSettings, setShowProjectSettings] = useState(false);
   const [showAppSettings, setShowAppSettings] = useState(false);
   const [showWallet, setShowWallet] = useState(false);
+  const [showSkills, setShowSkills] = useState(false);
+  const [skillImportRequest, setSkillImportRequest] = useState<SkillImportRequest | null>(null);
   const [wallet, setWallet] = useWalletState(showWallet);
   const [conversationHistoryVersion, setConversationHistoryVersion] = useState(0);
   const [activeChatResponse, setActiveChatResponse] = useState<ActiveChatResponse | null>(null);
@@ -297,6 +301,7 @@ export function App() {
     setShowProjectSettings(false);
     setShowAppSettings(false);
     setShowWallet(false);
+    setShowSkills(false);
     localStorage.setItem(LAST_PROJECT_KEY, project.id);
   }, []);
 
@@ -304,6 +309,15 @@ export function App() {
     setShowProjectSettings(false);
     setShowAppSettings(false);
     setShowWallet(false);
+    setShowSkills(false);
+  }
+
+  function openSkills(request: SkillImportRequest | null) {
+    setSkillImportRequest(request);
+    setShowProjectSettings(false);
+    setShowAppSettings(false);
+    setShowWallet(false);
+    setShowSkills(true);
   }
 
   async function chooseDefaultModel(candidate: CatalogueModel) {
@@ -392,23 +406,28 @@ export function App() {
         onCreateProject={openProjectCreator}
         onConversationSelected={(conversation) => {
           setActiveConversation(conversation);
+          setShowSkills(false);
           setShowProjectSettings(false);
           setShowAppSettings(false);
           setShowWallet(false);
         }}
         onWalletSelected={() => {
+          setShowSkills(false);
           setShowWallet(true);
           setShowAppSettings(false);
           setShowProjectSettings(false);
         }}
         onAppSettingsSelected={() => {
+          setShowSkills(false);
           setShowAppSettings(true);
           setShowWallet(false);
           setShowProjectSettings(false);
         }}
+        onSkillsSelected={() => openSkills(null)}
+        skillsSelected={showSkills}
         onBack={returnToWorkspace}
         backLabel={backLabel}
-        settingsSelected={showProjectSettings || showAppSettings || showWallet}
+        settingsSelected={showProjectSettings || showAppSettings || showWallet || showSkills}
         walletSelected={showWallet}
         appSettingsSelected={showAppSettings}
         historyVersion={conversationHistoryVersion}
@@ -418,7 +437,9 @@ export function App() {
 
       <main className="workspace">
         <header className="workspace-header">
-          <span>{showWallet
+          <span>{showSkills
+            ? "Skills"
+            : showWallet
             ? "Wallet"
             : showAppSettings
             ? "Minutus settings"
@@ -426,7 +447,7 @@ export function App() {
             ? `${activeProject?.name ?? "Project"} settings`
             : activeConversation?.title ?? activeProject?.name ?? (modelReady ? "Projects" : "Local workspace")}</span>
           <span className="workspace-header-actions">
-            {!showAppSettings && !showWallet ? (
+            {!showAppSettings && !showWallet && !showSkills ? (
               <button className="header-model-button" type="button" onClick={showProjectSettings ? returnToWorkspace : () => {
                 setShowProjectSettings(true);
                 setShowAppSettings(false);
@@ -447,11 +468,16 @@ export function App() {
             onConversationChanged={updateActiveConversation}
             onHistoryChanged={updateConversationHistory}
             onGenerationActivityChanged={updateGenerationActivity}
-            hidden={showWallet || showAppSettings || showProjectSettings}
+            onSkillImport={openSkills}
+            hidden={showWallet || showAppSettings || showProjectSettings || showSkills}
           />
         ) : null}
 
-        {showWallet ? (
+        {showSkills ? (
+          <Suspense fallback={<p role="status">Loading skills…</p>}>
+            <SkillsWorkspace request={skillImportRequest} />
+          </Suspense>
+        ) : showWallet ? (
           <WalletWorkspace wallet={wallet} onChange={setWallet} />
         ) : showAppSettings ? (
           <section className="model-management" aria-labelledby="model-management-title">

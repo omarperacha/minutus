@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-discard-skill-review"
+description = "Enables the discard_skill_review command without any pre-configured scope."
+commands.allow = ["discard_skill_review"]
+
+[[permission]]
+identifier = "deny-discard-skill-review"
+description = "Denies the discard_skill_review command without any pre-configured scope."
+commands.deny = ["discard_skill_review"]

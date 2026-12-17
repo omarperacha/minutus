@@ -77,6 +77,8 @@ tokio = { version = "1.53.3", features = ["macros", "net", "rt", "sync", "time"]
 transaction-policy = { path = "crates/transaction-policy", version = "0.1.0-beta.4" }
 ts-rs = { version = "12.0.1", features = ["no-serde-warnings", "serde-compat"] }
 url = "2.5.8"
+unicode-normalization = "0.1.25"
+yaml-rust2 = { version = "=0.13.2", default-features = false }
 uuid = { version = "1.24.0", features = ["v7"] }
 wallet-core = { path = "crates/wallet-core", version = "0.1.0-beta.4" }
 web-retrieval = { path = "crates/web-retrieval", version = "0.1.0-beta.4" }

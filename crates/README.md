@@ -126,6 +126,8 @@ by focused modules rather than accumulated in the facade:
   conversion and scheduling support;
 - `computation/` owns model-facing computation contracts, granted project-input
   binding and verified result preparation;
+- `skills/` owns bounded package acquisition, review and immutable snapshot
+  verification. The app-storage registry commits each snapshot with its metadata;
 - `web/` owns permissioned search, retrieval authorisation, result preparation
   and managed remote-asset handoff;
 - `workspace/` separates project/grant coordination from privileged filesystem

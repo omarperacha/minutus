@@ -13,6 +13,7 @@ mod generation;
 mod model;
 mod permission;
 mod project;
+mod skills;
 mod speech;
 mod tool;
 mod transaction;
@@ -63,6 +64,10 @@ pub use permission::{PermissionDecision, PermissionKind, PermissionOutcome, Perm
 pub use project::{
     CreateProjectRequest, ProjectSummary, ProjectWorkspaceRole, ProjectWorkspaceSummary,
     UpdateProjectWorkspacePermissionRequest,
+};
+pub use skills::{
+    InspectedSkill, InstalledSkill, SkillDetails, SkillGitHubImport, SkillGitHubSelection,
+    SkillPreview, SkillSource,
 };
 pub use speech::{
     DictationAccepted, DictationBinding, DictationCommand, DictationEvent, DictationEventKind,

@@ -56,6 +56,20 @@ ambiguous outcomes do not authorise another payment. The localhost/testnet
 qualification transport is compiled only in debug builds. See [x402 scope and
 qualification](x402.md).
 
+## Skill installation
+
+Skill sources and instructions are untrusted. A folder import requires native
+selection. A GitHub import uses public HTTPS endpoints, a pinned commit and a
+bounded package read. Only a user action can publish the reviewed snapshot.
+Skill dependencies and executable files are stored as inert data. Imported
+files carry no authority to access project files, credentials, the wallet or
+network tools.
+
+The app stores registry records and snapshot bytes in the same SQLite
+transaction. Removal revokes the registered revision and removes its managed
+snapshot. Preview and inspection present instructions as text, with no
+automatic loading of links or assets.
+
 ## Local machine trust
 
 Minutus assumes a trusted macOS account and operating system. Its Ollama server

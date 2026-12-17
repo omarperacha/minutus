@@ -38,6 +38,7 @@ mod models;
 mod projects;
 mod rich_evidence;
 mod semantic_compaction;
+mod skills;
 mod workspaces;
 
 use assets::query_unreferenced_assets;

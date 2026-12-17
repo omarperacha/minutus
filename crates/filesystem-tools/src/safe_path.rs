@@ -5,7 +5,7 @@ use std::{
     ffi::{OsStr, OsString},
     fmt,
     fs::File,
-    os::unix::ffi::OsStrExt,
+    os::unix::{ffi::OsStrExt, fs::MetadataExt},
     path::{Path, PathBuf},
 };
 
@@ -133,6 +133,65 @@ impl WorkspaceDirectory {
     /// unsafe, the path crosses a mount, or the directory cannot be opened safely.
     pub fn open_directory(&self, relative_path: impl AsRef<Path>) -> Result<File, SafePathError> {
         self.open_entry(relative_path.as_ref(), ExpectedType::Directory, |_, _| {})
+    }
+
+    /// Binds a selected import directory without following links during traversal.
+    ///
+    /// # Errors
+    /// Returns an error if the selection changes, overlaps private data or
+    /// contains inadmissible path components.
+    pub fn open_import_source(
+        selection: &Path,
+        private: &crate::PrivateDirectory,
+    ) -> Result<Self, SafePathError> {
+        let selected = std::fs::symlink_metadata(selection).map_err(SafePathError::Io)?;
+        if !selected.is_dir() {
+            return Err(SafePathError::UnexpectedFileType);
+        }
+        // Resolve OS aliases such as /var once. Walk the canonical path by
+        // descriptor so a later ancestor replacement cannot redirect the open.
+        let canonical = selection.canonicalize().map_err(SafePathError::Io)?;
+        crate::path_policy::validate_path(&canonical)?;
+        let relative = canonical
+            .strip_prefix("/")
+            .map_err(|_| SafePathError::InvalidRelativePath)?;
+        #[cfg(target_os = "macos")]
+        let traversal = OFlags::from_bits_retain(libc::O_SEARCH as u32);
+        #[cfg(not(target_os = "macos"))]
+        let traversal = OFlags::RDONLY;
+        let traversal = traversal | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW;
+        let mut directory = fs::open("/", traversal, Mode::empty()).map_err(open_error)?;
+        for component in relative.components() {
+            directory = fs::openat(directory, component.as_os_str(), traversal, Mode::empty())
+                .map_err(open_error)?;
+        }
+        let root = fs::openat(
+            directory,
+            ".",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC | OFlags::NOFOLLOW,
+            Mode::empty(),
+        )
+        .map(File::from)
+        .map_err(open_error)?;
+        let actual = identity(&fs::fstat(&root).map_err(io_error)?);
+        if (actual.device, actual.inode) != (selected.dev(), selected.ino()) {
+            return Err(SafePathError::UnexpectedFileType);
+        }
+        private.reject_overlap(&root)?;
+        Ok(Self {
+            root,
+            identity: actual,
+            private_directory: Some(private.clone()),
+        })
+    }
+
+    /// Opens the root itself for bounded enumeration by a host importer.
+    ///
+    /// # Errors
+    /// Returns an error if the held directory is no longer admissible.
+    pub fn open_import_root(&self) -> Result<File, SafePathError> {
+        self.validate_opened(&self.root, ExpectedType::Directory)?;
+        self.root.try_clone().map_err(SafePathError::Io)
     }
 
     pub(crate) fn resolve_write_target(

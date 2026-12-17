@@ -140,6 +140,7 @@ mod dictation;
 mod models;
 pub use models::ExternalModelAccess;
 mod shutdown;
+mod skills;
 use models::ollama_service::{OllamaService, OllamaShutdown};
 mod working_context;
 mod workspace;
@@ -249,6 +250,7 @@ pub struct AppCore {
     ollama_shutdown: OllamaShutdown,
     ollama_generations: Mutex<HashMap<String, DownloadCancellation>>,
     storage: Mutex<ApplicationStore>,
+    skills: skills::Skills,
     workspace_operations: workspace::WorkspaceOperationGate,
     private_data: filesystem_tools::PrivateDirectory,
     asset_files: AssetFileStore,
@@ -470,6 +472,7 @@ impl AppCore {
             ollama_shutdown,
             ollama_generations: Mutex::new(HashMap::new()),
             storage: Mutex::new(storage),
+            skills: skills::Skills::default(),
             workspace_operations: workspace::WorkspaceOperationGate::new(),
             private_data: filesystem_tools::PrivateDirectory::open(data_directory)
                 .map_err(FilesystemToolError::from)?,

@@ -28,6 +28,15 @@ pub use read_tools::{
     MAX_SEARCH_FILES, MAX_SEARCH_MATCHES, MAX_SEARCH_QUERY_BYTES, MAX_SEARCH_TOTAL_BYTES, list,
     read_bytes, read_text, scan, search, stat,
 };
+/// Applies the workspace broker's protected-path exclusions to an import path.
+///
+/// # Errors
+///
+/// Returns an error when any path component is protected.
+pub fn validate_import_path(path: &std::path::Path) -> Result<(), SafePathError> {
+    path_policy::validate_path(path)
+}
+
 pub use safe_path::{SafePathError, WorkspaceDirectory, WorkspaceIdentity};
 pub use write_tools::{
     FilesystemAppliedChange, FilesystemTextReplacement, FilesystemUndoChange,

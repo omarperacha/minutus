@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-skill-availability"
+description = "Enables the set_skill_availability command without any pre-configured scope."
+commands.allow = ["set_skill_availability"]
+
+[[permission]]
+identifier = "deny-set-skill-availability"
+description = "Denies the set_skill_availability command without any pre-configured scope."
+commands.deny = ["set_skill_availability"]

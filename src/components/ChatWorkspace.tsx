@@ -1,3 +1,4 @@
+import { skillImportRequest, type SkillImportRequest } from "./skills/importRequest";
 import { modelAvailabilityLabel } from "./models/availability";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -78,6 +79,7 @@ type ChatWorkspaceProps = {
   onConversationChanged: (conversation: Conversation) => void;
   onHistoryChanged: () => void;
   onGenerationActivityChanged: (response: ActiveChatResponse | null) => void;
+  onSkillImport: (request: SkillImportRequest) => void;
   hidden: boolean;
 };
 
@@ -351,6 +353,7 @@ export function ChatWorkspace({
   onConversationChanged,
   onHistoryChanged,
   onGenerationActivityChanged,
+  onSkillImport,
   hidden,
 }: ChatWorkspaceProps) {
   const [projectHasNoFolders, setProjectHasNoFolders] = useState(false);
@@ -730,7 +733,14 @@ export function ChatWorkspace({
 
   async function sendMessage() {
     const text = draft.trim();
-    if (text.length === 0 || generating || importingAttachments || dictation.active || modelLoading || selectedModel === null) return;
+    if (text.length === 0 || generating || importingAttachments || dictation.active) return;
+    const importRequest = attachments.length === 0 ? skillImportRequest(text) : null;
+    if (importRequest) {
+      updateDraft("");
+      onSkillImport(importRequest);
+      return;
+    }
+    if (modelLoading || selectedModel === null) return;
     if (!selectedCatalogue || !selectedModelAvailable) {
       setModelError("The chosen model is no longer available. Choose an installed model to continue.");
       return;
@@ -1147,7 +1157,7 @@ export function ChatWorkspace({
               className="send-action"
               type="button"
               onClick={sendMessage}
-              disabled={draft.trim().length === 0 || importingAttachments || dictation.active || modelLoading || !selectedModelAvailable || attachmentLimitExceeded}
+              disabled={draft.trim().length === 0 || importingAttachments || dictation.active || ((attachments.length !== 0 || !skillImportRequest(draft)) && (modelLoading || !selectedModelAvailable || attachmentLimitExceeded))}
               aria-label="Send message"
             >
               ↑
