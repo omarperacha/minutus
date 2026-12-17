@@ -68,6 +68,12 @@ impl Snapshot {
         self.files.get(path).map(Vec::as_slice)
     }
 
+    pub(super) fn entries(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.files
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()))
+    }
+
     pub(super) fn remaining(&self) -> usize {
         (MAX_PACKAGE - self.size).min(MAX_FILE)
     }

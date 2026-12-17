@@ -502,7 +502,12 @@ fn execute_chat_generation_inner(
         let offered_skills = skill_catalogue.as_ref().filter(|_| {
             skill_round && tool_state.skill.is_none() && (round == 0 || skill_correction.is_some())
         });
-        if skill_round && tool_state.skill.is_some() {
+        if skill_round
+            && tool_state
+                .skill
+                .as_ref()
+                .is_some_and(skills::SkillTurn::can_read_resources)
+        {
             tools.push(skills::resource_tool());
         } else if let Some(catalogue) = offered_skills {
             tools.push(catalogue.tool(skill_correction));
@@ -768,7 +773,13 @@ fn execute_chat_generation_inner(
             } else {
                 skills::READ_SKILL_RESOURCE
             };
-            if !tools.iter().any(|tool| tool.name == tool_name) {
+            let retained_read = !activates_skill
+                && skill_round
+                && tool_state
+                    .skill
+                    .as_ref()
+                    .is_some_and(|skill| skill.can_acknowledge_duplicate(&generated.calls));
+            if !retained_read && !tools.iter().any(|tool| tool.name == tool_name) {
                 skills::trace_operation(
                     core,
                     (request_id, &conversation.id),

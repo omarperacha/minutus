@@ -305,9 +305,12 @@ Read this reference when changing agent behaviour, tools or orchestration; the
   the activation and revision. Revocation stops the active request, and the
   ordinary tool approvals apply throughout.
 - Inference recovery recognises newly admitted bundled skill text and host
-  activation corrections as changes to the request. Repeated reads and
-  unchanged corrections do not reset the no-progress guard. Development
-  telemetry records skill operation outcomes without arguments or skill content.
+  activation corrections as changes to the request. Completed reads are marked
+  in the prompt and the reader is withdrawn once every supported file has been
+  read. A duplicate request reuses the retained text and gets one correction.
+  If it repeats, the reader closes for the rest of the request and the model can
+  answer with existing results. Development telemetry records skill operation
+  outcomes without arguments or skill content.
 - The first tool-capable pass can offer canonical names and short publisher
   descriptions as untrusted data in the current user prompt. The catalogue
   excludes unavailable and explicit-only skills. Selection is a standalone

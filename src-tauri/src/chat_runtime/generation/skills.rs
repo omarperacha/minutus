@@ -211,7 +211,7 @@ pub(super) fn trace_operation(
 pub(super) fn resource_tool() -> PromptToolDefinition {
     PromptToolDefinition {
         name: READ_SKILL_RESOURCE.into(),
-        description: "Read one UTF-8 reference or template from the active skill for this message. Use the exact relative path named by that skill, for example references/guide.md. Call this tool alone, only when that resource is needed. It reads the installed snapshot and has no project, network or execution access.".into(),
+        description: "Read an unread UTF-8 reference or template from the active skill for this message. Use the exact skill-relative path, for example references/guide.md, and call this alone. A path already present under resources has been read successfully. Use the text already returned for it. The reader has access only to the installed snapshot.".into(),
         parameters: serde_json::json!({
             "type": "object",
             "properties": { "path": { "type": "string", "minLength": 1, "maxLength": 1024 } },
@@ -255,6 +255,8 @@ pub(super) struct SkillTurn {
     active: ActiveSkill,
     resources: Vec<SkillResource>,
     feedback: Option<IpcError>,
+    duplicate_correction: bool,
+    reader_closed: bool,
     announced: bool,
     tokenizer: Option<(GenerationBinding, u32)>,
 }
@@ -265,6 +267,8 @@ impl SkillTurn {
             active,
             resources: Vec::new(),
             feedback: None,
+            duplicate_correction: false,
+            reader_closed: false,
             announced: false,
             tokenizer: None,
         }
@@ -275,17 +279,41 @@ impl SkillTurn {
     }
 
     pub(super) fn prompt(&self) -> SkillPrompt {
-        self.active.prompt(
-            &self.resources,
-            self.feedback.as_ref().map(|error| error.message.clone()),
-        )
+        let notice = if self.reader_closed {
+            Some("The bundled reader is closed for this request after repeated duplicate reads. Use the results already returned and continue with the task.".into())
+        } else if let Some(error) = &self.feedback {
+            Some(error.message.clone())
+        } else if self.duplicate_correction {
+            Some("The requested file was already read successfully. Use its existing entry under resources and continue with the task.".into())
+        } else {
+            None
+        };
+        self.active.prompt(&self.resources, notice)
     }
 
-    pub(super) fn admission_state(&self) -> (usize, Option<&IpcErrorCode>) {
+    pub(super) fn admission_state(&self) -> (usize, Option<&IpcErrorCode>, bool, bool) {
         (
             self.resources.len(),
             self.feedback.as_ref().map(|error| &error.code),
+            self.duplicate_correction,
+            self.reader_closed,
         )
+    }
+
+    pub(super) fn can_read_resources(&self) -> bool {
+        !self.reader_closed && self.active.has_unread_text(&self.resources)
+    }
+
+    pub(super) fn can_acknowledge_duplicate(&self, calls: &[ParsedToolCall]) -> bool {
+        !self.reader_closed
+            && !self.duplicate_correction
+            && read_path(calls).is_ok_and(|path| self.has_resource(path))
+    }
+
+    fn has_resource(&self, path: &str) -> bool {
+        self.resources
+            .iter()
+            .any(|resource| resource.path() == path)
     }
 
     pub(super) fn activation_activity(&mut self, request_id: &RequestId) -> Option<TaskActivity> {
@@ -322,15 +350,35 @@ impl SkillTurn {
     ) -> TaskActivity {
         let result = self.read(core, (&request_id.0, chat_activity, conversation), calls);
         self.feedback = result.as_ref().err().cloned();
+        let (title, detail, status) = match result {
+            Ok(true) => {
+                self.reader_closed |= self.duplicate_correction;
+                self.duplicate_correction = true;
+                (
+                    "Used retained bundled text",
+                    Some("This file was already read in this request.".into()),
+                    TaskActivityStatus::Reused,
+                )
+            }
+            Ok(false) => {
+                self.duplicate_correction = false;
+                (
+                    "Read bundled skill text",
+                    None,
+                    TaskActivityStatus::Completed,
+                )
+            }
+            Err(error) => (
+                "Read bundled skill text",
+                Some(error.message),
+                TaskActivityStatus::Failed,
+            ),
+        };
         activity(
             format!("{}:skill-resource-{round}", request_id.0),
-            "Read bundled skill text".into(),
-            self.feedback.as_ref().map(|error| error.message.clone()),
-            match result {
-                Ok(true) => TaskActivityStatus::Reused,
-                Ok(false) => TaskActivityStatus::Completed,
-                Err(_) => TaskActivityStatus::Failed,
-            },
+            title.into(),
+            detail,
+            status,
         )
     }
 
@@ -342,11 +390,7 @@ impl SkillTurn {
     ) -> Result<bool, IpcError> {
         let path = read_path(calls)?;
         core.validate_active_skill(&self.active)?;
-        if self
-            .resources
-            .iter()
-            .any(|resource| resource.path() == path)
-        {
+        if self.has_resource(path) {
             return Ok(true);
         }
         let (binding, context) = self.tokenizer.as_ref().ok_or_else(not_available)?;
@@ -515,6 +559,10 @@ mod tests {
             "---\nname: release-summary\ndescription: Release notes\n---\nRead the template.\n",
         )?;
         fs::write(folder.join("references/template.md"), "## Highlights\n")?;
+        fs::write(
+            folder.join("references/glossary.txt"),
+            "Release terminology\n",
+        )?;
         let core = AppCore::initialize(fixture.path().join("app-data"))?;
         let preview = core
             .stage_skill_folder(&folder)
@@ -541,10 +589,12 @@ mod tests {
         );
 
         let skill = state.skill.as_mut().ok_or("missing active skill")?;
+        assert!(skill.can_read_resources());
         let resource = core
             .read_skill_resource(&skill.active, "references/template.md")
             .map_err(|error| error.message)?;
         skill.resources.push(resource);
+        assert!(skill.can_read_resources());
         assert!(
             state
                 .admit_inference(&conversation, &tools, 0, profile, false, None)
@@ -553,6 +603,48 @@ mod tests {
         assert!(
             state
                 .admit_inference(&conversation, &tools, 0, profile, false, None)
+                .is_err()
+        );
+
+        let request = RequestId("skill-request".into());
+        let calls = [call(
+            READ_SKILL_RESOURCE,
+            &[("path", serde_json::json!("references/template.md"))],
+        )];
+        let first_duplicate = state
+            .skill
+            .as_mut()
+            .ok_or("missing active skill")?
+            .read_round(&core, (&request, &lease, &conversation), 2, &calls);
+        assert_eq!(first_duplicate.status, TaskActivityStatus::Reused);
+        assert!(
+            state
+                .admit_inference(&conversation, &tools, 0, profile, false, None)
+                .is_ok()
+        );
+
+        let skill = state.skill.as_mut().ok_or("missing active skill")?;
+        assert!(skill.can_read_resources());
+        let glossary = core
+            .read_skill_resource(&skill.active, "references/glossary.txt")
+            .map_err(|error| error.message)?;
+        skill.resources.push(glossary);
+        assert!(!skill.can_read_resources());
+        skill.resources.pop();
+        let repeated_duplicate =
+            skill.read_round(&core, (&request, &lease, &conversation), 3, &calls);
+        assert_eq!(repeated_duplicate.status, TaskActivityStatus::Reused);
+        assert!(!skill.can_read_resources());
+        assert!(!skill.can_acknowledge_duplicate(&calls));
+        assert_eq!(skill.resources.len(), 1);
+        assert!(
+            state
+                .admit_inference(&conversation, &[], 0, profile, false, None)
+                .is_ok()
+        );
+        assert!(
+            state
+                .admit_inference(&conversation, &[], 0, profile, false, None)
                 .is_err()
         );
         Ok(())
