@@ -15,7 +15,7 @@ use super::skills::SkillTurn;
 pub(super) const NAME: &str = "skill.run_python";
 
 pub(super) enum Outcome {
-    Saved,
+    Saved { file_name: Option<String> },
     Completed,
     Declined,
     SaveCancelled,
@@ -183,5 +183,12 @@ pub(super) fn save_new_artifact(
         let _ = fs::remove_file(destination);
         return Err(IpcError::internal());
     }
-    Ok(Outcome::Saved)
+    // Return a display name as data. Save Panel destinations can be outside
+    // every workspace, and their directory paths are private.
+    let file_name = destination
+        .file_name()
+        .and_then(std::ffi::OsStr::to_str)
+        .filter(|name| name.len() <= 255 && !name.chars().any(char::is_control))
+        .map(ToOwned::to_owned);
+    Ok(Outcome::Saved { file_name })
 }

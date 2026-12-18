@@ -953,8 +953,8 @@ fn execute_chat_generation_inner(
                 }
             };
             let (outcome, detail, status) = match run {
-                skill_python::Outcome::Saved => (
-                    SkillRunOutcome::Saved,
+                skill_python::Outcome::Saved { file_name } => (
+                    SkillRunOutcome::Saved { file_name },
                     "The approved artifact was saved to the location selected by the user.".into(),
                     TaskActivityStatus::Completed,
                 ),

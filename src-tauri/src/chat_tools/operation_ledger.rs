@@ -107,7 +107,9 @@ impl OperationLedger {
 
     /// The redacted terminal outcome of the request's approved skill operation.
     pub(crate) fn skill_receipt(&self) -> Option<(SkillRunOperation, SkillRunOutcome)> {
-        self.skill_attempt.as_ref().map(|attempt| attempt.receipt)
+        self.skill_attempt
+            .as_ref()
+            .map(|attempt| attempt.receipt.clone())
     }
 
     /// Counts a terminal native review or execution once. Arguments stay out of the receipt.
@@ -685,7 +687,12 @@ mod tests {
         ledger.record_skill_attempt(
             &original,
             "revision-a",
-            (SkillRunOperation::FillPdf, SkillRunOutcome::Saved),
+            (
+                SkillRunOperation::FillPdf,
+                SkillRunOutcome::Saved {
+                    file_name: Some("Filled form.pdf".into()),
+                },
+            ),
         );
         assert_eq!(
             ledger.observe_suppressed_skill_call(&retry, "revision-a"),
@@ -710,7 +717,8 @@ mod tests {
         );
         assert!(matches!(
             ledger.skill_receipt(),
-            Some((SkillRunOperation::FillPdf, SkillRunOutcome::Saved))
+            Some((SkillRunOperation::FillPdf, SkillRunOutcome::Saved { file_name: Some(ref name) }))
+                if name == "Filled form.pdf"
         ));
         assert_eq!(ledger.useful_result_sequence(), 1);
         assert!(!ledger.workspace_mutation_verified());

@@ -328,6 +328,8 @@ Read this reference when changing agent behaviour, tools or orchestration; the
   work. Validation failures before native approval use bounded tool recovery
   and leave execution available. Once a native review or run has an outcome,
   the operation ledger retains a redacted receipt and a request-local digest.
+  A completed native save returns the selected basename as display data and
+  confirms delivery even when the destination is outside the workspace.
   An equivalent repeat reuses the result and a changed request needs a new turn.
   Other calls remain subject to ordinary validation. Initial execution must be
   called alone.
