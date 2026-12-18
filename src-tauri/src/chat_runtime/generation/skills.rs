@@ -331,15 +331,15 @@ impl SkillTurn {
         if std::mem::replace(&mut self.announced, true) {
             return None;
         }
-        let label = if self.active.model_selected() {
-            format!("Model selected {}", self.active.name())
+        let detail = if self.active.model_selected() {
+            "Minutus chose this skill for your request."
         } else {
-            format!("Activated {} explicitly", self.active.name())
+            "You asked to use this skill."
         };
         Some(activity(
             format!("{}:skill-activation", request_id.0),
-            label,
-            Some(format!("Revision {}", self.active.revision())),
+            format!("Loaded the {} skill", self.active.name()),
+            Some(detail.into()),
             TaskActivityStatus::Completed,
         ))
     }

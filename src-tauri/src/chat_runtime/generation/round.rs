@@ -93,7 +93,16 @@ pub(super) fn execute_chat_generation_round(
     )?;
     if let Some(activity) = tool_state.skill.as_mut().and_then(|skill| {
         skill.bind_tokenizer(&prepared.binding, prepared.context_tokens);
-        skill.activation_activity(request_id)
+        let activity = skill.activation_activity(request_id)?;
+        #[cfg(debug_assertions)]
+        core.record_development_tool_trace(&serde_json::json!({
+            "event": "skill_activation_admitted",
+            "requestId": request_id.0,
+            "conversationId": conversation.id.0,
+            "revision": skill.active().revision(),
+            "modelSelected": skill.active().model_selected(),
+        }));
+        Some(activity)
     }) {
         emit_chat_event(
             app,

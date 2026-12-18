@@ -112,8 +112,8 @@ the model, which can select a suitable one and read its bundled text references
 and templates as needed. To name a particular skill, start the message with
 “Use the release-summary skill to summarise these notes.” **Only when named in
 chat** reserves a skill for this form of request.
-The activity timeline shows how the skill was selected and which revision was
-used. Activation applies to the current response.
+The activity timeline shows which skill was loaded and whether you named it
+or Minutus chose it. Activation applies to the current response.
 
 ## Optional features
 

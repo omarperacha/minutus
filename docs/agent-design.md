@@ -302,7 +302,8 @@ Read this reference when changing agent behaviour, tools or orchestration; the
   read supported bundled text on demand. Instructions and cumulative resources
   have separate token limits and stay subject to whole-prompt admission. Skill
   data and the read exchange live in request memory. Saved activity identifies
-  the activation and revision. Revocation stops the active request, and the
+  the skill and how it was selected. The development trace records the admitted
+  revision. Revocation stops the active request, and the
   ordinary tool approvals apply throughout.
 - Inference recovery recognises newly admitted bundled skill text and host
   activation corrections as changes to the request. Completed reads are marked
