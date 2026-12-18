@@ -78,13 +78,18 @@ snapshot. The skill cannot widen tool permissions or skip existing approvals.
 Minutus keeps the injected instructions and read results out of saved tool
 history and recall. The model's response can contain material from the skill.
 
-The local Python qualification route is separate from chat. It reviews stable
-copies through a project read grant, rechecks that grant and the selected skill
-revision, and stages the copies in a private scratch directory. The signed test
-worker runs Python with a deny-default policy, reads the staged snapshot and
-inputs, and writes under the run's output directory. It uses a fixed local
-qualification toolchain. Desktop chat retains the text-only skill contract
-while packaged worker admission and cleanup for arbitrary scripts are pending.
+An installed skill can offer one Python invocation when the desktop build pins
+the signed Python service. Native review presents the script, arguments and
+exact inputs. The byte-matched PDF skill can also offer the qualified form fill
+with native review of the source and field values. The host rechecks the project grant and
+skill revision, then passes private copies to the packaged service. Python
+cannot create processes. The supervisor launches the pinned Poppler
+executables separately and reaps each child. Python sees their bounded render
+results through a compatibility adapter. It can only write to named scratch
+outputs. The app returns a bounded PDF and a native save panel creates a new
+file at the user's chosen location. Standalone scripts can produce a bounded
+UTF-8 artifact through the same save panel. Only the PDF route can request the
+supervised renderer.
 
 ## Local machine trust
 

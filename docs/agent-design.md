@@ -319,6 +319,17 @@ Read this reference when changing agent behaviour, tools or orchestration; the
   one correction while sibling calls remain undispatched. A leading explicit
   user invocation takes precedence. An unavailable or oversized selection can
   fall back to an ordinary response.
+- A build with the packaged Python service can offer `skill.fill_pdf` for
+  the exact qualified PDF snapshot. It handles one standalone fill request
+  through native approval of the exact source and field values, isolated
+  execution, then a native save panel. The result is request-local. The
+  attempted operation withdraws the tool for that turn, and no incidental
+  tool call from a mixed batch is dispatched.
+- Other activated scripts can use the standalone `skill.run_python` operation
+  with native approval of literal arguments and exact project inputs. The
+  script receives only its installed snapshot and staged copies from Minutus.
+  A run without project inputs needs no project grant. A requested UTF-8
+  artifact is delivered through native save.
 
 - Interpret relevant-tool exposure as a bounded credible option set, not a
   single predicted happy path. Keep recovery controls such as semantic-plan

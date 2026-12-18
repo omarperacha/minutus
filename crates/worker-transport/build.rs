@@ -2,6 +2,7 @@
 use std::{env, error::Error, path::PathBuf, process::Command};
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=native/client.c");
+    println!("cargo:rerun-if-changed=python-qualification/client.c");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return Ok(());
     }
@@ -27,11 +28,34 @@ fn main() -> Result<(), Box<dyn Error>> {
     if !status.success() {
         return Err("Native worker client compilation failed".into());
     }
+    let python_object = out.join("python_client.o");
+    if !Command::new("xcrun")
+        .args([
+            "clang",
+            "-arch",
+            "arm64",
+            "-mmacosx-version-min=13.3",
+            "-std=c11",
+            "-fblocks",
+            "-Wall",
+            "-Wextra",
+            "-Werror",
+            "-c",
+            "python-qualification/client.c",
+            "-o",
+        ])
+        .arg(&python_object)
+        .status()?
+        .success()
+    {
+        return Err("Native Python client compilation failed".into());
+    }
     let archive = out.join("libworker_transport_client.a");
     if !Command::new("xcrun")
         .args(["ar", "rcs"])
         .arg(&archive)
         .arg(&object)
+        .arg(&python_object)
         .status()?
         .success()
     {

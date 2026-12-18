@@ -584,6 +584,7 @@ dependencies = [
  "uuid",
  "wallet-core",
  "web-retrieval",
+ "worker-transport",
  "x402-client",
  "yaml-rust2",
  "zeroize",

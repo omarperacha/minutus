@@ -62,6 +62,7 @@ mod model_commands;
 mod model_file_access;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod native_qwen4;
+mod skill_pdf_qualification;
 mod stage_recovery_qualification;
 use external_model_commands::{
     download_model_module, forget_external_model, register_external_model,
@@ -399,6 +400,7 @@ fn main() -> ExitCode {
     if let Some(result) = stage_recovery_qualification::dispatch()
         .or_else(contract_workflow_qualification::dispatch)
         .or_else(contract_source_qualification::dispatch)
+        .or_else(skill_pdf_qualification::dispatch)
     {
         return result;
     }

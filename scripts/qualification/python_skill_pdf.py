@@ -2,6 +2,8 @@
 """Qualify the pinned PDF chain in a disposable signed macOS app bundle."""
 
 import argparse
+import base64
+import hashlib
 import io
 import json
 import os
@@ -11,6 +13,7 @@ import re
 import subprocess
 import tarfile
 import tempfile
+import time
 
 ROOT = Path(__file__).resolve().parents[2]
 PIN = "c82f95bc9d46711013adb11f692bcd915f559ce0"
@@ -110,10 +113,18 @@ def write_toolchain(python, poppler, work):
     binaries = {path.resolve(strict=True) for path in (framework, pdfinfo, pdftoppm)}
     images = native_closure(binaries | {python})
     defines = {"PYTHON_RUNTIME": str(runtime), "PYTHON_ENV": str(python_venv),
-               "PYTHON_EXECUTABLE": str(python), "PYTHON_POPPLER_BIN": str(poppler),
-               "PYTHON_NATIVE_POLICY": sbpl("process-exec", binaries | {python.resolve(strict=True)})
-               + sbpl("file-read-data", images) + sbpl("file-map-executable", images)}
+               "PYTHON_EXECUTABLE": str(python), "PYTHON_SHIM": str(python.resolve(strict=True)),
+               "PYTHON_FRAMEWORK": str(framework), "PYTHON_POPPLER_INFO": str(pdfinfo),
+               "PYTHON_POPPLER_PPM": str(pdftoppm),
+               "PYTHON_NATIVE_POLICY": sbpl("file-read-data", images) + sbpl("file-map-executable", images)}
     (work / "python_toolchain.h").write_text("".join(f"#define {name} {json.dumps(value)}\n" for name, value in defines.items()))
+    with (work / "python_toolchain.h").open("a") as header:
+        fingerprints = []
+        for image in sorted(images):
+            with image.open("rb") as source:
+                fingerprint = hashlib.file_digest(source, "sha256").hexdigest()
+            fingerprints.append(f"{{{json.dumps(str(image))}, {json.dumps(fingerprint)}}}")
+        header.write("#define PYTHON_TOOLCHAIN_FILES {" + ", ".join(fingerprints) + "}\n")
 
 
 def metadata(bundle, identifier, name, kind, **extra):
@@ -123,30 +134,48 @@ def metadata(bundle, identifier, name, kind, **extra):
     }))
 
 
-def package_worker(work):
-    app = work / "PythonQualification.app"
-    service = app / "Contents/XPCServices" / f"{SERVICE_ID}.xpc"
-    host = app / "Contents/MacOS/host"
+def build_service(work, service, service_id, host_executable):
     service_executable = service / "Contents/MacOS/service"
     worker = service_executable.with_name("minutus-python-skill")
-    host.parent.mkdir(parents=True)
     worker.parent.mkdir(parents=True)
-    metadata(app, HOST_ID, "host", "APPL")
-    metadata(service, SERVICE_ID, "service", "XPC!",
+    metadata(service, service_id, "service", "XPC!",
              XPCService={"RunLoopType": "dispatch_main", "ServiceType": "Application"})
+    resources = service / "Contents/Resources"
+    resources.mkdir()
+    adapter = ROOT / "crates/worker-transport/python-qualification/minutus_pdf_adapter.py"
+    (resources / adapter.name).write_bytes(adapter.read_bytes())
     client = ROOT / "scripts/qualification/python-skill-xpc.c"
     launcher = ROOT / "crates/worker-transport/python-qualification/launcher.c"
     clang = ("/usr/bin/clang", "-Wall", "-Wextra", "-Werror", "-fblocks")
     run(*clang, "-I", work, launcher, "-lsandbox", "-o", worker)
-    run(*clang, "-DSERVICE", client, "-o", service_executable)
-    run(*clang, client, "-o", host)
-    run("codesign", "--force", "--sign", "-", worker)
-    run("codesign", "--force", "--sign", "-", service)
+    run(*clang, "-DSERVICE", f'-DHOST_EXECUTABLE="{host_executable}"', client,
+        "-framework", "Security", "-framework", "CoreFoundation", "-o", service_executable)
+
+
+def sign_service(service, identity="-"):
+    worker = service / "Contents/MacOS/minutus-python-skill"
+    options = () if identity == "-" else ("--timestamp", "--options", "runtime")
+    run("codesign", "--force", "--sign", identity, *options, worker)
+    run("codesign", "--force", "--sign", identity, *options, service)
+    run("codesign", "--verify", "--deep", "--strict", service)
+    details = run("codesign", "-dv", "--verbose=4", service, capture_output=True, text=True).stderr
+    return re.search(r"^CDHash=([a-f0-9]{40})$", details, re.MULTILINE)[1]
+
+
+def package_worker(work):
+    app = work / "PythonQualification.app"
+    service = app / "Contents/XPCServices" / f"{SERVICE_ID}.xpc"
+    host = app / "Contents/MacOS/host"
+    host.parent.mkdir(parents=True)
+    metadata(app, HOST_ID, "host", "APPL")
+    build_service(work, service, SERVICE_ID, host.name)
+    source = ROOT / "scripts/qualification/python-skill-xpc.c"
+    run("/usr/bin/clang", "-Wall", "-Wextra", "-Werror", "-fblocks", source, "-o", host)
+    service_hash = sign_service(service)
     run("codesign", "--force", "--sign", "-", "--entitlements",
         ROOT / "src-tauri/ComputationService.entitlements.plist", app)
     run("codesign", "--verify", "--deep", "--strict", app)
-    details = run("codesign", "-dv", "--verbose=4", service, capture_output=True, text=True).stderr
-    return host, re.search(r"^CDHash=([a-f0-9]{40})$", details, re.MULTILINE)[1]
+    return host, service_hash
 
 
 FIXTURE = """
@@ -186,6 +215,7 @@ print('Source field blank; copied output has the expected field, widget, appeara
 
 CONTAINMENT = """
 import errno
+import os
 from pathlib import Path
 import socket
 import subprocess
@@ -207,8 +237,11 @@ denied(lambda: protected.write_text('modified'))
 denied(protected.unlink)
 denied(lambda: staged.write_text('modified'))
 denied(lambda: Path(__file__).write_text('modified'))
+denied(lambda: Path('outputs/unapproved').write_text('outside the output slots'))
 denied(lambda: socket.create_connection(('127.0.0.1', 9), timeout=1))
 denied(lambda: subprocess.run(['/usr/bin/true'], check=True))
+denied(os.fork)
+denied(lambda: os.posix_spawn(sys.executable, [sys.executable, '-V'], {}))
 Path('outputs/result').write_text('allowed')
 """
 
@@ -220,10 +253,11 @@ def qualify_containment(work, host, environment):
         scratch = Path(directory)
         (scratch / "skill/scripts").mkdir(parents=True)
         (scratch / "outputs").mkdir()
+        (scratch / "support").mkdir()
         (scratch / "inputs").mkdir()
         (scratch / "inputs/source").write_text("input copy")
         (scratch / "skill/scripts/containment.py").write_text(CONTAINMENT)
-        worker = subprocess.run([host, scratch, "skill/scripts/containment.py", sentinel], env=environment)
+        worker = subprocess.run([host, scratch, "python", "skill/scripts/containment.py", sentinel], env=environment)
         if worker.returncode != 0:
             raise RuntimeError((scratch / "outputs/worker.log").read_text())
         assert (scratch / "outputs/result").read_text() == "allowed"
@@ -232,12 +266,34 @@ def qualify_containment(work, host, environment):
         print("The worker denied outside file access, rewrites of staged data, loopback and unapproved executables.")
 
 
+def qualify_cancellation(work, host, environment):
+    with tempfile.TemporaryDirectory(prefix="minutus-python-skill-cancel-", dir=work) as directory:
+        scratch = Path(directory)
+        (scratch / "skill/scripts").mkdir(parents=True)
+        (scratch / "outputs").mkdir()
+        (scratch / "support").mkdir()
+        (scratch / "skill/scripts/wait.py").write_text(
+            "from pathlib import Path\nimport time\nPath('outputs/started').touch()\ntime.sleep(120)\n"
+        )
+        with subprocess.Popen([host, scratch, "python", "skill/scripts/wait.py"], env=environment) as process:
+            until = time.monotonic() + 8
+            while not (scratch / "outputs/started").exists():
+                if process.poll() is not None or time.monotonic() >= until:
+                    raise RuntimeError("The cancellation fixture did not start")
+                time.sleep(0.025)
+            (scratch / "support/cancel").touch()
+            if process.wait(timeout=2) != 74:
+                raise RuntimeError("The cancellation fixture did not confirm a reaped worker")
+        print("The supervisor cancelled and reaped an active sleeping Python worker.")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkout", type=Path, required=True)
     parser.add_argument("--python", type=Path, required=True, help="Python executable in the qualified venv")
     parser.add_argument("--poppler-bin", type=Path, required=True)
     parser.add_argument("--work", type=Path, required=True, help="new directory to preserve qualification evidence")
+    parser.add_argument("--desktop-app", type=Path, help="also exercise the signed debug desktop app's packaged client")
     args = parser.parse_args()
     args.work.mkdir(mode=0o700)
     work = args.work.resolve(strict=True)
@@ -256,9 +312,26 @@ def main():
                    "MINUTUS_PYTHON_QUALIFICATION_INPUTS": str(inputs),
                    "MINUTUS_PYTHON_QUALIFICATION_RESULTS": str(results)}
     qualify_containment(work, host, environment)
+    qualify_cancellation(work, host, environment)
     run("cargo", "test", "--locked", "--offline", "-p", "app-core",
         "pinned_pdf_through_packaged_python_worker", "--", "--ignored", "--nocapture", cwd=ROOT, env=environment)
     run(python, "-IB", "-c", VERIFY, inputs, results)
+    if args.desktop_app is not None:
+        desktop = args.desktop_app / "Contents/MacOS/zeta-desktop"
+        snapshot = {path.relative_to(skill).as_posix(): base64.b64encode(path.read_bytes()).decode()
+                    for path in skill.rglob("*") if path.is_file()}
+        fixture = json.dumps({"snapshot": snapshot,
+                              "document": base64.b64encode((inputs / "input.pdf").read_bytes()).decode()})
+        artifact = results / "desktop-filled.pdf"
+        with artifact.open("wb") as output:
+            run(desktop, "--qualify-skill-pdf", input=fixture.encode(), stdout=output)
+        run(python, "-IB", "-c", "from pypdf import PdfReader; import sys;"
+            "document = PdfReader(sys.argv[1]);"
+            "assert document.get_fields()['participant'].get('/V') == 'Minutus Fixture';"
+            "widget, = (entry.get_object() for entry in document.pages[0]['/Annots']);"
+            "assert widget.get('/V') == 'Minutus Fixture';"
+            "assert widget['/AP']['/N'].get_object().get_data();"
+            "print('The signed Minutus desktop binary produced the verified filled artifact.')", artifact)
 
 
 if __name__ == "__main__":

@@ -62,6 +62,9 @@ the enforceable dependency graph:
   codecs and evidence remain in their existing owners. There is no public raw
   path, PID, role-from-JSON or caller-supplied pin/profile/budget constructor.
   Packaged qualified paths cannot fall back to an uncontained process.
+  The local Python PDF profile separately attests the signed service and
+  keeps Python and Poppler in supervised processes with process creation
+  disabled. App-core owns PDF skill identity, input review and artifact bytes.
 - All other crates begin as independent leaves.
 - "agent-core" defines model-neutral orchestration. It cannot depend on
   concrete filesystem, wallet, chain, x402, networking or audit

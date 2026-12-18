@@ -75,6 +75,7 @@ mv "$STAGED_SERVICE" "$XPC_SERVICE"
 rm "$CONTENTS/Resources/computation-service/payload.sha256"
 rmdir "$CONTENTS/Resources/computation-service"
 python3 "$REPOSITORY_ROOT/scripts/stage_worker_brokers.py" --prepare-bundle "$APPLICATION"
+python3 "$REPOSITORY_ROOT/scripts/stage-python-worker.py" --prepare-bundle "$APPLICATION"
 if ! cmp -s "$RAW_RUNNER" "$SERVICE_RUNNER"; then
   echo "The direct and XPC-staged computation runners differ." >&2
   exit 1

@@ -12,6 +12,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     evm_workers::configure()?;
     solidity_compiler::configure()?;
     worker_brokers::configure()?;
+    configure_python_worker()?;
     verify_release_computation_runner()?;
     verify_release_ollama_payload()?;
     verify_release_whisper_helper()?;
@@ -101,6 +102,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "review_x402_payment",
         ]),
     ))?;
+    Ok(())
+}
+
+fn configure_python_worker() -> Result<(), Box<dyn std::error::Error>> {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
+        return Ok(());
+    }
+    let pin_path = std::path::Path::new("python-worker/cdhash");
+    println!("cargo:rerun-if-changed=python-worker");
+    let pin = if pin_path.exists() {
+        let pin = std::fs::read_to_string(pin_path)?;
+        if pin.len() != 40
+            || !pin
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        {
+            return Err("invalid staged local Python service pin".into());
+        }
+        pin
+    } else {
+        "disabled".into()
+    };
+    let section = std::path::PathBuf::from(std::env::var_os("OUT_DIR").ok_or("missing OUT_DIR")?)
+        .join("python-worker.pin");
+    std::fs::write(&section, pin)?;
+    let section = section
+        .to_str()
+        .filter(|value| !value.contains(','))
+        .ok_or("invalid Python service pin path")?;
+    println!("cargo:rustc-link-arg=-Wl,-sectcreate,__TEXT,__python_worker,{section}");
     Ok(())
 }
 

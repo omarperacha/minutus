@@ -89,3 +89,4 @@ __pycache__/
 /src-tauri/solidity-compiler/manifest.txt
 /src-tauri/solidity-compiler/manifest.txt.incomplete
 /src-tauri/worker-brokers/
+/src-tauri/python-worker/

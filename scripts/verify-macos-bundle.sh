@@ -62,6 +62,7 @@ done
 python3 "$REPOSITORY_ROOT/scripts/stage_evm_workers.py" --verify-bundle "$APPLICATION"
 python3 "$REPOSITORY_ROOT/scripts/stage_solidity_compiler.py" --verify-bundle "$APPLICATION"
 python3 "$REPOSITORY_ROOT/scripts/stage_worker_brokers.py" --verify-bundle "$APPLICATION"
+python3 "$REPOSITORY_ROOT/scripts/stage-python-worker.py" --verify-bundle "$APPLICATION"
 
 read -r SPEECH_DIGEST SPEECH_PATH < "$SPEECH_DIGEST_MANIFEST"
 if [ "$SPEECH_PATH" != "MacOS/zeta-whisper-helper" ] || \

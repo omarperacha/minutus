@@ -1,0 +1,98 @@
+//! Native approval and artifact delivery for the pinned PDF skill operation.
+
+use app_core::{AppCore, ChatActivityLease};
+use ipc_types::{Conversation, IpcError};
+use model_runtime::{ParsedToolCall, PromptToolDefinition};
+use serde_json::json;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
+
+use crate::{chat_tools::ChatToolWorkspace, workspace_bookmark};
+
+use super::{
+    skill_python::{Outcome, save_new_artifact},
+    skills::SkillTurn,
+};
+
+pub(super) const NAME: &str = "skill.fill_pdf";
+
+pub(super) fn tool() -> PromptToolDefinition {
+    PromptToolDefinition {
+        name: NAME.into(),
+        description: "Use the active PDF skill's published form workflow. For a request to fill one PDF, call this operation alone without a separate execution plan. Supply the exact project-relative path of an existing fillable PDF, its workspace alias, and the field IDs, page numbers and values the user requested. Ask for missing field details. Native review authorises a single run and the user chooses where to save the new PDF. The original stays intact. Report the native run result and avoid automatic retries.".into(),
+        parameters: json!({"type":"object","additionalProperties":false,"required":["workspace","path","fields"],"properties":{
+            "workspace":{"type":"string"},"path":{"type":"string","maxLength":1024},
+            "fields":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","additionalProperties":false,
+                "required":["fieldId","page","value"],"properties":{"fieldId":{"type":"string"},"page":{"type":"integer","minimum":1,"maximum":4},"value":{"type":"string"}}}}
+        }}),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run(
+    app: &tauri::AppHandle,
+    core: &AppCore,
+    conversation: &Conversation,
+    activity: &ChatActivityLease,
+    workspaces: &[ChatToolWorkspace],
+    skill: &SkillTurn,
+    calls: &[ParsedToolCall],
+) -> Result<Outcome, IpcError> {
+    let [call] = calls else {
+        return Err(IpcError::invalid_request("Call skill.fill_pdf by itself"));
+    };
+    if call.name != NAME || call.arguments.len() != 3 {
+        return Err(IpcError::invalid_request(
+            "Specify the workspace, exact PDF path and fields",
+        ));
+    }
+    let workspace = call
+        .arguments
+        .get("workspace")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|alias| workspaces.iter().find(|workspace| workspace.alias == alias))
+        .ok_or_else(|| {
+            IpcError::invalid_request("Choose the workspace that contains the source PDF")
+        })?;
+    let input = call
+        .arguments
+        .get("path")
+        .and_then(serde_json::Value::as_str)
+        .filter(|path| {
+            !path.is_empty() && path.len() <= 1024 && !path.chars().any(char::is_control)
+        })
+        .ok_or_else(|| IpcError::invalid_request("Supply an exact project-relative PDF path"))?;
+    let fields = call
+        .arguments
+        .get("fields")
+        .ok_or_else(|| IpcError::invalid_request("Specify exact fields"))?;
+    let bookmark = core
+        .project_workspace_bookmark_data(&conversation.project_id, &workspace.grant_id)
+        .map_err(super::generation_error)?;
+    let access = workspace_bookmark::access(&bookmark)
+        .map_err(|_| IpcError::permission_denied("The project workspace could not be opened"))?;
+    let review = core.review_skill_pdf(
+        skill.active(),
+        &conversation.project_id,
+        &workspace.grant_id,
+        access.path(),
+        input,
+        fields,
+    )?;
+    drop(access);
+    let accepted = !activity.is_cancelled() && app.dialog().message(format!(
+        "Allow the reviewed PDF skill to fill a copy of this form?\n\nWorkspace: {}\nSource: {input}\nSkill revision: {}\nFields: {}\n\nMinutus will ask where to save the filled copy.",
+        workspace.display_name, skill.active().revision(), review.fields()
+    )).title("Run PDF skill?").buttons(MessageDialogButtons::OkCancelCustom("Run once".into(), "Cancel".into())).blocking_show();
+    if !accepted || activity.is_cancelled() {
+        return Ok(Outcome::Declined);
+    }
+    let bytes = core.fill_confirmed_skill_pdf(review)?;
+    save_new_artifact(
+        app,
+        activity,
+        &bytes,
+        "Filled form.pdf",
+        "PDF document",
+        "pdf",
+    )
+}

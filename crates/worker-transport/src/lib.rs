@@ -2,7 +2,9 @@
 //! anonymous pipes received after peer authentication and broker confinement.
 mod identity;
 mod native;
+mod python;
 mod session;
+pub use python::{PythonMode, packaged_python_available, run_packaged_python};
 pub use session::{ReadyChannel, ReapedWorker};
 use std::{error, fmt, sync::atomic::AtomicBool, time::Duration};
 

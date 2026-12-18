@@ -18,10 +18,14 @@ const MAX_INPUT_BYTES: usize = 16 * 1024 * 1024;
 /// Immutable input copies pending a trusted caller's confirmation of this exact run.
 pub struct PythonSkillInputReview<'a> {
     script: PreparedPythonSkillScript<'a>,
+    authority: Option<ProjectReadAuthority>,
+    inputs: Vec<FilesystemReadBytesResult>,
+}
+
+struct ProjectReadAuthority {
     project: ProjectId,
     grant: WorkspaceGrantId,
     capability_revision: String,
-    inputs: Vec<FilesystemReadBytesResult>,
 }
 
 impl<'a> PythonSkillInputReview<'a> {
@@ -47,6 +51,7 @@ impl<'a> PythonSkillInputReview<'a> {
 pub struct StagedPythonSkillFiles<'a> {
     scratch: TempDir,
     script: PreparedPythonSkillScript<'a>,
+    authority: Option<ProjectReadAuthority>,
 }
 
 impl<'a> StagedPythonSkillFiles<'a> {
@@ -64,6 +69,22 @@ impl<'a> StagedPythonSkillFiles<'a> {
 }
 
 impl AppCore {
+    /// Prepares a review for a script that receives no project files.
+    ///
+    /// # Errors
+    /// Rejects revoked or cancelled activations.
+    pub fn review_python_skill_without_inputs<'a>(
+        &self,
+        script: PreparedPythonSkillScript<'a>,
+    ) -> Result<PythonSkillInputReview<'a>, IpcError> {
+        self.validate_skill_script_activation(script.skill())?;
+        Ok(PythonSkillInputReview {
+            script,
+            authority: None,
+            inputs: Vec::new(),
+        })
+    }
+
     /// Copies the exact requested files from a live project read grant in preparation for
     /// trusted confirmation. Input files will be named `inputs/1`, `inputs/2`, and so on.
     ///
@@ -124,9 +145,11 @@ impl AppCore {
         self.validate_skill_script_activation(script.skill())?;
         Ok(PythonSkillInputReview {
             script,
-            project: project.clone(),
-            grant: grant_id.clone(),
-            capability_revision: project_read_capability_revision(project, &grant),
+            authority: Some(ProjectReadAuthority {
+                project: project.clone(),
+                grant: grant_id.clone(),
+                capability_revision: project_read_capability_revision(project, &grant),
+            }),
             inputs,
         })
     }
@@ -144,12 +167,7 @@ impl AppCore {
         let _gate = self
             .read_workspace_operations()
             .map_err(|_| IpcError::internal())?;
-        let grant = self
-            .current_project_read_grant(&review.project, &review.grant)
-            .map_err(|_| stale_grant())?;
-        if project_read_capability_revision(&review.project, &grant) != review.capability_revision {
-            return Err(stale_grant());
-        }
+        self.validate_python_project_authority(review.authority.as_ref())?;
         let mut directory = tempfile::Builder::new();
         directory.prefix("minutus-python-skill-");
         #[cfg(unix)]
@@ -160,7 +178,37 @@ impl AppCore {
         Ok(StagedPythonSkillFiles {
             scratch,
             script: review.script,
+            authority: review.authority,
         })
+    }
+
+    pub(super) fn validate_staged_python_skill(
+        &self,
+        staged: &StagedPythonSkillFiles<'_>,
+    ) -> Result<(), IpcError> {
+        self.validate_skill_script_activation(staged.script.skill())?;
+        let _read = self
+            .read_workspace_operations()
+            .map_err(|_| IpcError::internal())?;
+        self.validate_python_project_authority(staged.authority.as_ref())
+    }
+
+    fn validate_python_project_authority(
+        &self,
+        authority: Option<&ProjectReadAuthority>,
+    ) -> Result<(), IpcError> {
+        let Some(authority) = authority else {
+            return Ok(());
+        };
+        let grant = self
+            .current_project_read_grant(&authority.project, &authority.grant)
+            .map_err(|_| stale_grant())?;
+        if project_read_capability_revision(&authority.project, &grant)
+            != authority.capability_revision
+        {
+            return Err(stale_grant());
+        }
+        Ok(())
     }
 }
 
@@ -171,6 +219,7 @@ fn stage_files(root: &Path, review: &PythonSkillInputReview<'_>) -> std::io::Res
         fs::write(inputs.join((index + 1).to_string()), &input.bytes)?;
     }
     fs::create_dir(root.join("outputs"))?;
+    fs::create_dir(root.join("support"))?;
     let skill = root.join("skill");
     fs::create_dir(&skill)?;
     for (relative, bytes) in review.script.skill().snapshot.entries() {

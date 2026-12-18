@@ -181,6 +181,11 @@ fn pinned_pdf_through_packaged_python_worker() -> Result<(), TestFailure> {
         let script = app.prepare_python_skill_script(&active, &path, &arguments)?;
         let status = Command::new(&host)
             .arg(&scratch)
+            .arg(if *name == "convert_pdf_to_images.py" {
+                "render"
+            } else {
+                "python"
+            })
             .arg(format!("skill/{}", script.relative_path()))
             .args(script.arguments())
             .status()?;

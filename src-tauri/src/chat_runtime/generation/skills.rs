@@ -259,6 +259,7 @@ pub(super) struct SkillTurn {
     reader_closed: bool,
     announced: bool,
     tokenizer: Option<(GenerationBinding, u32)>,
+    pub(super) run_feedback: Option<String>,
 }
 
 impl SkillTurn {
@@ -271,6 +272,7 @@ impl SkillTurn {
             reader_closed: false,
             announced: false,
             tokenizer: None,
+            run_feedback: None,
         }
     }
 
@@ -288,16 +290,23 @@ impl SkillTurn {
         } else {
             None
         };
-        self.active.prompt(&self.resources, notice)
+        self.active
+            .prompt(&self.resources, notice)
+            .with_run_feedback(self.run_feedback.clone())
     }
 
-    pub(super) fn admission_state(&self) -> (usize, Option<&IpcErrorCode>, bool, bool) {
+    pub(super) fn admission_state(&self) -> (usize, Option<&IpcErrorCode>, bool, bool, bool) {
         (
             self.resources.len(),
             self.feedback.as_ref().map(|error| &error.code),
             self.duplicate_correction,
             self.reader_closed,
+            self.run_feedback.is_some(),
         )
+    }
+
+    pub(super) const fn active(&self) -> &ActiveSkill {
+        &self.active
     }
 
     pub(super) fn can_read_resources(&self) -> bool {
@@ -430,7 +439,7 @@ fn read_path(calls: &[ParsedToolCall]) -> Result<&str, IpcError> {
         })
 }
 
-fn activity(
+pub(super) fn activity(
     id: String,
     title: String,
     detail: Option<String>,

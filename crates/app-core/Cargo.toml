@@ -40,6 +40,7 @@ reqwest.workspace = true
 url.workspace = true
 wallet-core.workspace = true
 web-retrieval.workspace = true
+worker-transport.workspace = true
 x402-client.workspace = true
 
 [dev-dependencies]

@@ -3,10 +3,11 @@
 use std::path::Path;
 
 use ipc_types::{IpcError, IpcErrorCode};
+use worker_transport::{PythonMode, packaged_python_available, run_packaged_python};
 
 use crate::AppCore;
 
-use super::{ActiveSkill, snapshot};
+use super::{ActiveSkill, PythonSkillInputReview, snapshot};
 
 const MAX_ARGUMENTS: usize = 64;
 const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
@@ -47,6 +48,68 @@ impl<'a> PreparedPythonSkillScript<'a> {
 }
 
 impl AppCore {
+    /// Whether the active snapshot can offer a packaged Python script operation.
+    #[must_use]
+    pub fn can_run_skill_python(&self, skill: &ActiveSkill) -> bool {
+        packaged_python_available()
+            && skill
+                .snapshot
+                .entries()
+                .any(|(path, _)| is_python_path(path))
+    }
+
+    /// Consumes one approved standalone Python run. The optional text artifact has a single
+    /// fixed scratch name, and the script receives copies of only the reviewed inputs.
+    ///
+    /// # Errors
+    /// Rejects stale grants, unqualified runtimes, cancelled runs and invalid text results.
+    pub fn run_confirmed_python_skill(
+        &self,
+        review: PythonSkillInputReview<'_>,
+        expect_text: bool,
+    ) -> Result<Option<Vec<u8>>, IpcError> {
+        let activity = self.skill_execution_activity(review.script().skill())?;
+        let staged = self.stage_confirmed_python_skill_inputs(review)?;
+        let script = staged.script();
+        self.validate_staged_python_skill(&staged)?;
+        match run_packaged_python(
+            PythonMode::Script,
+            staged.root(),
+            &format!("skill/{}", script.relative_path()),
+            script.arguments(),
+            activity.cancellation_flag(),
+        ) {
+            Ok(0) => (),
+            Ok(78) | Err(worker_transport::Error::Unavailable) => return Err(IpcError {
+                code: IpcErrorCode::Unsupported,
+                message:
+                    "The packaged Python worker or its approved local dependencies are unavailable"
+                        .into(),
+                retryable: false,
+            }),
+            _ => {
+                return Err(IpcError::invalid_request(
+                    "The isolated Python run could not be completed",
+                ));
+            }
+        }
+        self.validate_staged_python_skill(&staged)?;
+        if !expect_text {
+            return Ok(None);
+        }
+        let workspace = filesystem_tools::WorkspaceDirectory::open(staged.root())
+            .map_err(|_| IpcError::internal())?;
+        let data = filesystem_tools::read_bytes(&workspace, "outputs/result", 1024 * 1024)
+            .map_err(|_| {
+                IpcError::invalid_request(
+                    "The script did not produce the requested bounded text artifact",
+                )
+            })?;
+        std::str::from_utf8(&data.bytes)
+            .map_err(|_| IpcError::invalid_request("The script output must be UTF-8 text"))?;
+        Ok(Some(data.bytes))
+    }
+
     /// Resolves a Python entry point and literal arguments without launching a process.
     ///
     /// # Errors
@@ -64,11 +127,7 @@ impl AppCore {
                 "Use the exact skill-relative script path without URL encoding, fragments, or query parameters",
             ));
         }
-        if !path.starts_with("scripts/")
-            || !Path::new(path)
-                .extension()
-                .is_some_and(|extension| extension.eq_ignore_ascii_case("py"))
-        {
+        if !is_python_path(path) {
             return Err(IpcError {
                 code: IpcErrorCode::Unsupported,
                 message: "Choose a bundled .py file under scripts/".into(),
@@ -86,6 +145,13 @@ impl AppCore {
             arguments,
         })
     }
+}
+
+fn is_python_path(path: &str) -> bool {
+    path.starts_with("scripts/")
+        && Path::new(path)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("py"))
 }
 
 fn validate_arguments(arguments: &[String]) -> Result<(), IpcError> {
