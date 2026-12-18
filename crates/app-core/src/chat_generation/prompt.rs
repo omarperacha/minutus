@@ -101,6 +101,7 @@ fn append_host_capsule(messages: &mut Vec<PromptMessage>, host_tail: &[String]) 
 fn append_orchestration_tail(
     host_tail: &mut Vec<String>,
     orchestration: &ToolOrchestrationContext,
+    tools: &[PromptToolDefinition],
 ) {
     let tail = orchestration.render_tail();
     if !tail.is_empty() {
@@ -111,6 +112,9 @@ fn append_orchestration_tail(
         .and_then(crate::SkillPrompt::run_receipt)
     {
         host_tail.push(receipt);
+    }
+    if let Some(guidance) = skill_context::native_skill_guidance(tools) {
+        host_tail.push(guidance.into());
     }
 }
 
@@ -953,7 +957,7 @@ impl AppCore {
             ));
         }
         if let Some(orchestration) = orchestration {
-            append_orchestration_tail(&mut host_tail, orchestration);
+            append_orchestration_tail(&mut host_tail, orchestration, &tools);
         }
         messages.push(PromptMessage::System {
             content: system_content,

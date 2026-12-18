@@ -326,6 +326,10 @@ Read this reference when changing agent behaviour, tools or orchestration; the
   host evidence so the model can report the result or continue outstanding
   work. Further execution requests reuse the existing outcome and leave other
   calls subject to ordinary validation. Initial execution must be called alone.
+  Offer the PDF operation in tool-capable rounds even when a plan is active.
+  Host guidance follows the advertised schema and identifies field extraction,
+  validation and native save as internal parts of the operation. An explicitly
+  named field can go directly to the worker for validation.
 - Other activated scripts can use the standalone `skill.run_python` operation
   with native approval of literal arguments and exact project inputs. The
   script receives only its installed snapshot and staged copies from Minutus.

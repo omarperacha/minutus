@@ -18,7 +18,7 @@ pub(super) const NAME: &str = "skill.fill_pdf";
 pub(super) fn tool() -> PromptToolDefinition {
     PromptToolDefinition {
         name: NAME.into(),
-        description: "Use the active PDF skill's published form workflow. For a request to fill one PDF, call this operation alone without a separate execution plan. Supply the exact project-relative path of an existing fillable PDF, its workspace alias, and the field IDs, page numbers and values the user requested. Ask for missing field details. Native review authorises a single run and the user chooses where to save the new PDF. The original stays intact. Report the native run result and avoid automatic retries.".into(),
+        description: "Fill a new copy of one PDF using the active PDF skill. This operation runs the bundled field extraction, validation, filling and rendering steps internally. Call it alone with the known project-relative path, workspace alias, and requested field IDs, pages and values. Use an explicit field name from the user verbatim as fieldId; the bundled workflow checks it against the PDF. Ask a clarifying question if the user only gives an ambiguous field description or omits a required value. This call needs no separate plan and remains callable during an active plan. Native approval and the save panel run once. Report the recorded result.".into(),
         parameters: json!({"type":"object","additionalProperties":false,"required":["workspace","path","fields"],"properties":{
             "workspace":{"type":"string"},"path":{"type":"string","maxLength":1024},
             "fields":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","additionalProperties":false,

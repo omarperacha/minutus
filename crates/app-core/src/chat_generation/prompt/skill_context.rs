@@ -1,6 +1,6 @@
 //! Literal request-local skill projection and exact per-part token admission.
 
-use model_runtime::{GenerationBinding, PromptContent, PromptMessage};
+use model_runtime::{GenerationBinding, PromptContent, PromptMessage, PromptToolDefinition};
 
 use super::{AppCore, AppCoreError};
 use crate::{ChatActivityLease, Conversation, SkillPrompt};
@@ -9,6 +9,12 @@ const INSTRUCTION_TOKENS: u64 = 5_000;
 const RESOURCE_TOKENS: u64 = 4_000;
 
 type SkillTokenScope<'a> = (&'a str, Option<&'a ChatActivityLease>, &'a Conversation);
+
+pub(super) fn native_skill_guidance(tools: &[PromptToolDefinition]) -> Option<&'static str> {
+    tools.iter().any(|tool| tool.name == "skill.fill_pdf").then_some(
+        "<native_skill_tools trust=\"host\">skill.fill_pdf is callable now, including during an active plan. For a fill request with a known workspace and path, page, explicit field name and value, call it directly and alone. Use the user's explicit field name verbatim as fieldId. The bundled workflow extracts and checks fields against the PDF, fills and renders the copy, and opens native approval and save. Those steps are inside this operation. The workspace read grant covers the source and the native save panel authorises the new file. A separate plan, field extraction or intermediate workspace file is unnecessary for this fill. If a field description is ambiguous or required information is missing, ask a focused question. Use ordinary tools for other work the user requested.</native_skill_tools>",
+    )
+}
 
 pub(super) fn append_to_current_user(
     history: &mut [PromptMessage],
@@ -146,6 +152,23 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn native_skill_guidance_tracks_the_callable_pdf_schema() {
+        let tool = |name: &str| PromptToolDefinition {
+            name: name.into(),
+            description: String::new(),
+            parameters: serde_json::json!({"type":"object"}),
+        };
+        assert!(
+            native_skill_guidance(&[tool("skill.read_resource"), tool("computation.run_project")])
+                .is_none()
+        );
+        let guidance = native_skill_guidance(&[tool("skill.fill_pdf")]).unwrap_or_default();
+        assert!(guidance.contains("explicit field name verbatim as fieldId"));
+        assert!(guidance.contains("including during an active plan"));
+        assert!(guidance.contains("workflow extracts and checks fields"));
+    }
 
     #[test]
     fn skill_projection_is_literal_and_exists_only_in_the_current_prompt_copy()

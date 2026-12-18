@@ -505,7 +505,7 @@ fn execute_chat_generation_inner(
             skill_round && tool_state.skill.is_none() && (round == 0 || skill_correction.is_some())
         });
         let standalone_skill = skill_round && tool_state.plan_policy.current_stage_id().is_none();
-        let offer_pdf = standalone_skill
+        let offer_pdf = skill_round
             && !workspaces.is_empty()
             && tool_state
                 .skill
