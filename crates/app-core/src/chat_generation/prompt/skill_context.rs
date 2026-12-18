@@ -180,6 +180,17 @@ mod tests {
             )
             .map_err(|error| error.message)?;
         let skill = active.prompt(&[], None);
+        assert!(skill.run_receipt().is_none());
+        let saved = skill.clone().with_run_outcome(Some((
+            crate::SkillRunOperation::FillPdf,
+            crate::SkillRunOutcome::Saved,
+        )));
+        assert_eq!(saved.render(), skill.render());
+        let receipt = saved.run_receipt().ok_or("missing host save receipt")?;
+        assert!(receipt.contains("artifact was saved"));
+        assert!(receipt.contains("skill.fill_pdf"));
+        assert!(receipt.contains("Continue any remaining user-requested work"));
+        assert!(!receipt.contains("Skill marker"));
 
         let history = vec![
             PromptMessage::User {

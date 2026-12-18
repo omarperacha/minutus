@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use app_core::{
     ActiveSkill, AppCore, ChatActivityLease, GenerationFailureCategory, SkillCataloguePrompt,
-    SkillOffer, SkillPrompt, SkillResource,
+    SkillOffer, SkillPrompt, SkillResource, SkillRunOperation, SkillRunOutcome,
 };
 use ipc_types::{
     Conversation, ConversationId, GenerationEvent, IpcError, IpcErrorCode, RequestId, TaskActivity,
@@ -259,7 +259,12 @@ pub(super) struct SkillTurn {
     reader_closed: bool,
     announced: bool,
     tokenizer: Option<(GenerationBinding, u32)>,
-    pub(super) run_feedback: Option<String>,
+    run: Option<RecordedSkillRun>,
+}
+
+struct RecordedSkillRun {
+    outcome: (SkillRunOperation, SkillRunOutcome),
+    repeat_reported: bool,
 }
 
 impl SkillTurn {
@@ -272,7 +277,7 @@ impl SkillTurn {
             reader_closed: false,
             announced: false,
             tokenizer: None,
-            run_feedback: None,
+            run: None,
         }
     }
 
@@ -292,7 +297,7 @@ impl SkillTurn {
         };
         self.active
             .prompt(&self.resources, notice)
-            .with_run_feedback(self.run_feedback.clone())
+            .with_run_outcome(self.run.as_ref().map(|run| run.outcome))
     }
 
     pub(super) fn admission_state(&self) -> (usize, Option<&IpcErrorCode>, bool, bool, bool) {
@@ -301,8 +306,25 @@ impl SkillTurn {
             self.feedback.as_ref().map(|error| &error.code),
             self.duplicate_correction,
             self.reader_closed,
-            self.run_feedback.is_some(),
+            self.has_run(),
         )
+    }
+
+    pub(super) const fn has_run(&self) -> bool {
+        self.run.is_some()
+    }
+
+    pub(super) fn record_run(&mut self, operation: SkillRunOperation, outcome: SkillRunOutcome) {
+        self.run = Some(RecordedSkillRun {
+            outcome: (operation, outcome),
+            repeat_reported: false,
+        });
+    }
+
+    pub(super) fn report_run_repeat(&mut self) -> bool {
+        self.run
+            .as_mut()
+            .is_some_and(|run| !std::mem::replace(&mut run.repeat_reported, true))
     }
 
     pub(super) const fn active(&self) -> &ActiveSkill {

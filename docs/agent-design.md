@@ -322,9 +322,10 @@ Read this reference when changing agent behaviour, tools or orchestration; the
 - A build with the packaged Python service can offer `skill.fill_pdf` for
   the exact qualified PDF snapshot. It handles one standalone fill request
   through native approval of the exact source and field values, isolated
-  execution, then a native save panel. The result is request-local. The
-  attempted operation withdraws the tool for that turn, and no incidental
-  tool call from a mixed batch is dispatched.
+  execution, then a native save panel. The outcome is staged as request-local
+  host evidence so the model can report the result or continue outstanding
+  work. Further execution requests reuse the existing outcome and leave other
+  calls subject to ordinary validation. Initial execution must be called alone.
 - Other activated scripts can use the standalone `skill.run_python` operation
   with native approval of literal arguments and exact project inputs. The
   script receives only its installed snapshot and staged copies from Minutus.

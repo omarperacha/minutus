@@ -15,8 +15,8 @@ use agent_core::{
 };
 use app_core::{
     AppCore, AppCoreError, ChatActivityLease, GenerationFailureCategory, PreparedChatGeneration,
-    RichInputPresentationPolicy, ToolExecutionState, ToolOperationBudget, ToolOrchestrationContext,
-    ToolOrchestrationPhase, ToolPhaseScope,
+    RichInputPresentationPolicy, SkillRunOperation, SkillRunOutcome, ToolExecutionState,
+    ToolOperationBudget, ToolOrchestrationContext, ToolOrchestrationPhase, ToolPhaseScope,
 };
 use ipc_types::{
     ChatEffort, ChatGenerationPhase, Conversation, FinishReason, GenerationEvent, IpcError,
@@ -507,14 +507,16 @@ fn execute_chat_generation_inner(
         let standalone_skill = skill_round && tool_state.plan_policy.current_stage_id().is_none();
         let offer_pdf = standalone_skill
             && !workspaces.is_empty()
-            && tool_state.skill.as_ref().is_some_and(|skill| {
-                skill.run_feedback.is_none() && core.can_fill_skill_pdf(skill.active())
-            });
+            && tool_state
+                .skill
+                .as_ref()
+                .is_some_and(|skill| !skill.has_run() && core.can_fill_skill_pdf(skill.active()));
         let offer_python = standalone_skill
             && !offer_pdf
-            && tool_state.skill.as_ref().is_some_and(|skill| {
-                skill.run_feedback.is_none() && core.can_run_skill_python(skill.active())
-            });
+            && tool_state
+                .skill
+                .as_ref()
+                .is_some_and(|skill| !skill.has_run() && core.can_run_skill_python(skill.active()));
         if offer_pdf {
             tools.push(skill_pdf::tool());
         } else if offer_python {
@@ -773,6 +775,43 @@ fn execute_chat_generation_inner(
         telemetry.record_image_counts(tool_state.rich_input_presentations.counts());
         telemetry.set_plan_revision(tool_state.plan_policy.revision());
         let post_round_started = Instant::now();
+        if generated
+            .calls
+            .iter()
+            .any(|call| matches!(call.name.as_str(), skill_pdf::NAME | skill_python::NAME))
+            && let Some(skill) = tool_state.skill.as_mut().filter(|skill| skill.has_run())
+        {
+            if skill.report_run_repeat() {
+                skills::emit_activity(
+                    app,
+                    &conversation.id,
+                    request_id,
+                    sequence,
+                    model_passes,
+                    skills::activity(
+                        format!("{}:skill-run-reused", request_id.0),
+                        "Skill run already recorded".into(),
+                        None,
+                        TaskActivityStatus::Reused,
+                    ),
+                );
+            }
+            generated
+                .calls
+                .retain(|call| !matches!(call.name.as_str(), skill_pdf::NAME | skill_python::NAME));
+            if generated.calls.is_empty() {
+                telemetry.finish_round_post(
+                    core,
+                    request_id,
+                    &conversation,
+                    round,
+                    post_round_started,
+                    true,
+                    false,
+                );
+                continue;
+            }
+        }
         let calls_pdf = generated
             .calls
             .iter()
@@ -817,26 +856,39 @@ fn execute_chat_generation_inner(
                 skill,
                 &generated.calls,
             );
-            let (detail, status) = match run {
+            let (outcome, detail, status) = match run {
                 Ok(skill_python::Outcome::Saved) => (
+                    SkillRunOutcome::Saved,
                     "The approved artifact was saved to the location selected by the user.".into(),
                     TaskActivityStatus::Completed,
                 ),
                 Ok(skill_python::Outcome::Completed) => (
+                    SkillRunOutcome::Completed,
                     "The approved Python script completed.".into(),
                     TaskActivityStatus::Completed,
                 ),
                 Ok(skill_python::Outcome::Declined) => (
+                    SkillRunOutcome::Declined,
                     "The user did not approve skill execution.".into(),
                     TaskActivityStatus::Denied,
                 ),
                 Ok(skill_python::Outcome::SaveCancelled) => (
+                    SkillRunOutcome::SaveCancelled,
                     "The skill completed and the user cancelled saving its artifact.".into(),
                     TaskActivityStatus::Cancelled,
                 ),
-                Err(error) => (error.message, TaskActivityStatus::Failed),
+                Err(error) => (
+                    SkillRunOutcome::Failed,
+                    error.message,
+                    TaskActivityStatus::Failed,
+                ),
             };
-            skill.run_feedback = Some(detail.clone());
+            let operation = if calls_pdf {
+                SkillRunOperation::FillPdf
+            } else {
+                SkillRunOperation::RunPython
+            };
+            skill.record_run(operation, outcome);
             skills::emit_activity(
                 app,
                 &conversation.id,

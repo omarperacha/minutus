@@ -98,6 +98,22 @@ fn append_host_capsule(messages: &mut Vec<PromptMessage>, host_tail: &[String]) 
     append_capsule_content(messages, capsule);
 }
 
+fn append_orchestration_tail(
+    host_tail: &mut Vec<String>,
+    orchestration: &ToolOrchestrationContext,
+) {
+    let tail = orchestration.render_tail();
+    if !tail.is_empty() {
+        host_tail.push(format!("\n{tail}"));
+    }
+    if let Some(receipt) = orchestration
+        .skill_prompt()
+        .and_then(crate::SkillPrompt::run_receipt)
+    {
+        host_tail.push(receipt);
+    }
+}
+
 fn append_capsule_content(messages: &mut Vec<PromptMessage>, capsule: PromptContent) {
     match messages.last_mut() {
         Some(PromptMessage::User { content }) => content.push(capsule),
@@ -937,10 +953,7 @@ impl AppCore {
             ));
         }
         if let Some(orchestration) = orchestration {
-            let tail = orchestration.render_tail();
-            if !tail.is_empty() {
-                host_tail.push(format!("\n{tail}"));
-            }
+            append_orchestration_tail(&mut host_tail, orchestration);
         }
         messages.push(PromptMessage::System {
             content: system_content,
