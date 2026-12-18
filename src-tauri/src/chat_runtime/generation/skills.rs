@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use app_core::{
     ActiveSkill, AppCore, ChatActivityLease, GenerationFailureCategory, SkillCataloguePrompt,
-    SkillOffer, SkillPrompt, SkillResource, SkillRunOperation, SkillRunOutcome,
+    SkillOffer, SkillPrompt, SkillResource,
 };
 use ipc_types::{
     Conversation, ConversationId, GenerationEvent, IpcError, IpcErrorCode, RequestId, TaskActivity,
@@ -17,6 +17,13 @@ use crate::error_mapping::generation_error;
 
 pub(super) const READ_SKILL_RESOURCE: &str = "skill.read_resource";
 pub(super) const ACTIVATE_SKILL: &str = "skill.activate";
+
+pub(super) fn is_run_call(call: &ParsedToolCall) -> bool {
+    matches!(
+        call.name.as_str(),
+        super::skill_pdf::NAME | super::skill_python::NAME
+    )
+}
 
 pub(super) struct SkillCatalogue {
     offers: Vec<SkillOffer>,
@@ -259,12 +266,6 @@ pub(super) struct SkillTurn {
     reader_closed: bool,
     announced: bool,
     tokenizer: Option<(GenerationBinding, u32)>,
-    run: Option<RecordedSkillRun>,
-}
-
-struct RecordedSkillRun {
-    outcome: (SkillRunOperation, SkillRunOutcome),
-    repeat_reported: bool,
 }
 
 impl SkillTurn {
@@ -277,7 +278,6 @@ impl SkillTurn {
             reader_closed: false,
             announced: false,
             tokenizer: None,
-            run: None,
         }
     }
 
@@ -295,36 +295,16 @@ impl SkillTurn {
         } else {
             None
         };
-        self.active
-            .prompt(&self.resources, notice)
-            .with_run_outcome(self.run.as_ref().map(|run| run.outcome))
+        self.active.prompt(&self.resources, notice)
     }
 
-    pub(super) fn admission_state(&self) -> (usize, Option<&IpcErrorCode>, bool, bool, bool) {
+    pub(super) fn admission_state(&self) -> (usize, Option<&IpcErrorCode>, bool, bool) {
         (
             self.resources.len(),
             self.feedback.as_ref().map(|error| &error.code),
             self.duplicate_correction,
             self.reader_closed,
-            self.has_run(),
         )
-    }
-
-    pub(super) const fn has_run(&self) -> bool {
-        self.run.is_some()
-    }
-
-    pub(super) fn record_run(&mut self, operation: SkillRunOperation, outcome: SkillRunOutcome) {
-        self.run = Some(RecordedSkillRun {
-            outcome: (operation, outcome),
-            repeat_reported: false,
-        });
-    }
-
-    pub(super) fn report_run_repeat(&mut self) -> bool {
-        self.run
-            .as_mut()
-            .is_some_and(|run| !std::mem::replace(&mut run.repeat_reported, true))
     }
 
     pub(super) const fn active(&self) -> &ActiveSkill {
@@ -679,6 +659,42 @@ mod tests {
                 .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn skill_execution_argument_repair_can_continue_without_consuming_the_run() {
+        use super::super::{GenerationToolState, RecoveryKind};
+
+        let conversation = conversation();
+        let mut state = GenerationToolState::default();
+        let profile = state.execution_profile(&conversation, 0, false);
+        let tools = [super::super::skill_pdf::tool()];
+        assert!(
+            state
+                .admit_inference(&conversation, &tools, 0, profile, false, None)
+                .is_ok()
+        );
+        assert!(
+            state
+                .recover_skill_execution(
+                    RecoveryKind::InvalidArguments,
+                    "digest-of-invalid-call".into(),
+                    "Supply the missing page number."
+                )
+                .is_ok()
+        );
+        assert!(state.operation_ledger.skill_receipt().is_none());
+        assert_eq!(state.operation_ledger.useful_result_sequence(), 0);
+        assert!(
+            state
+                .admit_inference(&conversation, &tools, 0, profile, false, None)
+                .is_ok()
+        );
+        assert!(
+            state
+                .admit_inference(&conversation, &tools, 0, profile, false, None)
+                .is_err()
+        );
     }
 
     #[test]

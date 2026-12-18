@@ -11,6 +11,7 @@ pub(super) struct GenerationToolState {
     // independently records every emitted call, including checkpoints/rejections.
     pub(super) total_calls: usize,
     pub(super) skill: Option<super::skills::SkillTurn>,
+    pub(super) skill_recovery_attempts: usize,
     pub(super) recall_scope: super::recall_scope::RecallScope,
     pub(super) consecutive_discovery_calls: usize,
     pub(super) phase_correction_scopes: BTreeMap<String, usize>,
@@ -286,6 +287,7 @@ impl GenerationToolState {
             // distinguish host corrections without fingerprinting their contents.
             "skillState": self.skill.as_ref().map(super::skills::SkillTurn::admission_state),
             "skillCorrection": skill_correction.map(super::skills::ActivationCorrection::diagnostic_name),
+            "skillExecutionRecovery": self.skill_recovery_attempts,
         })
         .to_string();
         match self.recovery.admit_inference(fingerprint) {
@@ -322,6 +324,23 @@ impl GenerationToolState {
                 GenerationFailureCategory::OrchestrationPhase,
             )),
         }
+    }
+
+    pub(super) fn recover_skill_execution(
+        &mut self,
+        kind: RecoveryKind,
+        input_fingerprint: String,
+        diagnostic: impl Into<String>,
+    ) -> Result<(), ChatTerminal> {
+        self.request_recovery(
+            kind,
+            format!("skill-execution:{}", self.plan_policy.correction_scope()),
+            input_fingerprint,
+            diagnostic,
+        )?;
+        // Unlike ordinary durable exchanges, this correction adds no history message.
+        self.skill_recovery_attempts += 1;
+        Ok(())
     }
 
     pub(super) fn request_transient_recovery(

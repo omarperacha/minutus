@@ -2,8 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use app_core::{SkillRunOperation, SkillRunOutcome};
 use ipc_types::{AssetId, JsonValue, TaskActivityStatus, ToolOutcome, ToolResultPart};
 use model_runtime::ParsedToolCall;
+use sha2::{Digest, Sha256};
 
 use super::{
     ChatToolExchange, OperationAdmissionRecord, applied_changes_verified, applied_paths,
@@ -16,6 +18,13 @@ const MAX_ADMISSION_RECORDS: usize = 256;
 struct LedgerEntry {
     workspace_revision: u64,
     exchange: ChatToolExchange,
+}
+
+struct SkillAttempt {
+    fingerprint: [u8; 32],
+    receipt: (SkillRunOperation, SkillRunOutcome),
+    equivalent_reported: bool,
+    different_reported: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -35,6 +44,7 @@ pub(crate) struct OperationLedger {
     workspace_revision: u64,
     useful_result_sequence: u64,
     x402_attempt_consumed: bool,
+    skill_attempt: Option<SkillAttempt>,
     verified_workspace_mutation: bool,
     semantic_stage: Option<String>,
     image_inspections: BTreeMap<(Option<String>, String), u8>,
@@ -93,6 +103,45 @@ impl OperationLedger {
     /// Whether one valid x402 workflow already executed in this user request.
     pub(crate) const fn x402_attempt_consumed(&self) -> bool {
         self.x402_attempt_consumed
+    }
+
+    /// The redacted terminal outcome of the request's approved skill operation.
+    pub(crate) fn skill_receipt(&self) -> Option<(SkillRunOperation, SkillRunOutcome)> {
+        self.skill_attempt.as_ref().map(|attempt| attempt.receipt)
+    }
+
+    /// Counts a terminal native review or execution once. Arguments stay out of the receipt.
+    pub(crate) fn record_skill_attempt(
+        &mut self,
+        call: &ParsedToolCall,
+        revision: &str,
+        receipt: (SkillRunOperation, SkillRunOutcome),
+    ) {
+        if self.skill_attempt.is_none() {
+            self.skill_attempt = Some(SkillAttempt {
+                fingerprint: skill_fingerprint(call, revision),
+                receipt,
+                equivalent_reported: false,
+                different_reported: false,
+            });
+            self.useful_result_sequence = self.useful_result_sequence.saturating_add(1);
+        }
+    }
+
+    /// Returns whether the first suppressed call of this kind is equivalent to the recorded run.
+    pub(crate) fn observe_suppressed_skill_call(
+        &mut self,
+        call: &ParsedToolCall,
+        revision: &str,
+    ) -> Option<bool> {
+        let attempt = self.skill_attempt.as_mut()?;
+        let equivalent = attempt.fingerprint == skill_fingerprint(call, revision);
+        let reported = if equivalent {
+            &mut attempt.equivalent_reported
+        } else {
+            &mut attempt.different_reported
+        };
+        (!std::mem::replace(reported, true)).then_some(equivalent)
     }
 
     pub(crate) fn record_admissions(
@@ -478,6 +527,14 @@ fn equivalence_key(call: &ParsedToolCall) -> String {
     serde_json::to_string(&(&call.name, &call.arguments)).unwrap_or_default()
 }
 
+fn skill_fingerprint(call: &ParsedToolCall, revision: &str) -> [u8; 32] {
+    let mut digest = Sha256::new();
+    digest.update(revision.as_bytes());
+    digest.update([0]);
+    digest.update(equivalence_key(call).as_bytes());
+    digest.finalize().into()
+}
+
 fn is_computation(name: &str) -> bool {
     matches!(name, "computation.run" | "computation.run_project")
 }
@@ -609,6 +666,54 @@ mod tests {
                 ("workspace".to_owned(), serde_json::json!("primary")),
             ]),
         }
+    }
+
+    #[test]
+    fn skill_attempt_distinguishes_equivalent_retries_from_new_requests() {
+        let mut original = read_call("first");
+        original.name = "skill.fill_pdf".into();
+        original.recipient.clone_from(&original.name);
+        let mut retry = original.clone();
+        retry.call_id = "next".into();
+        let mut different = retry.clone();
+        different
+            .arguments
+            .insert("path".into(), serde_json::json!("other.pdf"));
+        let mut ledger = OperationLedger::default();
+        assert!(ledger.skill_receipt().is_none());
+        assert_eq!(ledger.useful_result_sequence(), 0);
+        ledger.record_skill_attempt(
+            &original,
+            "revision-a",
+            (SkillRunOperation::FillPdf, SkillRunOutcome::Saved),
+        );
+        assert_eq!(
+            ledger.observe_suppressed_skill_call(&retry, "revision-a"),
+            Some(true)
+        );
+        assert_eq!(
+            ledger.observe_suppressed_skill_call(&retry, "revision-a"),
+            None
+        );
+        assert_eq!(
+            ledger.observe_suppressed_skill_call(&different, "revision-a"),
+            Some(false)
+        );
+        assert_ne!(
+            skill_fingerprint(&retry, "revision-b"),
+            skill_fingerprint(&original, "revision-a")
+        );
+        ledger.record_skill_attempt(
+            &different,
+            "revision-a",
+            (SkillRunOperation::FillPdf, SkillRunOutcome::Failed),
+        );
+        assert!(matches!(
+            ledger.skill_receipt(),
+            Some((SkillRunOperation::FillPdf, SkillRunOutcome::Saved))
+        ));
+        assert_eq!(ledger.useful_result_sequence(), 1);
+        assert!(!ledger.workspace_mutation_verified());
     }
 
     fn inspect_call(call_id: &str) -> ParsedToolCall {

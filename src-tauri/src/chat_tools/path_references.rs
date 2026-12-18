@@ -188,5 +188,6 @@ fn accepts_exact_path_reference(operation: &str) -> bool {
             | "filesystem.read_text"
             | "filesystem.inspect_image"
             | "filesystem.search"
+            | "skill.fill_pdf"
     )
 }

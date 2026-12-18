@@ -324,8 +324,12 @@ Read this reference when changing agent behaviour, tools or orchestration; the
   through native approval of the exact source and field values, isolated
   execution, then a native save panel. The outcome is staged as request-local
   host evidence so the model can report the result or continue outstanding
-  work. Further execution requests reuse the existing outcome and leave other
-  calls subject to ordinary validation. Initial execution must be called alone.
+  work. Validation failures before native approval use bounded tool recovery
+  and leave execution available. Once a native review or run has an outcome,
+  the operation ledger retains a redacted receipt and a request-local digest.
+  An equivalent repeat reuses the result and a changed request needs a new turn.
+  Other calls remain subject to ordinary validation. Initial execution must be
+  called alone.
   Offer the PDF operation in tool-capable rounds even when a plan is active.
   Host guidance follows the advertised schema and identifies field extraction,
   validation and native save as internal parts of the operation. An explicitly

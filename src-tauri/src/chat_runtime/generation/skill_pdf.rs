@@ -86,13 +86,15 @@ pub(super) fn run(
     if !accepted || activity.is_cancelled() {
         return Ok(Outcome::Declined);
     }
-    let bytes = core.fill_confirmed_skill_pdf(review)?;
-    save_new_artifact(
-        app,
-        activity,
-        &bytes,
-        "Filled form.pdf",
-        "PDF document",
-        "pdf",
-    )
+    let outcome = core.fill_confirmed_skill_pdf(review).and_then(|bytes| {
+        save_new_artifact(
+            app,
+            activity,
+            &bytes,
+            "Filled form.pdf",
+            "PDF document",
+            "pdf",
+        )
+    });
+    Ok(outcome.unwrap_or_else(Outcome::Failed))
 }

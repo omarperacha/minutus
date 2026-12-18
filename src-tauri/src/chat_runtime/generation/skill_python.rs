@@ -19,6 +19,7 @@ pub(super) enum Outcome {
     Completed,
     Declined,
     SaveCancelled,
+    Failed(IpcError),
 }
 
 pub(super) fn tool() -> PromptToolDefinition {
@@ -116,8 +117,8 @@ pub(super) fn run(
     if !accept || activity.is_cancelled() {
         return Ok(Outcome::Declined);
     }
-    match core.run_confirmed_python_skill(review, text_artifact)? {
-        Some(bytes) => save_new_artifact(
+    let outcome = match core.run_confirmed_python_skill(review, text_artifact) {
+        Ok(Some(bytes)) => save_new_artifact(
             app,
             activity,
             &bytes,
@@ -125,8 +126,10 @@ pub(super) fn run(
             "Text document",
             "txt",
         ),
-        None => Ok(Outcome::Completed),
-    }
+        Ok(None) => Ok(Outcome::Completed),
+        Err(error) => Err(error),
+    };
+    Ok(outcome.unwrap_or_else(Outcome::Failed))
 }
 
 fn strings(value: Option<&Value>, max: usize) -> Result<Vec<&str>, IpcError> {

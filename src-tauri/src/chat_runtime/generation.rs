@@ -507,16 +507,18 @@ fn execute_chat_generation_inner(
         let standalone_skill = skill_round && tool_state.plan_policy.current_stage_id().is_none();
         let offer_pdf = skill_round
             && !workspaces.is_empty()
+            && tool_state.operation_ledger.skill_receipt().is_none()
             && tool_state
                 .skill
                 .as_ref()
-                .is_some_and(|skill| !skill.has_run() && core.can_fill_skill_pdf(skill.active()));
+                .is_some_and(|skill| core.can_fill_skill_pdf(skill.active()));
         let offer_python = standalone_skill
             && !offer_pdf
+            && tool_state.operation_ledger.skill_receipt().is_none()
             && tool_state
                 .skill
                 .as_ref()
-                .is_some_and(|skill| !skill.has_run() && core.can_run_skill_python(skill.active()));
+                .is_some_and(|skill| core.can_run_skill_python(skill.active()));
         if offer_pdf {
             tools.push(skill_pdf::tool());
         } else if offer_python {
@@ -574,7 +576,11 @@ fn execute_chat_generation_inner(
                 .with_active_task_references(crate::chat_tools::active_task_references(
                     &conversation,
                 ))
-                .with_skill_prompt(state.skill.as_ref().map(skills::SkillTurn::prompt))
+                .with_skill_prompt(state.skill.as_ref().map(|skill| {
+                    skill
+                        .prompt()
+                        .with_run_outcome(state.operation_ledger.skill_receipt())
+                }))
                 .with_skill_catalogue_prompt(catalogue_prompt.clone());
             match &answer_recovery {
                 Some(answer) => context.for_answer_only_recovery(
@@ -775,31 +781,61 @@ fn execute_chat_generation_inner(
         telemetry.record_image_counts(tool_state.rich_input_presentations.counts());
         telemetry.set_plan_revision(tool_state.plan_policy.revision());
         let post_round_started = Instant::now();
-        if generated
-            .calls
-            .iter()
-            .any(|call| matches!(call.name.as_str(), skill_pdf::NAME | skill_python::NAME))
-            && let Some(skill) = tool_state.skill.as_mut().filter(|skill| skill.has_run())
+        if tool_state.operation_ledger.skill_receipt().is_some()
+            && generated.calls.iter().any(skills::is_run_call)
+            && let Some(skill) = tool_state.skill.as_ref()
         {
-            if skill.report_run_repeat() {
-                skills::emit_activity(
-                    app,
-                    &conversation.id,
-                    request_id,
-                    sequence,
-                    model_passes,
-                    skills::activity(
-                        format!("{}:skill-run-reused", request_id.0),
-                        "Skill run already recorded".into(),
-                        None,
-                        TaskActivityStatus::Reused,
-                    ),
-                );
-            }
-            generated
-                .calls
-                .retain(|call| !matches!(call.name.as_str(), skill_pdf::NAME | skill_python::NAME));
+            let fingerprint = format!(
+                "{:x}",
+                Sha256::digest(tool_call_fingerprint(&generated.calls).as_bytes())
+            );
+            generated.calls.retain(|call| {
+                if !skills::is_run_call(call) {
+                    return true;
+                }
+                let mut resolved = call.clone();
+                let _ = tool_state
+                    .path_references
+                    .resolve_calls(std::slice::from_mut(&mut resolved));
+                if let Some(equivalent) = tool_state
+                    .operation_ledger
+                    .observe_suppressed_skill_call(&resolved, skill.active().revision())
+                {
+                    let (id, title, status) = if equivalent {
+                        (
+                            "reused",
+                            "Skill run already recorded",
+                            TaskActivityStatus::Reused,
+                        )
+                    } else {
+                        (
+                            "closed",
+                            "New skill run requires another message",
+                            TaskActivityStatus::Partial,
+                        )
+                    };
+                    skills::emit_activity(
+                        app,
+                        &conversation.id,
+                        request_id,
+                        sequence,
+                        model_passes,
+                        skills::activity(
+                            format!("{}:skill-run-{id}", request_id.0),
+                            title.into(),
+                            None,
+                            status,
+                        ),
+                    );
+                }
+                false
+            });
             if generated.calls.is_empty() {
+                let decision = tool_state.recover_skill_execution(
+                    RecoveryKind::UnavailableTool,
+                    fingerprint,
+                    "A skill run is already recorded this turn. Further skill execution requests did not run. Use the recorded outcome and continue any remaining requested work with available tools.",
+                );
                 telemetry.finish_round_post(
                     core,
                     request_id,
@@ -809,6 +845,9 @@ fn execute_chat_generation_inner(
                     true,
                     false,
                 );
+                if let Err(terminal) = decision {
+                    return terminal;
+                }
                 continue;
             }
         }
@@ -821,12 +860,6 @@ fn execute_chat_generation_inner(
             .iter()
             .any(|call| call.name == skill_python::NAME);
         if calls_pdf || calls_python {
-            if (calls_pdf && !offer_pdf) || (calls_python && !offer_python) {
-                return terminal_error(
-                    skills::not_available(),
-                    GenerationFailureCategory::ToolValidation,
-                );
-            }
             if generated.reason != GenerationCompletion::Stop
                 || !tool_state.admits_tool_batch(round, &generated.calls)
             {
@@ -836,48 +869,111 @@ fn execute_chat_generation_inner(
                 );
             }
             tool_state.record_calls(&generated.calls);
-            let Some(skill) = tool_state.skill.as_mut() else {
-                return terminal_error(
-                    skills::not_available(),
-                    GenerationFailureCategory::ToolValidation,
-                );
+            let admission_error = match generated.calls.as_slice() {
+                [call] if call.name != call.recipient => Some(IpcError::invalid_request(
+                    "Use the advertised skill operation as the tool recipient",
+                )),
+                [_] if (calls_pdf && !offer_pdf) || (calls_python && !offer_python) => {
+                    Some(skills::not_available())
+                }
+                [_] => tool_state
+                    .path_references
+                    .resolve_calls(&mut generated.calls)
+                    .err()
+                    .map(|(_, error)| error),
+                _ => Some(IpcError::scope_correction(
+                    "Call the skill operation alone; no calls in this batch ran. Resubmit other actions separately.",
+                )),
             };
-            let run_operation = if calls_pdf {
-                skill_pdf::run
+            let run = if let Some(error) = admission_error {
+                Err(error)
+            } else if let Some(skill) = tool_state.skill.as_ref() {
+                let run_operation = if calls_pdf {
+                    skill_pdf::run
+                } else {
+                    skill_python::run
+                };
+                run_operation(
+                    app,
+                    core,
+                    &conversation,
+                    chat_activity,
+                    &workspaces,
+                    skill,
+                    &generated.calls,
+                )
             } else {
-                skill_python::run
+                Err(skills::not_available())
             };
-            let run = run_operation(
-                app,
-                core,
-                &conversation,
-                chat_activity,
-                &workspaces,
-                skill,
-                &generated.calls,
-            );
+            let run = match run {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    let error = match generated.calls.as_slice() {
+                        [call] => exact_argument_repair_error(call, &tools, &error),
+                        _ => error,
+                    };
+                    let fingerprint = format!(
+                        "{:x}",
+                        Sha256::digest(tool_call_fingerprint(&generated.calls).as_bytes())
+                    );
+                    let decision = tool_state.recover_skill_execution(
+                        RecoveryKind::InvalidArguments,
+                        fingerprint,
+                        format!(
+                            "The skill operation did not reach native approval. {}",
+                            error.message
+                        ),
+                    );
+                    skills::emit_activity(
+                        app,
+                        &conversation.id,
+                        request_id,
+                        sequence,
+                        model_passes,
+                        skills::activity(
+                            format!("{}:skill-run-correction-{round}", request_id.0),
+                            "Skill request needs correction".into(),
+                            None,
+                            TaskActivityStatus::Partial,
+                        ),
+                    );
+                    telemetry.finish_round_post(
+                        core,
+                        request_id,
+                        &conversation,
+                        round,
+                        post_round_started,
+                        true,
+                        false,
+                    );
+                    if let Err(terminal) = decision {
+                        return terminal;
+                    }
+                    continue;
+                }
+            };
             let (outcome, detail, status) = match run {
-                Ok(skill_python::Outcome::Saved) => (
+                skill_python::Outcome::Saved => (
                     SkillRunOutcome::Saved,
                     "The approved artifact was saved to the location selected by the user.".into(),
                     TaskActivityStatus::Completed,
                 ),
-                Ok(skill_python::Outcome::Completed) => (
+                skill_python::Outcome::Completed => (
                     SkillRunOutcome::Completed,
                     "The approved Python script completed.".into(),
                     TaskActivityStatus::Completed,
                 ),
-                Ok(skill_python::Outcome::Declined) => (
+                skill_python::Outcome::Declined => (
                     SkillRunOutcome::Declined,
                     "The user did not approve skill execution.".into(),
                     TaskActivityStatus::Denied,
                 ),
-                Ok(skill_python::Outcome::SaveCancelled) => (
+                skill_python::Outcome::SaveCancelled => (
                     SkillRunOutcome::SaveCancelled,
                     "The skill completed and the user cancelled saving its artifact.".into(),
                     TaskActivityStatus::Cancelled,
                 ),
-                Err(error) => (
+                skill_python::Outcome::Failed(error) => (
                     SkillRunOutcome::Failed,
                     error.message,
                     TaskActivityStatus::Failed,
@@ -888,7 +984,15 @@ fn execute_chat_generation_inner(
             } else {
                 SkillRunOperation::RunPython
             };
-            skill.record_run(operation, outcome);
+            if let [call] = generated.calls.as_slice()
+                && let Some(skill) = tool_state.skill.as_ref()
+            {
+                tool_state.operation_ledger.record_skill_attempt(
+                    call,
+                    skill.active().revision(),
+                    (operation, outcome),
+                );
+            }
             skills::emit_activity(
                 app,
                 &conversation.id,
