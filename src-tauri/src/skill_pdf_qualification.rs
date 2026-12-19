@@ -16,7 +16,6 @@ pub(crate) fn dispatch() -> Option<ExitCode> {
     if argument.as_deref() != Some(OsStr::new("--qualify-skill-pdf")) {
         return None;
     }
-    #[cfg(debug_assertions)]
     let result = match execute() {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -24,15 +23,9 @@ pub(crate) fn dispatch() -> Option<ExitCode> {
             ExitCode::FAILURE
         }
     };
-    #[cfg(not(debug_assertions))]
-    let result = {
-        eprintln!("Signed PDF qualification requires a debug build");
-        ExitCode::FAILURE
-    };
     Some(result)
 }
 
-#[cfg(debug_assertions)]
 fn execute() -> Result<(), Box<dyn std::error::Error>> {
     use std::{
         collections::BTreeMap,
@@ -42,7 +35,6 @@ fn execute() -> Result<(), Box<dyn std::error::Error>> {
         sync::Arc,
     };
 
-    use app_core::AppCore;
     use base64::{Engine, engine::general_purpose::STANDARD};
     use serde::Deserialize;
 
@@ -54,6 +46,16 @@ fn execute() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let fixture: Fixture = serde_json::from_reader(std::io::stdin().take(24 * 1024 * 1024))?;
+    let document = STANDARD.decode(fixture.document)?;
+    #[cfg(not(debug_assertions))]
+    {
+        use sha2::{Digest, Sha256};
+        if format!("{:x}", Sha256::digest(&document))
+            != "09aa24b0a15f90a7f645c4cd6c51deaf74d05d08bdf930f79b886ed6cfeaf95a"
+        {
+            return Err("release PDF qualification only accepts the fixed disposable PDF".into());
+        }
+    }
     let root = tempfile::tempdir()?;
     let skill = root.path().join("pdf");
     fs::create_dir(&skill)?;
@@ -71,11 +73,10 @@ fn execute() -> Result<(), Box<dyn std::error::Error>> {
     }
     let workspace = root.path().join("workspace");
     fs::create_dir(&workspace)?;
-    let document = STANDARD.decode(fixture.document)?;
     let source = workspace.join("input.pdf");
     fs::write(&source, &document)?;
 
-    let core = AppCore::initialize(root.path().join("app-data"))?;
+    let core = qualification_core(root.path())?;
     let now = "2026-12-17T12:00:00Z";
     let project = core.create_project("Signed PDF qualification", now)?;
     let grant = core.add_project_workspace(&project.id, &workspace, vec![1], now)?;
@@ -114,12 +115,11 @@ fn execute() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-// The distribution probe has no external inputs and runs only fixed scripts
-// in its disposable app data. The stdin-driven PDF fixture stays debug-only.
-fn qualify_release() -> Result<(), Box<dyn std::error::Error>> {
-    let root = tempfile::tempdir()?;
+fn qualification_core(
+    root: &std::path::Path,
+) -> Result<app_core::AppCore, Box<dyn std::error::Error>> {
     #[cfg(debug_assertions)]
-    let core = app_core::AppCore::initialize(root.path().join("app-data"))?;
+    let core = app_core::AppCore::initialize(root.join("app-data"))?;
     #[cfg(not(debug_assertions))]
     let core = {
         let executable = std::env::current_exe()?;
@@ -127,12 +127,20 @@ fn qualify_release() -> Result<(), Box<dyn std::error::Error>> {
             .parent()
             .ok_or("the executable has no parent directory")?;
         app_core::AppCore::initialize_with_guarded_bundled_ollama(
-            root.path().join("app-data"),
+            root.join("app-data"),
             bin.join("../Resources/ollama-runtime/ollama"),
             bin.join("zeta-tokenizer"),
             &executable,
         )?
     };
+    Ok(core)
+}
+
+// Both release probes use disposable application data. The PDF probe also
+// binds the fixed input and the existing qualified publisher snapshot.
+fn qualify_release() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    let core = qualification_core(root.path())?;
     qualify_standalone_python(&core, root.path())?;
     let missing = run_standalone_fixture(
         &core,

@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import unittest
 import subprocess
-from unittest.mock import call, patch
+from unittest.mock import ANY, call, patch
 
 SPEC = importlib.util.spec_from_file_location(
     "stage_macos_app", Path(__file__).with_name("stage-macos-app.py")
@@ -19,6 +19,7 @@ class StageMacosAppTests(unittest.TestCase):
     def setUp(self):
         # Never inspect or clean real build artifacts in orchestration tests.
         self.maintenance = patch.object(staging, "maintain").start()
+        self.python_toolchain = patch.object(staging, "python_toolchain", return_value=None).start()
         self.addCleanup(patch.stopall)
 
     def test_failed_process_inventory_cannot_authorise_bundle_replacement(self):
@@ -98,7 +99,7 @@ class StageMacosAppTests(unittest.TestCase):
                 call(
                     ["/opt/pnpm", "tauri", "build", "--debug", "--config", "src-tauri/tauri.stage.conf.json", "--config", "src-tauri/tauri.evm-workers.conf.json", "--no-sign", "--bundles", "app", "--", "--timings"],
                     cwd=staging.REPOSITORY,
-                    env={"ZETA_X402_DEBUG_BASE_URL": "http://localhost:5001"},
+                    env={"ZETA_X402_DEBUG_BASE_URL": "http://localhost:5001", "MINUTUS_PYTHON_WORKER_STAGE": ANY},
                     check=True,
                 ),
                 call(
@@ -111,6 +112,7 @@ class StageMacosAppTests(unittest.TestCase):
                         str(profile),
                     ],
                     cwd=staging.REPOSITORY,
+                    env={"ZETA_X402_DEBUG_BASE_URL": "http://localhost:5001", "MINUTUS_PYTHON_WORKER_STAGE": ANY},
                     check=True,
                 ),
                 call([staging.sys.executable, str(staging.REPOSITORY / "scripts/stage_evm_workers.py"), "--verify-bundle", str(application)], cwd=staging.REPOSITORY, check=True),
@@ -133,6 +135,25 @@ class StageMacosAppTests(unittest.TestCase):
         self.assertEqual(commands[4], ["sh", str(staging.REPOSITORY / "scripts/sign-macos-bundle.sh"), str(staging.APPLICATION), "-"])
         self.assertEqual(commands[5], ["sh", str(staging.REPOSITORY / "scripts/verify-macos-bundle.sh"), str(staging.APPLICATION)])
         self.assertFalse(any("macos-wallet-signing.py" in str(command) for command in commands))
+
+    def test_python_worker_is_staged_before_the_host_and_verified_after_signing(self):
+        self.python_toolchain.return_value = (Path("/fixture/bin/python"), Path("/fixture/poppler"))
+        with (
+            patch.object(staging, "bundle_process_is_running", return_value=False),
+            patch.object(staging, "process_is_running", return_value=False),
+            patch.object(staging.shutil, "which", return_value="/opt/pnpm"),
+            patch.object(staging, "environment", return_value={}),
+            patch.object(staging.subprocess, "run") as run,
+        ):
+            staging.stage()
+        stage_worker, *_, verify_worker = run.call_args_list
+        self.assertEqual(stage_worker.args[0][2:7], ["--release", "--python", "/fixture/bin/python", "--poppler-bin", "/fixture/poppler"])
+        stage_dir = stage_worker.kwargs["env"]["MINUTUS_PYTHON_WORKER_STAGE"]
+        build = next(entry for entry in run.call_args_list if entry.args[0][:2] == ["/opt/pnpm", "tauri"])
+        sign = next(entry for entry in run.call_args_list if entry.args[0][0] == "sh")
+        self.assertEqual(build.kwargs["env"]["MINUTUS_PYTHON_WORKER_STAGE"], stage_dir)
+        self.assertEqual(sign.kwargs["env"]["MINUTUS_PYTHON_WORKER_STAGE"], stage_dir)
+        self.assertEqual(verify_worker.args[0][2:], ["--verify-bundle", str(staging.APPLICATION), "--require-worker"])
 
     def test_running_staged_app_stops_before_build(self):
         with (

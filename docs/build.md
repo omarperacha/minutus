@@ -122,6 +122,11 @@ location does not create another profile: two builds of the same identity share
 local data. Staging has the same sensitive debug tracing. Use `pnpm release:build` for the optimised
 local package shown above.
 
+When the [qualified skill toolchain](skills-python.md) is present, Staging
+builds a fresh Python XPC service before compiling the desktop. It checks the
+service's signed transport version and code identity when assembling the bundle.
+Staging without the qualified toolchain leaves Python skill execution disabled.
+
 Run the checks in [CONTRIBUTING.md](../CONTRIBUTING.md) before submitting changes.
 
 ## Moving data from older staging builds

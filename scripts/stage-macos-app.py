@@ -3,11 +3,13 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 from x402_debug_env import environment
@@ -86,7 +88,10 @@ def stage(identity="-", profile=None, application=APPLICATION):
     if pnpm is None:
         raise ValueError("pnpm is unavailable on PATH.")
     try:
-        build_and_sign(pnpm, identity, profile, application)
+        with tempfile.TemporaryDirectory(prefix="minutus-staging-python-") as temporary:
+            stage_environment = environment(REPOSITORY)
+            stage_environment["MINUTUS_PYTHON_WORKER_STAGE"] = str(Path(temporary) / "worker")
+            build_and_sign(pnpm, identity, profile, application, stage_environment)
     finally:
         try:
             maintain()
@@ -94,8 +99,26 @@ def stage(identity="-", profile=None, application=APPLICATION):
             print(str(error), file=sys.stderr)
 
 
-def build_and_sign(pnpm, identity, profile, application):
+def python_toolchain():
+    python = os.environ.get("MINUTUS_RELEASE_SKILL_PYTHON")
+    poppler = os.environ.get("MINUTUS_RELEASE_SKILL_POPPLER_BIN")
+    if python or poppler:
+        if not python or not poppler:
+            raise ValueError("Configure both the skill Python and Poppler paths.")
+        return Path(python), Path(poppler)
+    python = Path.home() / ".minutus/skill-python/bin/python"
+    poppler = Path("/opt/homebrew/Cellar/poppler/25.04.0/bin")
+    return (python, poppler) if python.is_file() and poppler.is_dir() else None
+
+
+def build_and_sign(pnpm, identity, profile, application, stage_environment):
     """Keep signed app verification complete before trimming compiler artifacts."""
+    toolchain = python_toolchain()
+    if toolchain is not None:
+        python, poppler = toolchain
+        subprocess.run([sys.executable, str(REPOSITORY / "scripts/stage-python-worker.py"),
+                        "--release", "--python", str(python), "--poppler-bin", str(poppler), "--identity", identity],
+                       cwd=REPOSITORY, env=stage_environment, check=True)
     subprocess.run([sys.executable, str(REPOSITORY / "scripts/stage_solidity_compiler.py"), "--identity", identity], cwd=REPOSITORY, check=True)
     subprocess.run([sys.executable, str(REPOSITORY / "scripts/stage_evm_workers.py"), "--identity", identity], cwd=REPOSITORY, check=True)
     subprocess.run([sys.executable, str(REPOSITORY / "scripts/stage_worker_brokers.py"), "--identity", identity], cwd=REPOSITORY, check=True)
@@ -104,7 +127,7 @@ def build_and_sign(pnpm, identity, profile, application):
     subprocess.run(
         [pnpm, "tauri", "build", "--debug", "--config", "src-tauri/tauri.stage.conf.json", "--config", "src-tauri/tauri.evm-workers.conf.json", "--no-sign", "--bundles", "app", "--", "--timings"],
         cwd=REPOSITORY,
-        env=environment(REPOSITORY),
+        env=stage_environment,
         check=True,
     )
     built = time.monotonic()
@@ -112,21 +135,24 @@ def build_and_sign(pnpm, identity, profile, application):
     if identity == "-":
         subprocess.run(
             ["sh", str(REPOSITORY / "scripts/sign-macos-bundle.sh"), str(application), "-"],
-            cwd=REPOSITORY, check=True,
+            cwd=REPOSITORY, env=stage_environment, check=True,
         )
         subprocess.run(
             ["sh", str(REPOSITORY / "scripts/verify-macos-bundle.sh"), str(application)],
-            cwd=REPOSITORY, check=True,
+            cwd=REPOSITORY, env=stage_environment, check=True,
         )
     else:
         subprocess.run(
             [sys.executable, str(REPOSITORY / "scripts/macos-wallet-signing.py"),
              "sign", str(application), identity, str(profile)],
-            cwd=REPOSITORY, check=True,
+            cwd=REPOSITORY, env=stage_environment, check=True,
         )
     subprocess.run([sys.executable, str(REPOSITORY / "scripts/stage_evm_workers.py"), "--verify-bundle", str(application)], cwd=REPOSITORY, check=True)
     subprocess.run([sys.executable, str(REPOSITORY / "scripts/stage_solidity_compiler.py"), "--verify-bundle", str(application)], cwd=REPOSITORY, check=True)
     subprocess.run([sys.executable, str(REPOSITORY / "scripts/stage_worker_brokers.py"), "--verify-bundle", str(application)], cwd=REPOSITORY, check=True)
+    if toolchain is not None:
+        subprocess.run([sys.executable, str(REPOSITORY / "scripts/stage-python-worker.py"),
+                        "--verify-bundle", str(application), "--require-worker"], cwd=REPOSITORY, check=True)
     finished = time.monotonic()
     print(
         f"Signing and verification: {finished - built:.1f}s. "

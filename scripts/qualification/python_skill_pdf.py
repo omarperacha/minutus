@@ -150,6 +150,7 @@ def build_service(work, service, service_id, host_executable):
     resources.mkdir()
     adapter = ROOT / "crates/worker-transport/python-qualification/minutus_pdf_adapter.py"
     (resources / adapter.name).write_bytes(adapter.read_bytes())
+    (resources / "protocol-version").write_bytes(adapter.with_name("protocol-version").read_bytes())
     client = ROOT / "scripts/qualification/python-skill-xpc.c"
     launcher = ROOT / "crates/worker-transport/python-qualification/launcher.c"
     clang = ("/usr/bin/clang", "-Wall", "-Wextra", "-Werror", "-fblocks")

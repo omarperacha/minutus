@@ -76,30 +76,39 @@ impl AppCore {
         fs::create_dir(root.join("outputs/filled")).map_err(|_| IpcError::internal())?;
         fs::write(root.join("support/values.json"), review.fields)
             .map_err(|_| IpcError::internal())?;
-        let steps: &[(&str, PythonMode, &[&str])] = &[
-            (FIRST_SCRIPT, PythonMode::Script, &["inputs/1"]),
+        let steps: &[(&str, &str, PythonMode, &[&str])] = &[
             (
+                "check whether the PDF is fillable",
+                FIRST_SCRIPT,
+                PythonMode::Script,
+                &["inputs/1"],
+            ),
+            (
+                "extract the form fields",
                 "scripts/extract_form_field_info.py",
                 PythonMode::Script,
                 &["inputs/1", "outputs/fields.json"],
             ),
             (
+                "render the source PDF",
                 "scripts/convert_pdf_to_images.py",
                 PythonMode::PdfRender,
                 &["inputs/1", "outputs/original"],
             ),
             (
+                "fill the PDF form",
                 "scripts/fill_fillable_fields.py",
                 PythonMode::Script,
                 &["inputs/1", "support/values.json", "outputs/filled.pdf"],
             ),
             (
+                "render the filled copy",
                 "scripts/convert_pdf_to_images.py",
                 PythonMode::PdfRender,
                 &["outputs/filled.pdf", "outputs/filled"],
             ),
         ];
-        for &(path, mode, arguments) in steps {
+        for &(phase, path, mode, arguments) in steps {
             self.validate_staged_python_skill(&staged)?;
             let arguments = arguments
                 .iter()
@@ -121,9 +130,9 @@ impl AppCore {
                     return Err(IpcError::invalid_request("PDF execution was cancelled"));
                 }
                 _ => {
-                    return Err(IpcError::invalid_request(
-                        "The isolated PDF worker could not complete the approved workflow",
-                    ));
+                    return Err(IpcError::invalid_request(format!(
+                        "The isolated PDF worker could not {phase}"
+                    )));
                 }
             }
         }

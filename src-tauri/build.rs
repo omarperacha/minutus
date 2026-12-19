@@ -110,20 +110,39 @@ fn configure_python_worker() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     println!("cargo:rerun-if-env-changed=MINUTUS_PYTHON_WORKER_STAGE");
-    let stage = std::env::var_os("MINUTUS_PYTHON_WORKER_STAGE")
-        .map_or_else(|| std::path::PathBuf::from("python-worker"), Into::into);
+    let explicit_stage = std::env::var_os("MINUTUS_PYTHON_WORKER_STAGE");
+    let stage = explicit_stage.as_ref().map_or_else(
+        || std::path::PathBuf::from("python-worker"),
+        std::path::PathBuf::from,
+    );
     let pin_path = stage.join("cdhash");
+    let version = stage.join("ai.minutus.worker.python.xpc/Contents/Resources/protocol-version");
+    let expected = include_str!("../crates/worker-transport/python-qualification/protocol-version");
     println!("cargo:rerun-if-changed={}", stage.display());
+    println!(
+        "cargo:rerun-if-changed=../crates/worker-transport/python-qualification/protocol-version"
+    );
     let pin = if pin_path.exists() {
-        let pin = std::fs::read_to_string(pin_path)?;
-        if pin.len() != 40
-            || !pin
-                .bytes()
-                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        {
-            return Err("invalid staged local Python service pin".into());
+        if std::fs::read_to_string(version).as_deref().ok() == Some(expected) {
+            let pin = std::fs::read_to_string(pin_path)?;
+            if pin.len() != 40
+                || !pin
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+            {
+                return Err("invalid staged local Python service pin".into());
+            }
+            pin
+        } else if explicit_stage.is_some() {
+            return Err(
+                "the staged Python worker has an outdated transport; stage a fresh worker".into(),
+            );
+        } else {
+            println!(
+                "cargo:warning=Skipping outdated local Python worker. Use pnpm tauri:stage to stage a current worker."
+            );
+            "disabled".into()
         }
-        pin
     } else {
         "disabled".into()
     };

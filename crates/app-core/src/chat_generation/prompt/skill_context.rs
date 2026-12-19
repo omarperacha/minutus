@@ -222,6 +222,16 @@ mod tests {
         assert!(receipt.contains("Continue any remaining user-requested work"));
         assert!(!receipt.contains("Skill marker"));
 
+        let failed = skill.clone().with_run_outcome(Some((
+            crate::SkillRunOperation::FillPdf,
+            crate::SkillRunOutcome::Failed,
+        )));
+        let receipt = failed.run_receipt().ok_or("missing PDF failure receipt")?;
+        assert!(receipt.contains("\"status\":\"failed\""));
+        assert!(receipt.contains("did not confirm a saved copy"));
+        assert!(receipt.contains("through file tools, QuickJS or another script"));
+        assert!(receipt.contains("Other independent tasks"));
+
         let history = vec![
             PromptMessage::User {
                 content: vec![PromptContent::Text("Old question".into())],

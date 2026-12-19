@@ -61,7 +61,8 @@ export function TaskActivityTimeline({
   items,
   active,
 }: TaskActivityTimelineProps) {
-  const [expanded, setExpanded] = useState(active);
+  const [userExpanded, setUserExpanded] = useState<boolean | null>(null);
+  const expanded = userExpanded ?? active;
   const contentId = useId();
   const content = useRef<HTMLDivElement | null>(null);
   const followLatest = useRef(true);
@@ -74,10 +75,6 @@ export function TaskActivityTimeline({
     })),
   ];
   const itemCount = timelineItems.length;
-
-  useEffect(() => {
-    setExpanded(active);
-  }, [active]);
 
   useEffect(() => {
     if (active && expanded && followLatest.current && content.current) {
@@ -93,10 +90,8 @@ export function TaskActivityTimeline({
   }
 
   function toggleExpanded() {
-    setExpanded((current) => {
-      if (!current) followLatest.current = true;
-      return !current;
-    });
+    if (!expanded) followLatest.current = true;
+    setUserExpanded(!expanded);
   }
 
   if (itemCount === 0) return null;

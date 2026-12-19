@@ -14,6 +14,13 @@ from stage_evm_workers import embedded_manifest, identity
 SERVICE_ID = "ai.minutus.worker.python"
 SERVICE_NAME = f"{SERVICE_ID}.xpc"
 STAGE = Path(os.environ.get("MINUTUS_PYTHON_WORKER_STAGE", ROOT / "src-tauri/python-worker"))
+PROTOCOL = ROOT / "crates/worker-transport/python-qualification/protocol-version"
+
+
+def verify_protocol(service):
+    version = service / "Contents/Resources/protocol-version"
+    if not version.is_file() or version.is_symlink() or version.read_bytes() != PROTOCOL.read_bytes():
+        raise ValueError("The Python worker uses an outdated transport. Stage a fresh worker before building.")
 
 
 def stage(python, poppler_bin, signing_identity, *, release=False):
@@ -37,12 +44,13 @@ def prepare(application):
     contents = application / "Contents"
     binary = contents / "MacOS/zeta-desktop"
     built_pin = embedded_manifest(binary, b"__python_worker")
-    if not (STAGE / "cdhash").exists():
-        if built_pin != ["disabled"]:
-            raise ValueError("Minutus was built with a Python service that is missing from staging")
+    if built_pin == ["disabled"]:
         return
+    if not (STAGE / "cdhash").exists():
+        raise ValueError("Minutus was built with a Python service that is missing from staging")
     expected = (STAGE / "cdhash").read_text(encoding="ascii")
     service = STAGE / SERVICE_NAME
+    verify_protocol(service)
     run("codesign", "--verify", "--deep", "--strict", service)
     if built_pin != [expected] or identity(service / "Contents/MacOS/service")[1] != expected:
         raise ValueError("Python worker signature differs from the Minutus main image pin")
@@ -61,6 +69,7 @@ def verify(application, require_worker=False):
             not re.fullmatch(r"[a-f0-9]{40}", pin[0]) or
             identity(service / "Contents/MacOS/service")[1] != pin[0]):
         raise ValueError("The packaged Python worker does not match the main image pin")
+    verify_protocol(service)
     run("codesign", "--verify", "--deep", "--strict", service)
 
 

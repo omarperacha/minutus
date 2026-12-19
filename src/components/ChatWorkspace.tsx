@@ -1074,6 +1074,7 @@ export function ChatWorkspace({
                   />
                 ) : <MilestoneTrail activities={visibleGeneration.activities} />}
                 <TaskActivityTimeline
+                  key={visibleGeneration.requestId ?? "preparing"}
                   reasoning={visibleReasoning}
                   activities={visibleGeneration.activities}
                   items={visibleTimeline}
