@@ -40,7 +40,13 @@ class BootstrapTests(unittest.TestCase):
             (root / 'src-tauri/ollama-runtime/qwen-accel').mkdir(parents=True)
             (root / 'scripts/qwen_accel_bundled.lock.json').write_text(json.dumps({'artifact_sha256': 'reviewed'}))
             (root / 'src-tauri/ollama-runtime/qwen-accel/payload.json').write_text(json.dumps({'source_artifact_sha256': 'rebuilt'}))
-            with patch.object(build_macos_release, 'ROOT', root), patch('sys.argv', ['release', '--distribution-config', 'unused.json']):
+            arguments = [
+                'release',
+                '--distribution-config', str(root / 'unused.json'),
+                '--skill-python', str(root / 'unused-python'),
+                '--skill-poppler-bin', str(root / 'unused-poppler-bin'),
+            ]
+            with patch.object(build_macos_release, 'ROOT', root), patch('sys.argv', arguments):
                 with self.assertRaisesRegex(ValueError, 'Official signing requires'):
                     build_macos_release.main()
 
