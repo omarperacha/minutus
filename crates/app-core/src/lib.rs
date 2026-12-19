@@ -141,9 +141,9 @@ mod shutdown;
 mod skills;
 use models::ollama_service::{OllamaService, OllamaShutdown};
 pub use skills::{
-    ActiveSkill, PreparedPythonSkillScript, PythonSkillInputReview, SkillCataloguePrompt,
-    SkillOffer, SkillPdfReview, SkillPrompt, SkillResource, SkillRunOperation, SkillRunOutcome,
-    StagedPythonSkillFiles,
+    ActiveSkill, PreparedPythonSkillScript, PythonSkillInputReview, PythonSkillResult,
+    SkillCataloguePrompt, SkillOffer, SkillPdfReview, SkillPrompt, SkillResource,
+    SkillRunOperation, SkillRunOutcome, StagedPythonSkillFiles,
 };
 mod working_context;
 mod workspace;

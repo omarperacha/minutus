@@ -3,7 +3,17 @@
 use std::{ffi::OsStr, process::ExitCode};
 
 pub(crate) fn dispatch() -> Option<ExitCode> {
-    if std::env::args_os().nth(1).as_deref() != Some(OsStr::new("--qualify-skill-pdf")) {
+    let argument = std::env::args_os().nth(1);
+    if argument.as_deref() == Some(OsStr::new("--qualify-skill-python-release")) {
+        return Some(match qualify_release() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Signed Python skill qualification failed: {error}");
+                ExitCode::FAILURE
+            }
+        });
+    }
+    if argument.as_deref() != Some(OsStr::new("--qualify-skill-pdf")) {
         return None;
     }
     #[cfg(debug_assertions)]
@@ -104,30 +114,83 @@ fn execute() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-#[cfg(debug_assertions)]
+// The distribution probe has no external inputs and runs only fixed scripts
+// in its disposable app data. The stdin-driven PDF fixture stays debug-only.
+fn qualify_release() -> Result<(), Box<dyn std::error::Error>> {
+    let root = tempfile::tempdir()?;
+    #[cfg(debug_assertions)]
+    let core = app_core::AppCore::initialize(root.path().join("app-data"))?;
+    #[cfg(not(debug_assertions))]
+    let core = {
+        let executable = std::env::current_exe()?;
+        let bin = executable
+            .parent()
+            .ok_or("the executable has no parent directory")?;
+        app_core::AppCore::initialize_with_guarded_bundled_ollama(
+            root.path().join("app-data"),
+            bin.join("../Resources/ollama-runtime/ollama"),
+            bin.join("zeta-tokenizer"),
+            &executable,
+        )?
+    };
+    qualify_standalone_python(&core, root.path())?;
+    let missing = run_standalone_fixture(
+        &core,
+        root.path(),
+        "missing-import-fixture",
+        "import minutus_missing_dependency_probe\n",
+    )?;
+    if !matches!(missing, app_core::PythonSkillResult::MissingModule(Some(ref name)) if name == "minutus_missing_dependency_probe")
+    {
+        return Err("the missing import was not reported as a bounded module name".into());
+    }
+    println!(
+        "The packaged Python worker produced the control artifact and classified the missing import."
+    );
+    Ok(())
+}
+
 fn qualify_standalone_python(
     core: &app_core::AppCore,
     root: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let result = run_standalone_fixture(
+        core,
+        root,
+        "text-result",
+        "from pathlib import Path\nPath('outputs/result').write_text('packaged Python')\n",
+    )?;
+    if !matches!(result, app_core::PythonSkillResult::Completed(Some(ref bytes)) if bytes == b"packaged Python")
+    {
+        return Err("standalone Python returned an unexpected artifact".into());
+    }
+    Ok(())
+}
+
+fn run_standalone_fixture(
+    core: &app_core::AppCore,
+    root: &std::path::Path,
+    name: &str,
+    source: &str,
+) -> Result<app_core::PythonSkillResult, Box<dyn std::error::Error>> {
     use std::{fs, sync::Arc};
 
-    let generic = root.join("text-result");
+    let generic = root.join(name);
     fs::create_dir_all(generic.join("scripts"))?;
     fs::write(
         generic.join("SKILL.md"),
-        "---\nname: text-result\ndescription: Exercise isolated text output\n---\nUse scripts/run.py.\n",
+        format!(
+            "---\nname: {name}\ndescription: Exercise isolated Python\n---\nUse scripts/run.py.\n"
+        ),
     )?;
-    fs::write(
-        generic.join("scripts/run.py"),
-        "from pathlib import Path\nPath('outputs/result').write_text('packaged Python')\n",
-    )?;
+    fs::write(generic.join("scripts/run.py"), source)?;
     let preview = core
         .stage_skill_folder(&generic)
         .map_err(|error| error.message)?;
     core.confirm_skill_install(&preview.review_id, false)
         .map_err(|error| error.message)?;
     let selection = core
-        .skill_requested_in_message("Use the text-result skill to run the script.")
+        .skill_requested_in_message(&format!("Use the {name} skill to run the script."))
         .map_err(|error| error.message)?
         .ok_or("missing standalone Python fixture")?;
     let activity = Arc::new(core.begin_chat_activity()?);
@@ -143,11 +206,6 @@ fn qualify_standalone_python(
     let review = core
         .review_python_skill_without_inputs(script)
         .map_err(|error| error.message)?;
-    let result = core
-        .run_confirmed_python_skill(review, true)
-        .map_err(|error| error.message)?;
-    if result.as_deref() != Some(b"packaged Python".as_slice()) {
-        return Err("standalone Python returned an unexpected artifact".into());
-    }
-    Ok(())
+    core.run_confirmed_python_skill(review, true)
+        .map_err(|error| error.message.into())
 }

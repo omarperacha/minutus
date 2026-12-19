@@ -2,6 +2,7 @@
 """Stage the signed local Python worker and bind it to the Minutus main image."""
 
 import argparse
+import os
 from pathlib import Path
 import re
 import shutil
@@ -12,10 +13,10 @@ from stage_evm_workers import embedded_manifest, identity
 
 SERVICE_ID = "ai.minutus.worker.python"
 SERVICE_NAME = f"{SERVICE_ID}.xpc"
-STAGE = ROOT / "src-tauri/python-worker"
+STAGE = Path(os.environ.get("MINUTUS_PYTHON_WORKER_STAGE", ROOT / "src-tauri/python-worker"))
 
 
-def stage(python, poppler_bin, signing_identity):
+def stage(python, poppler_bin, signing_identity, *, release=False):
     if STAGE.exists():
         raise ValueError("Choose a clean Python worker staging directory")
     if signing_identity != "-" and re.fullmatch(r"[a-fA-F0-9]{40}", signing_identity) is None:
@@ -23,7 +24,7 @@ def stage(python, poppler_bin, signing_identity):
     with tempfile.TemporaryDirectory(prefix="minutus-stage-python-") as temporary:
         work = Path(temporary)
         executable = python.parent.resolve(strict=True) / python.name
-        write_toolchain(executable, poppler_bin.resolve(strict=True), work)
+        write_toolchain(executable, poppler_bin.resolve(strict=True), work, release=release)
         service = work / SERVICE_NAME
         build_service(work, service, SERVICE_ID, "zeta-desktop")
         service_pin = sign_service(service, signing_identity)
@@ -50,11 +51,11 @@ def prepare(application):
     run("codesign", "--verify", "--deep", "--strict", destination)
 
 
-def verify(application):
+def verify(application, require_worker=False):
     contents = application / "Contents"
     pin = embedded_manifest(contents / "MacOS/zeta-desktop", b"__python_worker")
     service = contents / "XPCServices" / SERVICE_NAME
-    if pin == ["disabled"] and not service.exists():
+    if not require_worker and pin == ["disabled"] and not service.exists():
         return
     if (service.is_symlink() or not service.is_dir() or len(pin) != 1 or
             not re.fullmatch(r"[a-f0-9]{40}", pin[0]) or
@@ -67,6 +68,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--prepare-bundle", type=Path)
     parser.add_argument("--verify-bundle", type=Path)
+    parser.add_argument("--require-worker", action="store_true")
+    parser.add_argument("--release", action="store_true")
     parser.add_argument("--python", type=Path)
     parser.add_argument("--poppler-bin", type=Path)
     parser.add_argument("--identity", default="-")
@@ -74,9 +77,9 @@ def main():
     if args.prepare_bundle:
         prepare(args.prepare_bundle)
     elif args.verify_bundle:
-        verify(args.verify_bundle)
+        verify(args.verify_bundle, args.require_worker)
     elif args.python and args.poppler_bin:
-        stage(args.python, args.poppler_bin, args.identity)
+        stage(args.python, args.poppler_bin, args.identity, release=args.release)
     else:
         parser.error("provide both --python and --poppler-bin")
 

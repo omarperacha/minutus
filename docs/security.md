@@ -82,14 +82,22 @@ An installed skill can offer one Python invocation when the desktop build pins
 the signed Python service. Native review presents the script, arguments and
 exact inputs. The byte-matched PDF skill can also offer the qualified form fill
 with native review of the source and field values. The host rechecks the project grant and
-skill revision, then passes private copies to the packaged service. Python
-cannot create processes. The supervisor launches the pinned Poppler
+skill revision, then passes read-only descriptors for approved copies to the
+authenticated service. The service creates a private directory outside the
+desktop's data container. It copies in the bounded inputs and returns only
+the named output files by descriptor after the worker exits. Closing the run's
+cancellation pipe stops the worker. The service removes its scratch before
+replying. Python cannot create processes. The supervisor launches the pinned Poppler
 executables separately and reaps each child. Python sees their bounded render
 results through a compatibility adapter. It can only write to named scratch
 outputs. The app returns a bounded PDF and a native save panel creates a new
 file at the user's chosen location. Standalone scripts can produce a bounded
 UTF-8 artifact through the same save panel. Only the PDF route can request the
 supervised renderer.
+
+If a script reports a missing import, chat receives the bounded module name as
+untrusted display data and a failure status. The worker log stays private. Any
+package installation is manual and uses the [dedicated skill environment](skills-python.md).
 
 ## Local machine trust
 

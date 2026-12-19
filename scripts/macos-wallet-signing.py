@@ -195,7 +195,7 @@ def verify(application):
         raise ValueError("The signing certificate's team differs from the profile.")
 
 
-def sign(application, identity, profile_path):
+def sign(application, identity, profile_path, *, env=None):
     bundle_id = bundle_identity(application)
     # Complete metadata checks before touching the app or invoking codesign.
     profile_bytes = profile_path.read_bytes()
@@ -210,7 +210,7 @@ def sign(application, identity, profile_path):
         entitlements = Path(temporary) / "Wallet.entitlements.plist"
         entitlements.write_bytes(plistlib.dumps(wallet_entitlements(base, app_id, team)))
         embedded.write_bytes(profile_bytes)
-        environment = {**os.environ, "ZETA_APP_ENTITLEMENTS": str(entitlements)}
+        environment = {**(os.environ if env is None else env), "ZETA_APP_ENTITLEMENTS": str(entitlements)}
         subprocess.run(["sh", str(REPOSITORY / "scripts/sign-macos-bundle.sh"), str(application), identity], check=True, env=environment)
     verify(application)
     subprocess.run(["sh", str(REPOSITORY / "scripts/verify-macos-bundle.sh"), str(application)], check=True)

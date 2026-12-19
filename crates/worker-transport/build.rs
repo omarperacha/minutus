@@ -3,6 +3,7 @@ use std::{env, error::Error, path::PathBuf, process::Command};
 fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rerun-if-changed=native/client.c");
     println!("cargo:rerun-if-changed=python-qualification/client.c");
+    println!("cargo:rerun-if-changed=python-qualification/files.h");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return Ok(());
     }

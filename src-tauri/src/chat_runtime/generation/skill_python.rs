@@ -2,7 +2,7 @@
 
 use std::{fs, io::Write};
 
-use app_core::{AppCore, ChatActivityLease};
+use app_core::{AppCore, ChatActivityLease, PythonSkillResult};
 use ipc_types::{Conversation, IpcError};
 use model_runtime::{ParsedToolCall, PromptToolDefinition};
 use serde_json::{Value, json};
@@ -19,6 +19,7 @@ pub(super) enum Outcome {
     Completed,
     Declined,
     SaveCancelled,
+    MissingModule(Option<String>),
     Failed(IpcError),
 }
 
@@ -118,7 +119,7 @@ pub(super) fn run(
         return Ok(Outcome::Declined);
     }
     let outcome = match core.run_confirmed_python_skill(review, text_artifact) {
-        Ok(Some(bytes)) => save_new_artifact(
+        Ok(PythonSkillResult::Completed(Some(bytes))) => save_new_artifact(
             app,
             activity,
             &bytes,
@@ -126,7 +127,8 @@ pub(super) fn run(
             "Text document",
             "txt",
         ),
-        Ok(None) => Ok(Outcome::Completed),
+        Ok(PythonSkillResult::Completed(None)) => Ok(Outcome::Completed),
+        Ok(PythonSkillResult::MissingModule(name)) => Ok(Outcome::MissingModule(name)),
         Err(error) => Err(error),
     };
     Ok(outcome.unwrap_or_else(Outcome::Failed))

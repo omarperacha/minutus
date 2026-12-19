@@ -39,18 +39,9 @@ pub fn run_packaged_python(
 ) -> Result<u8, Error> {
     #[cfg(target_os = "macos")]
     {
-        use rustix::fs::{Mode, OFlags, openat};
-        use std::{
-            ffi::CString,
-            os::{fd::AsRawFd, unix::ffi::OsStrExt},
-        };
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
 
         let root = scratch.canonicalize().map_err(|_| Error::Unavailable)?;
-        let directory = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-        let scratch =
-            rustix::fs::open(&root, directory, Mode::empty()).map_err(|_| Error::Unavailable)?;
-        let support = openat(&scratch, "support", directory, Mode::empty())
-            .map_err(|_| Error::Unavailable)?;
         let mode = match mode {
             PythonMode::Script => b"python".as_slice(),
             PythonMode::PdfRender => b"render".as_slice(),
@@ -65,13 +56,12 @@ pub fn run_packaged_python(
             .iter()
             .map(|value| value.as_ptr())
             .collect::<Vec<_>>();
-        // SAFETY: the synchronous bridge borrows the arguments, directory descriptor
-        // and cancellation flag until it returns. Native replies never contain capabilities.
+        // SAFETY: the synchronous bridge borrows the arguments and cancellation flag
+        // until it returns. The bridge owns the per-call file descriptors.
         let status = unsafe {
             mp_run(
                 pointers.as_ptr(),
                 pointers.len(),
-                support.as_raw_fd(),
                 is_cancelled,
                 std::ptr::from_ref(cancelled).cast(),
             )
@@ -95,7 +85,6 @@ unsafe extern "C" {
     fn mp_run(
         values: *const *const libc::c_char,
         count: usize,
-        support: i32,
         cancelled: extern "C" fn(*const libc::c_void) -> bool,
         context: *const libc::c_void,
     ) -> i32;

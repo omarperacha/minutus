@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 
 from inspect_macos_release import ROOT, MACH_MAGICS, safe_files, digest, verify_dmg_payload
@@ -89,6 +90,8 @@ def verify(application, config):
     verify_compiler(application)
     verify_brokers(application)
     subprocess.run(['sh', str(ROOT / 'scripts/verify-macos-bundle.sh'), str(application)], check=True)
+    subprocess.run([sys.executable, str(ROOT / 'scripts/stage-python-worker.py'),
+                    '--verify-bundle', str(application), '--require-worker'], check=True)
     requirement = ('=anchor apple generic and certificate leaf = H"' + config['identity']
                    + '" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
     targets = [path for path, magic in safe_files(application / 'Contents')

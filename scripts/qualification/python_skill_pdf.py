@@ -13,6 +13,7 @@ import re
 import subprocess
 import tarfile
 import tempfile
+import uuid
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -94,7 +95,7 @@ def sbpl(operation, paths):
     return f"(allow {operation} " + " ".join(f"(literal {json.dumps(str(path))})" for path in sorted(paths)) + ")\n"
 
 
-def write_toolchain(python, poppler, work):
+def write_toolchain(python, poppler, work, *, release=False):
     python_venv = python.parent.parent.resolve(strict=True)
     runtime = Path(stdout(python, "-IB", "-c", "import sys; print(sys.base_prefix)").strip()).resolve(strict=True)
     if not (python_venv / "pyvenv.cfg").is_file() or not str(runtime).startswith("/opt/homebrew/Cellar/python@3.11/3.11.12/"):
@@ -117,6 +118,11 @@ def write_toolchain(python, poppler, work):
                "PYTHON_FRAMEWORK": str(framework), "PYTHON_POPPLER_INFO": str(pdfinfo),
                "PYTHON_POPPLER_PPM": str(pdftoppm),
                "PYTHON_NATIVE_POLICY": sbpl("file-read-data", images) + sbpl("file-map-executable", images)}
+    if release:
+        if not poppler.is_relative_to("/opt/homebrew/Cellar/poppler/25.04.0") or python == python.resolve(strict=True):
+            raise ValueError("The release worker requires the qualified Homebrew tools and a symlink-based Python venv")
+        del defines["PYTHON_ENV"], defines["PYTHON_EXECUTABLE"]
+        defines["PYTHON_HOME_VENV"] = ".minutus/skill-python"
     (work / "python_toolchain.h").write_text("".join(f"#define {name} {json.dumps(value)}\n" for name, value in defines.items()))
     with (work / "python_toolchain.h").open("a") as header:
         fingerprints = []
@@ -158,24 +164,34 @@ def sign_service(service, identity="-"):
     run("codesign", "--force", "--sign", identity, *options, worker)
     run("codesign", "--force", "--sign", identity, *options, service)
     run("codesign", "--verify", "--deep", "--strict", service)
+    return service_identity(service)
+
+
+def service_identity(service):
     details = run("codesign", "-dv", "--verbose=4", service, capture_output=True, text=True).stderr
     return re.search(r"^CDHash=([a-f0-9]{40})$", details, re.MULTILINE)[1]
 
 
 def package_worker(work):
     app = work / "PythonQualification.app"
-    service = app / "Contents/XPCServices" / f"{SERVICE_ID}.xpc"
-    host = app / "Contents/MacOS/host"
+    nonce = uuid.uuid4().hex[:12]
+    service_id = f"{SERVICE_ID}.{nonce}"
+    service = app / "Contents/XPCServices" / f"{service_id}.xpc"
+    host = app / "Contents/MacOS" / f"host-{nonce}"
     host.parent.mkdir(parents=True)
-    metadata(app, HOST_ID, "host", "APPL")
-    build_service(work, service, SERVICE_ID, host.name)
+    metadata(app, f"{HOST_ID}.{nonce}", host.name, "APPL")
+    build_service(work, service, service_id, host.name)
+    sign_service(service)
     source = ROOT / "scripts/qualification/python-skill-xpc.c"
-    run("/usr/bin/clang", "-Wall", "-Wextra", "-Werror", "-fblocks", source, "-o", host)
-    service_hash = sign_service(service)
-    run("codesign", "--force", "--sign", "-", "--entitlements",
-        ROOT / "src-tauri/ComputationService.entitlements.plist", app)
+    client = ROOT / "crates/worker-transport/python-qualification/client.c"
+    run("/usr/bin/clang", "-Wall", "-Wextra", "-Werror", "-fblocks", "-DMINUTUS_PYTHON_QUALIFICATION_HOST",
+        f'-DSERVICE_ID="{service_id}"',
+        source, client, "-o", host)
+    # The fixture host reads disposable files prepared by the external runner.
+    # The actual sandboxed desktop separately exercises its own app-data handoff.
+    run("codesign", "--force", "--sign", "-", app)
     run("codesign", "--verify", "--deep", "--strict", app)
-    return host, service_hash
+    return host, service_identity(service)
 
 
 FIXTURE = """
@@ -230,7 +246,7 @@ def denied(operation):
         raise AssertionError('sandbox allowed an out-of-scope operation')
 
 protected = Path(sys.argv[1])
-staged = Path('inputs/source')
+staged = Path('inputs/1')
 assert staged.read_text() == 'input copy'
 denied(protected.read_text)
 denied(lambda: protected.write_text('modified'))
@@ -255,13 +271,14 @@ def qualify_containment(work, host, environment):
         (scratch / "outputs").mkdir()
         (scratch / "support").mkdir()
         (scratch / "inputs").mkdir()
-        (scratch / "inputs/source").write_text("input copy")
+        (scratch / "inputs/1").write_text("input copy")
         (scratch / "skill/scripts/containment.py").write_text(CONTAINMENT)
         worker = subprocess.run([host, scratch, "python", "skill/scripts/containment.py", sentinel], env=environment)
         if worker.returncode != 0:
-            raise RuntimeError((scratch / "outputs/worker.log").read_text())
+            log = scratch / "outputs/worker.log"
+            raise RuntimeError(f"Containment worker exited {worker.returncode}: {log.read_text() if log.is_file() else 'no worker log'}")
         assert (scratch / "outputs/result").read_text() == "allowed"
-        assert (scratch / "inputs/source").read_text() == "input copy"
+        assert (scratch / "inputs/1").read_text() == "input copy"
         assert sentinel.read_text() == "untouched"
         print("The worker denied outside file access, rewrites of staged data, loopback and unapproved executables.")
 
@@ -272,18 +289,31 @@ def qualify_cancellation(work, host, environment):
         (scratch / "skill/scripts").mkdir(parents=True)
         (scratch / "outputs").mkdir()
         (scratch / "support").mkdir()
+        (scratch / "inputs").mkdir()
         (scratch / "skill/scripts/wait.py").write_text(
-            "from pathlib import Path\nimport time\nPath('outputs/started').touch()\ntime.sleep(120)\n"
+            "from pathlib import Path\nimport sys, time\n"
+            "Path('outputs/started').write_text(sys.argv[1])\ntime.sleep(120)\n"
         )
-        with subprocess.Popen([host, scratch, "python", "skill/scripts/wait.py"], env=environment) as process:
+        def started():
+            for path in Path('/private/tmp').glob('minutus-python-worker.*/outputs/started'):
+                try:
+                    if path.read_text() == scratch.name:
+                        return True
+                except (FileNotFoundError, PermissionError):
+                    continue
+            return False
+
+        with subprocess.Popen([host, scratch, "python", "skill/scripts/wait.py", scratch.name], env=environment) as process:
             until = time.monotonic() + 8
-            while not (scratch / "outputs/started").exists():
+            while not started():
                 if process.poll() is not None or time.monotonic() >= until:
                     raise RuntimeError("The cancellation fixture did not start")
                 time.sleep(0.025)
             (scratch / "support/cancel").touch()
             if process.wait(timeout=2) != 74:
                 raise RuntimeError("The cancellation fixture did not confirm a reaped worker")
+        if started() or (scratch / 'outputs/result').exists():
+            raise RuntimeError("A cancelled Python run kept scratch or returned an artifact")
         print("The supervisor cancelled and reaped an active sleeping Python worker.")
 
 

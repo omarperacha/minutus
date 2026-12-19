@@ -973,6 +973,17 @@ fn execute_chat_generation_inner(
                     "The skill completed and the user cancelled saving its artifact.".into(),
                     TaskActivityStatus::Cancelled,
                 ),
+                skill_python::Outcome::MissingModule(name) => {
+                    let detail = name.as_deref().map_or_else(
+                        || "A Python module required by this skill is missing.".into(),
+                        |name| format!("This skill could not import the Python module {name}."),
+                    );
+                    (
+                        SkillRunOutcome::MissingPythonModule { name },
+                        detail,
+                        TaskActivityStatus::Failed,
+                    )
+                }
                 skill_python::Outcome::Failed(error) => (
                     SkillRunOutcome::Failed,
                     error.message,

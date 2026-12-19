@@ -24,7 +24,7 @@ mod metadata;
 mod pdf;
 pub use pdf::SkillPdfReview;
 mod script;
-pub use script::PreparedPythonSkillScript;
+pub use script::{PreparedPythonSkillScript, PythonSkillResult};
 mod snapshot;
 mod staging;
 pub use staging::{PythonSkillInputReview, StagedPythonSkillFiles};

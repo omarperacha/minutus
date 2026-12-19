@@ -12,6 +12,35 @@ use super::{ActiveSkill, PythonSkillInputReview, snapshot};
 const MAX_ARGUMENTS: usize = 64;
 const MAX_ARGUMENT_BYTES: usize = 16 * 1024;
 
+/// Observed result of an approved standalone Python skill run.
+pub enum PythonSkillResult {
+    /// The script ran to completion, optionally producing a text artifact.
+    Completed(Option<Vec<u8>>),
+    /// The script reported a missing import. An optional name is untrusted display data.
+    MissingModule(Option<String>),
+}
+
+fn missing_module(log: &[u8]) -> Option<String> {
+    let name = std::str::from_utf8(
+        log.rsplit(|byte| *byte == b'\n')
+            .find(|line| !line.is_empty())?,
+    )
+    .ok()?
+    .strip_prefix("MINUTUS_MISSING_MODULE=")?;
+    if name.len() > 128
+        || !name.split('.').all(|part| {
+            let mut bytes = part.bytes();
+            bytes
+                .next()
+                .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+                && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        })
+    {
+        return None;
+    }
+    Some(name.into())
+}
+
 /// Host-only script data borrowed from one active skill. A future execution
 /// boundary must revalidate the activation and authorize the run and its inputs.
 pub struct PreparedPythonSkillScript<'a> {
@@ -67,7 +96,7 @@ impl AppCore {
         &self,
         review: PythonSkillInputReview<'_>,
         expect_text: bool,
-    ) -> Result<Option<Vec<u8>>, IpcError> {
+    ) -> Result<PythonSkillResult, IpcError> {
         let activity = self.skill_execution_activity(review.script().skill())?;
         let staged = self.stage_confirmed_python_skill_inputs(review)?;
         let script = staged.script();
@@ -80,6 +109,17 @@ impl AppCore {
             activity.cancellation_flag(),
         ) {
             Ok(0) => (),
+            Ok(79) => {
+                self.validate_staged_python_skill(&staged)?;
+                let name = filesystem_tools::WorkspaceDirectory::open(staged.root())
+                    .ok()
+                    .and_then(|workspace| {
+                        filesystem_tools::read_bytes(&workspace, "outputs/worker.log", 16 * 1024)
+                            .ok()
+                    })
+                    .and_then(|log| missing_module(&log.bytes));
+                return Ok(PythonSkillResult::MissingModule(name));
+            }
             Ok(78) | Err(worker_transport::Error::Unavailable) => return Err(IpcError {
                 code: IpcErrorCode::Unsupported,
                 message:
@@ -95,7 +135,7 @@ impl AppCore {
         }
         self.validate_staged_python_skill(&staged)?;
         if !expect_text {
-            return Ok(None);
+            return Ok(PythonSkillResult::Completed(None));
         }
         let workspace = filesystem_tools::WorkspaceDirectory::open(staged.root())
             .map_err(|_| IpcError::internal())?;
@@ -107,7 +147,7 @@ impl AppCore {
             })?;
         std::str::from_utf8(&data.bytes)
             .map_err(|_| IpcError::invalid_request("The script output must be UTF-8 text"))?;
-        Ok(Some(data.bytes))
+        Ok(PythonSkillResult::Completed(Some(data.bytes)))
     }
 
     /// Resolves a Python entry point and literal arguments without launching a process.
@@ -175,4 +215,29 @@ fn validate_arguments(arguments: &[String]) -> Result<(), IpcError> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::missing_module;
+
+    #[test]
+    fn missing_import_exposes_only_a_bounded_identifier() {
+        assert_eq!(
+            missing_module(b"private diagnostic\nMINUTUS_MISSING_MODULE=package._module\n")
+                .as_deref(),
+            Some("package._module")
+        );
+        for rejected in [
+            b"MINUTUS_MISSING_MODULE=package; run this\n".as_slice(),
+            b"MINUTUS_MISSING_MODULE=package..module\n",
+            b"MINUTUS_MISSING_MODULE=package\nsome other diagnostic\n",
+        ] {
+            assert!(missing_module(rejected).is_none());
+        }
+        assert!(
+            missing_module(format!("MINUTUS_MISSING_MODULE={}\n", "a".repeat(129)).as_bytes())
+                .is_none()
+        );
+    }
 }

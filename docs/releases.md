@@ -47,10 +47,18 @@ reviewed runtime payload:
 
 ```sh
 python3 scripts/macos_distribution.py check
+export MINUTUS_RELEASE_SKILL_PYTHON="$HOME/.minutus/skill-python/bin/python"
+export MINUTUS_RELEASE_SKILL_POPPLER_BIN=/opt/homebrew/Cellar/poppler/25.04.0/bin
 pnpm release:sign
 pnpm release:verify
 pnpm release:notarize
 ```
+
+Official signing builds and seals the Python worker before compiling the app,
+then verifies that the final bundle includes the worker with the identity the
+app expects. The release worker uses the signed native toolchain fingerprints
+and locates the skill environment in the current user's home directory. Set up
+the qualification environment as described in [Python skill setup](skills-python.md).
 
 Notarisation writes the DMG and reports beneath
 `target/aarch64-apple-darwin/release/bundle/distribution/`. The release tool mounts

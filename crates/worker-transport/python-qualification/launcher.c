@@ -4,6 +4,7 @@
 #include <CommonCrypto/CommonDigest.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,7 +60,13 @@ static const char bootstrap[] =
     "    minutus_pdf_adapter.install(sys.argv[4])\n"
     "sys.argv=sys.argv[3:]\n"
     "sys.path.insert(0,os.path.dirname(os.path.abspath(sys.argv[0])))\n"
-    "runpy.run_path(sys.argv[0],run_name='__main__')\n";
+    "try:\n"
+    "    runpy.run_path(sys.argv[0],run_name='__main__')\n"
+    "except ModuleNotFoundError as error:\n"
+    "    name=error.name\n"
+    "    if isinstance(name,str) and 1 <= len(name) <= 128 and name.isascii() and all(part.isidentifier() for part in name.split('.')):\n"
+    "        print('MINUTUS_MISSING_MODULE='+name,file=sys.stderr)\n"
+    "    raise SystemExit(79) from None\n";
 
 static int approved_runtime(void) {
     const struct { const char *path; const char *digest; } files[] = PYTHON_TOOLCHAIN_FILES;
@@ -122,7 +129,7 @@ static int staged_pdf_path(const char *scratch, const char *path) {
 }
 
 static int seal(const char *scratch, const char *outputs, const char *adapter,
-                const char *image, const char *framework) {
+                const char *image, const char *framework, const char *environment) {
     const char *slots[][2] = {
         {"FIELDS", "fields.json"}, {"ARTIFACT", "filled.pdf"},
         {"ORIGINAL1", "original/page_1.png"}, {"ORIGINAL2", "original/page_2.png"},
@@ -133,7 +140,7 @@ static int seal(const char *scratch, const char *outputs, const char *adapter,
     };
     const size_t count = sizeof(slots) / sizeof(*slots);
     char paths[sizeof(slots) / sizeof(*slots)][PATH_MAX];
-    const char *parameters[37] = {"RUNTIME", PYTHON_RUNTIME, "ENV", PYTHON_ENV,
+    const char *parameters[37] = {"RUNTIME", PYTHON_RUNTIME, "ENV", environment,
                                   "SCRATCH", scratch, "ADAPTER", adapter,
                                   "IMAGE", image, "FRAMEWORK", framework};
     for (size_t index = 0; index < count; ++index) {
@@ -148,8 +155,25 @@ static int seal(const char *scratch, const char *outputs, const char *adapter,
     return result == 0;
 }
 
+static int python_environment(char environment[PATH_MAX], char executable[PATH_MAX]) {
+#ifdef PYTHON_HOME_VENV
+    struct passwd user, *entry = NULL;
+    char buffer[16384], home[PATH_MAX], canonical[PATH_MAX];
+    if (getpwuid_r(geteuid(), &user, buffer, sizeof(buffer), &entry) != 0 || entry == NULL ||
+        user.pw_dir == NULL || realpath(user.pw_dir, home) == NULL ||
+        snprintf(environment, PATH_MAX, "%s/%s", home, PYTHON_HOME_VENV) >= PATH_MAX ||
+        realpath(environment, canonical) == NULL || strcmp(environment, canonical) != 0 ||
+        snprintf(executable, PATH_MAX, "%s/bin/python", environment) >= PATH_MAX ||
+        realpath(executable, canonical) == NULL || strcmp(canonical, PYTHON_SHIM) != 0) return 0;
+#else
+    if (strlcpy(environment, PYTHON_ENV, PATH_MAX) >= PATH_MAX ||
+        strlcpy(executable, PYTHON_EXECUTABLE, PATH_MAX) >= PATH_MAX) return 0;
+#endif
+    return 1;
+}
+
 int main(int argc, char **argv) {
-    char outputs[PATH_MAX];
+    char outputs[PATH_MAX], python_env[PATH_MAX], python[PATH_MAX];
     if (argc < 3 || argc > 69 || geteuid() == 0) return 64;
     if (!private_scratch(argv[1], outputs)) return 65;
     if (!limits()) return 67;
@@ -160,15 +184,16 @@ int main(int argc, char **argv) {
         char *info[] = {PYTHON_POPPLER_INFO, argv[3], NULL};
         char *ppm[] = {PYTHON_POPPLER_PPM, "-r", "200", argv[3], "-f", "1", "-l", "4", NULL};
         char **command = strcmp(argv[2], "pdfinfo") == 0 ? info : ppm;
-        if (!seal(argv[1], "/dev/null", "/dev/null", command[0], "/dev/null")) return 70;
+        if (!seal(argv[1], "/dev/null", "/dev/null", command[0], "/dev/null", "/dev/null")) return 70;
         execve(command[0], command, environment);
         return errno == ENOENT ? 78 : 71;
     }
     if (argc < 5 || (strcmp(argv[2], "python") != 0 && strcmp(argv[2], "render") != 0) ||
         !bundled_script(argv[1], argv[4])) return 66;
-    if (!seal(argv[1], outputs, argv[3], PYTHON_SHIM, PYTHON_FRAMEWORK)) return 70;
-    char *python_arguments[72] = {PYTHON_EXECUTABLE, "-IB", "-c", (char *)bootstrap};
+    if (!python_environment(python_env, python)) return 78;
+    if (!seal(argv[1], outputs, argv[3], PYTHON_SHIM, PYTHON_FRAMEWORK, python_env)) return 70;
+    char *python_arguments[72] = {python, "-IB", "-c", (char *)bootstrap};
     for (int index = 2; index < argc; ++index) python_arguments[index + 2] = argv[index];
-    execve(PYTHON_EXECUTABLE, python_arguments, environment);
+    execve(python, python_arguments, environment);
     return errno == ENOENT ? 78 : 71;
 }

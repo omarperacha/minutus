@@ -109,8 +109,11 @@ fn configure_python_worker() -> Result<(), Box<dyn std::error::Error>> {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return Ok(());
     }
-    let pin_path = std::path::Path::new("python-worker/cdhash");
-    println!("cargo:rerun-if-changed=python-worker");
+    println!("cargo:rerun-if-env-changed=MINUTUS_PYTHON_WORKER_STAGE");
+    let stage = std::env::var_os("MINUTUS_PYTHON_WORKER_STAGE")
+        .map_or_else(|| std::path::PathBuf::from("python-worker"), Into::into);
+    let pin_path = stage.join("cdhash");
+    println!("cargo:rerun-if-changed={}", stage.display());
     let pin = if pin_path.exists() {
         let pin = std::fs::read_to_string(pin_path)?;
         if pin.len() != 40
