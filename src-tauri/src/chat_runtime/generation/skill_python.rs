@@ -26,12 +26,12 @@ pub(super) enum Outcome {
 pub(super) fn tool() -> PromptToolDefinition {
     PromptToolDefinition {
         name: NAME.into(),
-        description: "Run one Python file from the active skill after native approval. Call alone for a standalone run. Use a literal bundled scripts/ path and the script's arguments as separate values. If approved project files are needed, supply their exact paths and workspace alias. Refer to staged copies by inputs/1, inputs/2 and so on in the same order. For a UTF-8 artifact, ask the script to write outputs/result and set textArtifact=true. Native save then asks the user where it belongs. Subprocesses, package installation and network access are unavailable. Never retry automatically.".into(),
-        parameters: json!({"type":"object","additionalProperties":false,"required":["path","arguments","inputs","textArtifact"],"properties":{
+        description: "Run one Python file from the active skill after native approval. Call this tool alone. For a script with no arguments, inputs or requested artifact, use only its literal bundled path, for example {\"path\":\"scripts/main.py\"}. Supply literal arguments as separate values when needed. If approved project files are needed, supply their exact paths and workspace alias. Refer to staged copies by inputs/1, inputs/2 and so on in the same order. Set textArtifact=true only when the script writes the requested UTF-8 artifact to outputs/result. Native save then asks the user where it belongs. Subprocesses, package installation and network access are unavailable. Never retry automatically.".into(),
+        parameters: json!({"type":"object","additionalProperties":false,"required":["path"],"properties":{
             "path":{"type":"string","maxLength":1024}, "workspace":{"type":"string"},
             "arguments":{"type":"array","maxItems":64,"items":{"type":"string"}},
             "inputs":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":1024}},
-            "textArtifact":{"type":"boolean"}
+            "textArtifact":{"anyOf":[{"type":"boolean"},{"type":"string","enum":["true","false"]}]}
         }}),
     }
 }
@@ -49,44 +49,27 @@ pub(super) fn run(
     let [call] = calls else {
         return Err(IpcError::invalid_request("Call skill.run_python by itself"));
     };
-    let invalid = || {
-        IpcError::invalid_request(
-            "Provide a bundled Python path, literal arguments and exact project input paths",
-        )
-    };
-    let path = call
-        .arguments
-        .get("path")
-        .and_then(Value::as_str)
-        .ok_or_else(invalid)?;
-    let arguments = strings(call.arguments.get("arguments"), 64)?;
-    let inputs = strings(call.arguments.get("inputs"), 8)?;
-    let text_artifact = call
-        .arguments
-        .get("textArtifact")
-        .and_then(Value::as_bool)
-        .ok_or_else(invalid)?;
-    let alias = call
-        .arguments
-        .get("workspace")
-        .map(|value| value.as_str().ok_or_else(invalid))
-        .transpose()?;
-    if call.name != NAME
-        || call.arguments.len() != 4 + usize::from(alias.is_some())
-        || alias.is_some() == inputs.is_empty()
-    {
-        return Err(invalid());
-    }
+    let PythonRequest {
+        path,
+        arguments,
+        inputs,
+        text_artifact,
+        workspace,
+    } = parse_call(call)?;
     let arguments = arguments
         .into_iter()
         .map(ToOwned::to_owned)
         .collect::<Vec<_>>();
     let script = core.prepare_python_skill_script(skill.active(), path, &arguments)?;
-    let (review, workspace_label) = if let Some(alias) = alias {
+    let (review, workspace_label) = if let Some(alias) = workspace {
         let workspace = workspaces
             .iter()
             .find(|workspace| workspace.alias == alias)
-            .ok_or_else(invalid)?;
+            .ok_or_else(|| {
+                IpcError::invalid_request(
+                    "Choose the workspace containing the exact project inputs",
+                )
+            })?;
         let bookmark = core
             .project_workspace_bookmark_data(&conversation.project_id, &workspace.grant_id)
             .map_err(super::generation_error)?;
@@ -134,10 +117,78 @@ pub(super) fn run(
     Ok(outcome.unwrap_or_else(Outcome::Failed))
 }
 
+struct PythonRequest<'a> {
+    path: &'a str,
+    arguments: Vec<&'a str>,
+    inputs: Vec<&'a str>,
+    text_artifact: bool,
+    workspace: Option<&'a str>,
+}
+
+fn parse_call(call: &ParsedToolCall) -> Result<PythonRequest<'_>, IpcError> {
+    let fields = &call.arguments;
+    if call.name != NAME
+        || fields.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "path" | "arguments" | "inputs" | "workspace" | "textArtifact"
+            )
+        })
+    {
+        return Err(IpcError::invalid_request(
+            "Use only the advertised Python skill arguments",
+        ));
+    }
+    let path = fields
+        .get("path")
+        .and_then(Value::as_str)
+        .ok_or_else(|| IpcError::invalid_request("Supply the exact bundled Python path"))?;
+    let arguments = strings(fields.get("arguments"), 64)?;
+    let inputs = strings(fields.get("inputs"), 8)?;
+    let workspace = fields
+        .get("workspace")
+        .map(|value| {
+            value.as_str().ok_or_else(|| {
+                IpcError::invalid_request(
+                    "Use an exact workspace alias when supplying project inputs",
+                )
+            })
+        })
+        .transpose()?;
+    if workspace.is_some() == inputs.is_empty() {
+        return Err(IpcError::invalid_request(
+            "Supply a workspace alias only with nonempty project inputs",
+        ));
+    }
+    // Native tool calls may quote Boolean parameters. Accept only their exact
+    // spellings. Neither form bypasses review or authorises an artifact save.
+    let text_artifact = match fields.get("textArtifact") {
+        None => false,
+        Some(Value::Bool(value)) => *value,
+        Some(Value::String(value)) if value == "true" => true,
+        Some(Value::String(value)) if value == "false" => false,
+        _ => {
+            return Err(IpcError::invalid_request(
+                "Omit textArtifact for a status-only run, or set it to true for a text artifact",
+            ));
+        }
+    };
+    Ok(PythonRequest {
+        path,
+        arguments,
+        inputs,
+        text_artifact,
+        workspace,
+    })
+}
+
 fn strings(value: Option<&Value>, max: usize) -> Result<Vec<&str>, IpcError> {
+    let Some(value) = value else {
+        return Ok(Vec::new());
+    };
     let invalid = || IpcError::invalid_request("Provide bounded arrays of literal strings");
     value
-        .and_then(Value::as_array)
+        .as_array()
         .filter(|values| values.len() <= max)
         .ok_or_else(invalid)?
         .iter()
@@ -193,4 +244,76 @@ pub(super) fn save_new_artifact(
         .filter(|name| name.len() <= 255 && !name.chars().any(char::is_control))
         .map(ToOwned::to_owned);
     Ok(Outcome::Saved { file_name })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(arguments: &Value) -> ParsedToolCall {
+        ParsedToolCall {
+            call_id: "python-test".into(),
+            recipient: NAME.into(),
+            name: NAME.into(),
+            arguments: arguments
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_status_only_python_call_needs_only_the_path() -> Result<(), String> {
+        assert_eq!(tool().parameters["required"], json!(["path"]));
+        let call = call(&json!({"path": "scripts/check.py"}));
+        let request = parse_call(&call).map_err(|error| error.message)?;
+        assert_eq!(request.path, "scripts/check.py");
+        assert!(request.arguments.is_empty() && request.inputs.is_empty());
+        assert!(request.workspace.is_none() && !request.text_artifact);
+        Ok(())
+    }
+
+    #[test]
+    fn only_literal_boolean_values_select_a_text_artifact() -> Result<(), String> {
+        for (value, expected) in [
+            (json!(false), false),
+            (json!("false"), false),
+            (json!(true), true),
+            (json!("true"), true),
+        ] {
+            let call = call(
+                &json!({"path":"scripts/run.py","arguments":[],"inputs":[],"textArtifact":value}),
+            );
+            let request = parse_call(&call).map_err(|error| error.message)?;
+            assert_eq!(request.text_artifact, expected);
+        }
+        for value in [json!(null), json!(1), json!("yes"), json!(" true ")] {
+            assert!(
+                parse_call(&call(
+                    &json!({"path":"scripts/run.py","textArtifact":value})
+                ))
+                .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn inputs_still_require_a_workspace_and_unknown_fields_fail_closed() {
+        for args in [
+            json!({"path":"scripts/run.py","inputs":["notes.txt"]}),
+            json!({"path":"scripts/run.py","workspace":"primary"}),
+            json!({"path":"scripts/run.py","arbitrary":true}),
+        ] {
+            assert!(parse_call(&call(&args)).is_err());
+        }
+        assert!(
+            parse_call(&call(
+                &json!({"path":"scripts/run.py","workspace":"primary","inputs":["notes.txt"]})
+            ))
+            .is_ok()
+        );
+    }
 }
