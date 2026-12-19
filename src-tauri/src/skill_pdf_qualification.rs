@@ -8,7 +8,7 @@ pub(crate) fn dispatch() -> Option<ExitCode> {
         return Some(match qualify_release() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("Signed Python skill qualification failed: {error}");
+                eprintln!("Signed skill release qualification failed: {error}");
                 ExitCode::FAILURE
             }
         });
@@ -146,6 +146,49 @@ fn qualify_release() -> Result<(), Box<dyn std::error::Error>> {
     }
     println!(
         "The packaged Python worker produced the control artifact and classified the missing import."
+    );
+    qualify_packaged_quickjs()?;
+    Ok(())
+}
+
+fn qualify_packaged_quickjs() -> Result<(), Box<dyn std::error::Error>> {
+    use computation_runtime::{
+        ComputationCancellation, ComputationOutput, ComputationRequest, ComputationRunner,
+        OutputExpectation, OutputKind, RunnerStatus,
+    };
+
+    let executable = std::env::current_exe()?;
+    let broker = executable.with_file_name("zeta-computation-broker");
+    let runner = ComputationRunner::new(broker);
+    let cancellation = ComputationCancellation::new();
+    let output = OutputExpectation::new(OutputKind::Json, 128, 1)?;
+    let success = ComputationRequest::new(
+        "skill-release-quickjs-success",
+        "export default function compute(zeta) { return 6 * 7; }",
+        Vec::new(),
+        output.clone(),
+    )?;
+    let success = runner
+        .execute(&success, &cancellation)
+        .map_err(|error| format!("Packaged QuickJS control failed to execute: {error}"))?;
+    if success.status() != RunnerStatus::Completed
+        || success.output() != Some(&ComputationOutput::Json(serde_json::json!(42)))
+    {
+        return Err(format!("Packaged QuickJS control returned {:?}", success.status()).into());
+    }
+
+    let failure = ComputationRequest::new(
+        "skill-release-quickjs-failure",
+        "export default function compute(zeta) { throw new Error('Qualification failure'); }",
+        Vec::new(),
+        output,
+    )?;
+    let failure = runner.execute(&failure, &cancellation)?;
+    if failure.status() != RunnerStatus::RuntimeFailed || failure.output().is_some() {
+        return Err(format!("Packaged QuickJS failure returned {:?}", failure.status()).into());
+    }
+    println!(
+        "The packaged QuickJS broker returned 42 and reported an intentional runtime failure."
     );
     Ok(())
 }

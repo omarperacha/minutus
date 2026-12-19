@@ -659,3 +659,20 @@ fn live_public_github_import() -> Result<(), TestFailure> {
     );
     Ok(())
 }
+
+#[test]
+#[ignore = "requires the pinned PDF fixture folder and access to the public GitHub API"]
+fn live_github_and_folder_imports_have_the_same_pinned_revision() -> Result<(), TestFailure> {
+    let folder = std::env::var_os("MINUTUS_SKILL_PARITY_FOLDER").ok_or("missing folder fixture")?;
+    let base = tempfile::tempdir()?;
+    let app = AppCore::initialize(base.path())?;
+    let local = app.stage_skill_folder(std::path::Path::new(&folder))?;
+    let SkillGitHubImport::Preview(remote) = app.stage_skill_github(
+        "https://github.com/anthropics/skills/tree/c82f95bc9d46711013adb11f692bcd915f559ce0/skills/pdf",
+    )? else {
+        return Err("expected the pinned PDF folder preview".into());
+    };
+    assert_eq!(local.details.revision, remote.details.revision);
+    assert_eq!(local.instructions, remote.instructions);
+    Ok(())
+}
