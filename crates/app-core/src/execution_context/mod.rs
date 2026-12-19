@@ -19,6 +19,9 @@ pub(super) struct WorkingPromptAdapterContext<'a> {
 
 /// Adapter-neutral prompt prepared and admitted for one generation.
 pub enum PreparedChatPrompt {
+    /// Glimmer 1.5 chat rendered by the pinned descriptor worker.
+    #[cfg(unix)]
+    Glimmer15(PromptRenderRequest),
     /// Fully rendered Glimmer/ATEM prompt for raw Ollama generation.
     Local {
         /// Exact application-rendered ATEM prompt.

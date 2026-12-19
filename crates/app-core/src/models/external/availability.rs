@@ -68,6 +68,13 @@ pub(super) fn external_state(
     });
     let mut state = ModelRegistrationState::Available;
     for file in &registration.files {
+        if model.key().id() == "meta-models/muse-glimmer-1.5-30b"
+            && !model
+                .required_artifacts()
+                .any(|artifact| artifact.key().id() == file.artifact_id)
+        {
+            continue;
+        }
         if super::access::restore_file(access, file).is_err() {
             state = ModelRegistrationState::Unavailable;
             continue;

@@ -37,6 +37,28 @@ fn recommended_model_id(core: &AppCore) -> Option<&'static str> {
         })
 }
 
+fn standard_download_bytes(model: &model_runtime::ModelManifest) -> Result<u64, IpcError> {
+    if let Some(bytes) = model
+        .ollama_distribution()
+        .and_then(model_runtime::OllamaDistribution::tensor_bundle_bytes)
+    {
+        return Ok(bytes);
+    }
+    let required_only = model.key().id() == "meta-models/muse-glimmer-1.5-30b";
+    model
+        .artifacts()
+        .filter(|artifact| {
+            !required_only
+                || model
+                    .required_artifacts()
+                    .any(|required| artifact.key() == required.key())
+        })
+        .try_fold(0_u64, |total, artifact| {
+            total.checked_add(artifact.download_bytes())
+        })
+        .ok_or_else(IpcError::internal)
+}
+
 fn catalogue_snapshot(core: &AppCore) -> Result<Vec<CatalogueModel>, IpcError> {
     let recommended_id = recommended_model_id(core);
     core.model_catalogue()
@@ -47,15 +69,7 @@ fn catalogue_snapshot(core: &AppCore) -> Result<Vec<CatalogueModel>, IpcError> {
             let installed = core
                 .catalogue_model_installed(model.key())
                 .map_err(app_core_error)?;
-            let bundle_download_bytes = model
-                .ollama_distribution()
-                .and_then(model_runtime::OllamaDistribution::tensor_bundle_bytes)
-                .or_else(|| {
-                    model.artifacts().try_fold(0_u64, |total, artifact| {
-                        total.checked_add(artifact.download_bytes())
-                    })
-                })
-                .ok_or_else(IpcError::internal)?;
+            let bundle_download_bytes = standard_download_bytes(model)?;
             let chat_selectable = core.catalogue_chat_supported(model);
             let companions = model
                 .companions()

@@ -116,6 +116,15 @@ impl DownloadCancellation {
         }
     }
 
+    /// Shares the request flag for operations whose stop also cancels the request.
+    #[must_use]
+    pub fn for_shared_flag(cancelled: Arc<AtomicBool>) -> Self {
+        Self {
+            cancelled,
+            request_cancelled: None,
+        }
+    }
+
     /// Requests cancellation. Already downloaded bytes remain resumable.
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Release);

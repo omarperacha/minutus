@@ -1,8 +1,12 @@
 //! Installed-model lifecycle, selection, loading, and provider coordination.
 
 mod external;
+#[cfg(unix)]
+mod glimmer;
 pub(crate) use external::DirectFileAccess;
 pub use external::ExternalModelAccess;
+#[cfg(unix)]
+pub(super) use glimmer::GlimmerService;
 mod lifecycle;
 pub(super) mod ollama_service;
 #[cfg(unix)]

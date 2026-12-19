@@ -66,6 +66,21 @@ impl Qwen4Service {
         Ok(guard)
     }
 
+    pub(crate) fn glimmer_admission(
+        &self,
+    ) -> Result<std::sync::RwLockWriteGuard<'_, ()>, AppCoreError> {
+        let guard = self
+            .residency
+            .try_write()
+            .map_err(|_| AppCoreError::ForegroundActivityBusy)?;
+        self.retire_resident()?;
+        Ok(guard)
+    }
+
+    pub(crate) fn mark_unconfirmed_retirement(&self) {
+        self.unconfirmed.store(true, Ordering::Release);
+    }
+
     fn require_confirmed_retirement(&self) -> Result<(), Qwen4WorkerError> {
         if self.unconfirmed.load(Ordering::Acquire) {
             return Err(Qwen4WorkerError::UnconfirmedRetirement);

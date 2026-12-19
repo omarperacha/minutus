@@ -122,7 +122,7 @@ impl AppCore {
         let mut file = verified_file(artifact, path, |bytes| {
             progress(bytes, artifact.installed_bytes());
         })?;
-        if model.multipart().is_none() {
+        if model.multipart().is_none() && model.key().id() != "meta-models/muse-glimmer-1.5-30b" {
             file.file_identity = None;
         }
         file.access_bookmark = access_bookmark;

@@ -53,6 +53,8 @@ pub enum InferenceProviderKind {
     Ollama,
     /// Application-managed Qwen4 worker over its private descriptor channel.
     Qwen4Worker,
+    /// Application-owned Glimmer worker over its descriptor channel.
+    GlimmerWorker,
 }
 
 impl InferenceProviderKind {
@@ -63,6 +65,7 @@ impl InferenceProviderKind {
             Self::LlamaCpp => "llama_cpp",
             Self::Ollama => "ollama",
             Self::Qwen4Worker => "qwen4_worker",
+            Self::GlimmerWorker => "glimmer_worker",
         }
     }
 }
@@ -131,6 +134,30 @@ impl GenerationBinding {
             capabilities,
             runtime_profile: None,
         }
+    }
+
+    /// Binds the verified Glimmer bundle and exact worker profile.
+    #[must_use]
+    pub fn glimmer_native(
+        model: &crate::ModelManifest,
+        worker_sha256: &str,
+        context: u32,
+        draft_sha256: Option<&str>,
+    ) -> Self {
+        let mut binding = Self::glimmer_llama_cpp(
+            model.key().id(),
+            model.key().version(),
+            model.artifact().sha256(),
+            model.backend_compatibility_version(),
+            model.capabilities().clone(),
+        );
+        "glimmer-1.5-native-v1".clone_into(&mut binding.adapter_version);
+        binding.provider = InferenceProviderKind::GlimmerWorker;
+        binding.provider_version = format!(
+            "{worker_sha256}:{context}:{}",
+            draft_sha256.unwrap_or("target-only")
+        );
+        binding
     }
 
     /// Creates the pinned Qwen/native-Ollama binding.

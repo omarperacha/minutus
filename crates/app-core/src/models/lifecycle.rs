@@ -489,23 +489,71 @@ impl AppCore {
         activity: &crate::ChatActivityLease,
     ) -> Result<bool, AppCoreError> {
         self.foreground_activity.validate_chat(activity)?;
+        if activity.is_cancelled() {
+            return Err(crate::InferenceError::Cancelled.into());
+        }
         #[cfg(not(unix))]
         let _ = request_id;
         let model = self.validated_chat_selection(selection)?;
         if self.conversation_model(conversation_id)?.as_ref() != Some(selection) {
             #[cfg(unix)]
-            if self.qwen4_chat_supported(model) {
-                self.check_qwen4_startup(model.key(), request_id, activity)?;
-            } else {
-                self.ensure_selected_chat_model_loaded_for_assets(executable, selection, false)?;
-            }
+            self.run_switch_startup(executable, selection, request_id, activity, model)?;
             #[cfg(not(unix))]
             self.ensure_selected_chat_model_loaded_for_assets(executable, selection, false)?;
         }
+        // Check cancellation inside the storage lock, immediately before
+        // committing the selection and invalidating its derived checkpoints.
+        self.with_storage(|storage| {
+            if activity.is_cancelled() {
+                return Ok(None);
+            }
+            storage
+                .set_conversation_model(conversation_id, selection)
+                .map(Some)
+        })?
+        .ok_or_else(|| crate::InferenceError::Cancelled.into())
+    }
+
+    #[cfg(unix)]
+    fn run_switch_startup(
+        &self,
+        executable: &Path,
+        selection: &ModelSelection,
+        request_id: &str,
+        activity: &crate::ChatActivityLease,
+        model: &model_runtime::ModelManifest,
+    ) -> Result<(), AppCoreError> {
+        {
+            let mut active = self
+                .ollama_generations
+                .lock()
+                .map_err(|_| AppCoreError::OllamaServiceUnavailable)?;
+            if active.contains_key(request_id) {
+                return Err(AppCoreError::ForegroundActivityBusy);
+            }
+            active.insert(
+                request_id.to_owned(),
+                DownloadCancellation::for_shared_flag(std::sync::Arc::clone(
+                    activity.cancellation_flag(),
+                )),
+            );
+        }
+        let result = if self.qwen4_chat_supported(model) {
+            self.check_qwen4_startup(model.key(), request_id, activity)
+        } else if model.key().id() == model_runtime::glimmer_native::MODEL_ID {
+            self.check_glimmer_startup(model, activity)
+        } else {
+            self.ensure_selected_chat_model_loaded_for_assets(executable, selection, false)
+                .map(|_| ())
+        };
+        self.ollama_generations
+            .lock()
+            .map_err(|_| AppCoreError::OllamaServiceUnavailable)?
+            .remove(request_id);
         if activity.is_cancelled() {
             return Err(crate::InferenceError::Cancelled.into());
         }
-        self.with_storage(|storage| storage.set_conversation_model(conversation_id, selection))
+        result
     }
 
     /// Current image capacity of the exact model bound to this conversation.
@@ -585,7 +633,7 @@ impl AppCore {
         let companion = model
             .companion(artifact_id)
             .ok_or(AppCoreError::InvalidCompanionSelection)?;
-        if model.multipart().is_some() {
+        if model.multipart().is_some() || model.key().id() == "meta-models/muse-glimmer-1.5-30b" {
             return Ok(self.catalogue_modules(key)?.iter().any(|module| {
                 module.artifact_id == artifact_id
                     && module.registration_state == ipc_types::ModelRegistrationState::Available
@@ -1003,9 +1051,11 @@ pub(crate) fn complete_bundle_companions<'a>(
     model: &'a model_runtime::ModelManifest,
     legacy_selected_ids: &[String],
 ) -> Result<Vec<&'a CompanionArtifact>, AppCoreError> {
-    // Retain validation for older IPC clients, but installation policy is now
-    // catalogue-owned and always resolves the complete declared bundle.
-    selected_companions(model, legacy_selected_ids)?;
+    let selected = selected_companions(model, legacy_selected_ids)?;
+    // Older releases install their entire bundle. Glimmer's draft is optional.
+    if model.key().id() == "meta-models/muse-glimmer-1.5-30b" {
+        return Ok(selected);
+    }
     Ok(model.companions().iter().collect())
 }
 pub(super) fn checked_artifact_bytes(artifacts: &[&ModelArtifact]) -> Result<u64, AppCoreError> {

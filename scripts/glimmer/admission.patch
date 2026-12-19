@@ -1,0 +1,44 @@
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -7727,9 +7727,12 @@ std::unique_ptr<server_res_generator> server_routes::handle_count_tokens(const serv
+             files,
+             session);
+ 
+-    size_t n_tokens = tokenize_chat_prompt(ctx_server.vocab, ctx_server.mctx, session, files, params.chat_input_special, ctx_server.init_opt, /* is_placeholder */ true).size();
++    const auto tokens = tokenize_chat_prompt(
++        ctx_server.vocab, ctx_server.mctx, session, files, params.chat_input_special, ctx_server.init_opt);
+ 
+-    json response = {{"input_tokens", static_cast<int64_t>(n_tokens)}};
++    json response = {
++        {"input_tokens", static_cast<int64_t>(tokens.size())}, {"input_positions", tokens.pos_next()},
++    };
+     if (is_oai) {
+         response["object"] = "response.input_tokens";
+     }
+diff --git a/tools/server/server-context.h b/tools/server/server-context.h
+--- a/tools/server/server-context.h
++++ b/tools/server/server-context.h
+@@ -81,6 +81,8 @@ struct server_context {
+     // not thread-safe, should only be used from the main thread
+     server_context_meta get_meta() const;
+ 
++    bool draft_active() const;
++
+     // note: must be set before load_model() is called
+     void set_state_callback(server_state_callback_t callback);
+ 
+diff --git a/tools/server/server-context.cpp b/tools/server/server-context.cpp
+--- a/tools/server/server-context.cpp
++++ b/tools/server/server-context.cpp
+@@ -5634,6 +5634,10 @@ llama_context * server_context::get_llama_context() const {
+     return impl->ctx_tgt;
+ }
+ 
++bool server_context::draft_active() const {
++    return impl->spec != nullptr && impl->ctx_dft != nullptr;
++}
++
+ server_response_reader server_context::get_response_reader() {
+     return impl->get_response_reader();
+ }

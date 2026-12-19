@@ -53,7 +53,7 @@ impl RegisteredModelFile {
             && self.modified_nanos == other.modified_nanos
     }
 
-    fn checked(&self) -> Result<&File, Failure> {
+    pub(crate) fn checked(&self) -> Result<&File, Failure> {
         crate::external::validate_model_descriptor(
             &self.file,
             self.bytes,
@@ -111,6 +111,10 @@ pub struct PinnedQwen4Worker {
 }
 
 impl PinnedQwen4Worker {
+    pub(crate) fn command(&self) -> Command {
+        Command::new(&self.executable)
+    }
+
     /// Digest of the trusted executable associated with this fixed worker slot.
     #[must_use]
     pub fn sha256(&self) -> &str {
@@ -213,10 +217,6 @@ pub struct Qwen4Worker {
 
 impl Qwen4Worker {
     fn spawn(executable: &Path, mode: Qwen4WorkerMode) -> Result<Self, Failure> {
-        let (channel, peer) = UnixStream::pair().map_err(|_| Failure::WorkerFailed)?;
-        channel
-            .set_nonblocking(true)
-            .map_err(|_| Failure::WorkerFailed)?;
         let mut command = Command::new(executable);
         let context = match mode {
             Qwen4WorkerMode::Inference(context) | Qwen4WorkerMode::CachedInference(context)
@@ -237,6 +237,18 @@ impl Qwen4Worker {
         if prefix_cache {
             command.arg("--prefix-cache");
         }
+        Self::spawn_command(command, context, prefix_cache)
+    }
+
+    pub(crate) fn spawn_command(
+        mut command: Command,
+        context: u32,
+        prefix_cache: bool,
+    ) -> Result<Self, Failure> {
+        let (channel, peer) = UnixStream::pair().map_err(|_| Failure::WorkerFailed)?;
+        channel
+            .set_nonblocking(true)
+            .map_err(|_| Failure::WorkerFailed)?;
         let child = command
             .stdin(Stdio::from(OwnedFd::from(peer)))
             .stdout(Stdio::piped())
@@ -273,27 +285,50 @@ impl Qwen4Worker {
         cancel: &DownloadCancellation,
     ) -> Result<(), Failure> {
         check(cancel)?;
-        let descriptors = files.map(AsFd::as_fd);
-        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
-        let mut ancillary = SendAncillaryBuffer::new(&mut space);
-        if !ancillary.push(SendAncillaryMessage::ScmRights(&descriptors))
-            || sendmsg(
-                &self.channel,
-                &[IoSlice::new(&HANDSHAKE)],
-                &mut ancillary,
-                SendFlags::empty(),
-            )
-            .map_err(|_| Failure::WorkerFailed)?
-                != HANDSHAKE.len()
-        {
-            return Err(Failure::WorkerFailed);
-        }
+        self.send_descriptors(&HANDSHAKE, &files)?;
         let (header, payload) = self.frame(cancel, STARTUP_DEADLINE)?;
         if header.kind != 1 || word(&payload)? != self.context {
             return Err(Failure::InvalidResponse);
         }
         self.ready = true;
         Ok(())
+    }
+
+    pub(crate) fn send_descriptors(
+        &self,
+        handshake: &[u8],
+        files: &[&File],
+    ) -> Result<(), Failure> {
+        let descriptors = files.iter().map(AsFd::as_fd).collect::<Vec<_>>();
+        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(4))];
+        let mut ancillary = SendAncillaryBuffer::new(&mut space);
+        if !ancillary.push(SendAncillaryMessage::ScmRights(&descriptors))
+            || sendmsg(
+                &self.channel,
+                &[IoSlice::new(handshake)],
+                &mut ancillary,
+                SendFlags::empty(),
+            )
+            .map_err(|_| Failure::WorkerFailed)?
+                != handshake.len()
+        {
+            return Err(Failure::WorkerFailed);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn read_bytes(
+        &mut self,
+        bytes: &mut [u8],
+        cancel: &DownloadCancellation,
+        deadline: Instant,
+    ) -> Result<(), Failure> {
+        read(
+            self.output.as_mut().ok_or(Failure::WorkerFailed)?,
+            bytes,
+            cancel,
+            deadline,
+        )
     }
 
     /// Drives one admitted token sequence through the native worker.
@@ -454,7 +489,7 @@ impl Qwen4Worker {
         }
     }
 
-    fn write(
+    pub(crate) fn write(
         &mut self,
         mut remaining: &[u8],
         cancel: &DownloadCancellation,

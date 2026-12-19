@@ -205,6 +205,10 @@ fn prepare_provider_prompt(
     request_scope: (&str, &Conversation),
     #[cfg_attr(not(unix), allow(unused_variables))] scope: ChatPromptScope<'_>,
 ) -> Result<(PreparedChatPrompt, Option<crate::ChatPromptContinuation>), AppCoreError> {
+    #[cfg(unix)]
+    if binding.provider() == model_runtime::InferenceProviderKind::GlimmerWorker {
+        return Ok((PreparedChatPrompt::Glimmer15(request), None));
+    }
     match binding.adapter() {
         ModelAdapterKind::GlimmerAtem => Ok((
             PreparedChatPrompt::Local {
@@ -842,6 +846,19 @@ impl AppCore {
             return Err(AppCoreError::InvalidInferenceLimits);
         }
         #[cfg(unix)]
+        if model.key().id() == model_runtime::glimmer_native::MODEL_ID {
+            let output = product_output_tokens(model);
+            if maximum_output_tokens > output {
+                return Err(AppCoreError::InvalidInferenceLimits);
+            }
+            return Ok(model_runtime::ActiveInferenceProfile::verified(
+                self.glimmer_binding(model, context_tokens)?,
+                context_tokens,
+                output,
+                None,
+            ));
+        }
+        #[cfg(unix)]
         if self.qwen4_chat_supported(model) {
             let standard = model_runtime::qwen4::default_output_tokens(context_tokens);
             if !model_runtime::qwen4::supports_context(context_tokens)
@@ -1146,6 +1163,23 @@ impl AppCore {
     ) -> Result<(u64, String, PromptPreparationTiming), AppCoreError> {
         let image_count = scope.1.len();
         match prompt {
+            #[cfg(unix)]
+            PreparedChatPrompt::Glimmer15(prompt) => {
+                let images = self.read_generation_images(scope.1)?;
+                let started = Instant::now();
+                let tokens = self.glimmer_count(
+                    profile.binding(),
+                    profile.context_tokens(),
+                    prompt,
+                    &images,
+                    output_tokens,
+                )?;
+                Ok((
+                    tokens,
+                    String::new(),
+                    PromptPreparationTiming::new(0, elapsed_millis(started)),
+                ))
+            }
             #[cfg(unix)]
             PreparedChatPrompt::Qwen4(prompt) => self.exact_qwen4_admission(
                 scope.0,

@@ -130,6 +130,8 @@ def build_and_sign(pnpm, identity, profile, application, stage_environment):
         env=stage_environment,
         check=True,
     )
+    from glimmer_worker import stage as stage_glimmer_worker
+    stage_glimmer_worker(application)
     built = time.monotonic()
     print(f"Build and bundle: {built - started:.1f}s. Signing and verifying…", flush=True)
     if identity == "-":

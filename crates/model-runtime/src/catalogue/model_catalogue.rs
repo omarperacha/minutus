@@ -56,6 +56,21 @@ impl ModelCatalogue {
         })
     }
 
+    /// Adds the separately gated Glimmer qualification release.
+    ///
+    /// # Errors
+    /// Rejects an invalid or duplicate qualification release.
+    pub fn add_glimmer_staging(&mut self) -> Result<(), CatalogueError> {
+        let catalogue = Self::parse_json(include_str!("../../catalogue/glimmer-staging.json"))?;
+        for model in catalogue.models {
+            if self.model(model.key()).is_some() {
+                return Err(CatalogueError::DuplicateModel(model.key().clone()));
+            }
+            self.models.push(model);
+        }
+        Ok(())
+    }
+
     /// Returns the validated schema version.
     #[must_use]
     pub const fn schema_version(&self) -> u32 {

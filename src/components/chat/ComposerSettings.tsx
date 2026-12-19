@@ -20,6 +20,7 @@ export function ComposerSettings({
 }: ComposerSettingsProps) {
   const installed = models.filter((candidate) => candidate.installed && candidate.chatSelectable);
   const selected = models.find((candidate) => candidate.id === model?.modelId && candidate.version === model.modelVersion);
+  const glimmer15 = selected?.id === "meta-models/muse-glimmer-1.5-30b";
   const visibleCapacity = capacityForModel(capacity, selected);
   return (
     <div className="composer-settings" aria-label="Settings for the next response">
@@ -67,9 +68,9 @@ export function ComposerSettings({
           title="Sets model reasoning guidance and the per-round output allowance. Thinking shares that allowance with answers and tool calls."
         >
           <option value="auto">Auto</option>
-          <option value="quick">Quick</option>
-          <option value="balanced">Balanced</option>
-          <option value="deep">Deep</option>
+          <option value="quick">{glimmer15 ? "Low" : "Quick"}</option>
+          <option value="balanced">{glimmer15 ? "Medium" : "Balanced"}</option>
+          <option value="deep">{glimmer15 ? "High" : "Deep"}</option>
         </select>
       </label>
     </div>

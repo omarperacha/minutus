@@ -1,0 +1,224 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::Value;
+
+use crate::{
+    GenerationCompletion, GenerationEvent, GenerationMetrics, ParsedToolCall,
+    qwen4::Qwen4WorkerError as Failure,
+};
+
+use super::GlimmerDraftUsage;
+
+const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_TOOL_CALLS: u64 = 32;
+
+#[derive(Default)]
+struct Call {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+#[derive(Default)]
+pub(super) struct Decoder {
+    started: bool,
+    content: String,
+    bytes: usize,
+    calls: BTreeMap<u64, Call>,
+    finish: Option<String>,
+    metrics: Option<GenerationMetrics>,
+    draft: GlimmerDraftUsage,
+}
+
+impl Decoder {
+    pub(super) fn push(
+        &mut self,
+        chunk: &Value,
+        mut emit: impl FnMut(GenerationEvent),
+    ) -> Result<(), Failure> {
+        self.bytes = self.bytes.saturating_add(chunk.to_string().len());
+        if self.bytes > MAX_OUTPUT_BYTES || chunk.get("error").is_some() {
+            return Err(Failure::InvalidResponse);
+        }
+        if !self.started {
+            self.started = true;
+            emit(GenerationEvent::OutputStarted);
+        }
+        if let Some(usage) = chunk.get("usage").filter(|value| value.is_object()) {
+            self.metrics = Some(GenerationMetrics {
+                prompt_tokens: usage["prompt_tokens"].as_u64(),
+                generated_tokens: usage["completion_tokens"].as_u64(),
+                ..GenerationMetrics::default()
+            });
+        }
+        if let (Some(proposed), Some(accepted)) = (
+            chunk["timings"]["draft_n"].as_u64(),
+            chunk["timings"]["draft_n_accepted"].as_u64(),
+        ) {
+            if accepted > proposed {
+                return Err(Failure::InvalidResponse);
+            }
+            self.draft = GlimmerDraftUsage { proposed, accepted };
+        }
+        let choices = chunk["choices"]
+            .as_array()
+            .ok_or(Failure::InvalidResponse)?;
+        let choice = match choices.as_slice() {
+            [] => return Ok(()),
+            [choice] if choice["index"] == 0 && self.finish.is_none() => choice,
+            _ => return Err(Failure::InvalidResponse),
+        };
+        let delta = &choice["delta"];
+        if let Some(reasoning) = delta["reasoning_content"]
+            .as_str()
+            .filter(|text| !text.is_empty())
+        {
+            emit(GenerationEvent::ReasoningDelta {
+                text: reasoning.to_owned(),
+            });
+        }
+        if let Some(text) = delta["content"].as_str().filter(|text| !text.is_empty()) {
+            self.content.push_str(text);
+            emit(GenerationEvent::ContentPreviewDelta {
+                text: text.to_owned(),
+            });
+        }
+        if let Some(calls) = delta["tool_calls"].as_array() {
+            for call in calls {
+                let index = call["index"]
+                    .as_u64()
+                    .filter(|index| *index < MAX_TOOL_CALLS)
+                    .ok_or(Failure::InvalidResponse)?;
+                let entry = self.calls.entry(index).or_default();
+                entry.id.push_str(call["id"].as_str().unwrap_or_default());
+                entry
+                    .name
+                    .push_str(call["function"]["name"].as_str().unwrap_or_default());
+                entry
+                    .arguments
+                    .push_str(call["function"]["arguments"].as_str().unwrap_or_default());
+            }
+        }
+        if let Some(finish) = choice["finish_reason"].as_str() {
+            self.finish = Some(finish.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish(
+        self,
+        tools: &BTreeSet<String>,
+        mut emit: impl FnMut(GenerationEvent),
+    ) -> Result<GlimmerDraftUsage, Failure> {
+        let reason = match (self.finish.as_deref(), self.calls.is_empty()) {
+            (Some("stop" | "tool_calls"), _) => GenerationCompletion::Stop,
+            (Some("length"), true) => GenerationCompletion::Length,
+            _ => return Err(Failure::InvalidResponse),
+        };
+        if self.finish.as_deref() == Some("tool_calls") && self.calls.is_empty() {
+            return Err(Failure::InvalidResponse);
+        }
+        let mut seen = BTreeSet::new();
+        let calls = self
+            .calls
+            .into_values()
+            .map(|call| {
+                if !tools.contains(&call.name)
+                    || call.id.is_empty()
+                    || call.id.len() > 128
+                    || !call
+                        .id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+                    || !seen.insert(call.id.clone())
+                {
+                    return Err(Failure::InvalidResponse);
+                }
+                Ok(ParsedToolCall {
+                    call_id: call.id,
+                    recipient: call.name.clone(),
+                    name: call.name,
+                    arguments: serde_json::from_str(&call.arguments)
+                        .map_err(|_| Failure::InvalidResponse)?,
+                })
+            })
+            .collect::<Result<Vec<_>, Failure>>()?;
+        if !self.content.is_empty() {
+            emit(GenerationEvent::ContentPreviewReset);
+            if calls.is_empty() {
+                emit(GenerationEvent::FinalContentDelta { text: self.content });
+            }
+        }
+        for call in calls {
+            emit(GenerationEvent::ToolCall { call });
+        }
+        if let Some(metrics) = self.metrics {
+            emit(GenerationEvent::Metrics { metrics });
+        }
+        emit(GenerationEvent::Completed { reason });
+        Ok(self.draft)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn assembles_tool_arguments_and_reports_native_draft_usage() -> Result<(), Failure> {
+        let mut decoder = Decoder::default();
+        let mut events = Vec::new();
+        for chunk in [
+            json!({"choices":[{"index":0,"delta":{"content":"Checking."}}]}),
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_fixture",
+                "function":{"name":"lookup_fixture","arguments":"{\"record_id\":"}}]}}]}),
+            json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,
+                "function":{"arguments":"\"A17\"}"}}]}}]}),
+            json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+            json!({"choices":[],"timings":{"draft_n":12,"draft_n_accepted":6}}),
+        ] {
+            decoder.push(&chunk, |event| events.push(event))?;
+        }
+        let usage = decoder.finish(&BTreeSet::from(["lookup_fixture".into()]), |event| {
+            events.push(event);
+        })?;
+        assert_eq!(
+            usage,
+            GlimmerDraftUsage {
+                proposed: 12,
+                accepted: 6
+            }
+        );
+        assert!(events.iter().any(|event| matches!(event, GenerationEvent::ToolCall { call }
+            if call.call_id == "call_fixture" && call.arguments.get("record_id") == Some(&json!("A17")))));
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, GenerationEvent::FinalContentDelta { .. }))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_tool_output_is_rejected_before_dispatch() -> Result<(), Failure> {
+        let mut decoder = Decoder::default();
+        decoder.push(
+            &json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,
+            "id":"call_fixture","function":{"name":"lookup_fixture","arguments":"{"}}]}}]}),
+            |_| {},
+        )?;
+        decoder.push(
+            &json!({"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}),
+            |_| {},
+        )?;
+        let mut events = Vec::new();
+        assert_eq!(
+            decoder.finish(&BTreeSet::from(["lookup_fixture".into()]), |event| events
+                .push(event)),
+            Err(Failure::InvalidResponse)
+        );
+        assert!(events.is_empty());
+        Ok(())
+    }
+}

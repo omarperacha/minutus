@@ -244,6 +244,8 @@ pub struct AppCore {
     multipart_setup_enabled: bool,
     #[cfg(unix)]
     qwen4: models::Qwen4Service,
+    #[cfg(unix)]
+    glimmer: Option<models::GlimmerService>,
     model_downloads: ModelDownloadManager,
     model_imports: ModelImportManager,
     model_runtime: LocalInferenceRuntime,
@@ -459,6 +461,8 @@ impl AppCore {
             model_catalogue,
             #[cfg(unix)]
             qwen4: models::Qwen4Service::default(),
+            #[cfg(unix)]
+            glimmer: None,
             multipart_setup_enabled: cfg!(all(
                 debug_assertions,
                 target_os = "macos",

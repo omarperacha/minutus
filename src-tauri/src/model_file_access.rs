@@ -13,6 +13,8 @@ pub(crate) fn configure(core: AppCore, application: &Path) -> Result<AppCore, Ap
     let core = core.with_external_model_access(Arc::new(ModelFileAccess::default()))?;
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     let core = crate::native_qwen4::configure(core, application);
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    let core = crate::native_glimmer::configure(core, application)?;
     #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
     let _ = application;
     Ok(core)

@@ -247,6 +247,22 @@ without changing provider residency. Conversation deletion cancels active
 work, retires any parked worker for that conversation, and prevents later
 passes from acquiring its cache scope.
 
+### Native Glimmer Staging worker
+
+The signed Apple Silicon Staging bundle also admits the pinned Glimmer 1.5
+release. Its worker runs the upstream inference engine in process. The host
+gives it verified read-only descriptors over an anonymous socket, with no
+worker listener. The exact worker admission counts text tokens and image
+positions and enforces the remaining output budget. The host decodes complete
+structured tool calls before they reach the existing tool admission path.
+
+The catalogue requires the target and its projector. On the 32 GiB Staging
+profile, installing the matching optional draft makes it eligible on the
+next request. Native draft usage records proposed and accepted counts in
+the opt-in diagnostics log. The host tears down the worker after each
+operation and holds the shared native residency guard through exit. Prefix
+reuse and release catalogue retirement remain separate qualification work.
+
 ### Speech model boundary
 
 `model-runtime/catalogue/speech-v1.json` and `SpeechProfile` are an independently

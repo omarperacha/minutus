@@ -500,7 +500,7 @@ export function App() {
                     <div className="managed-model-body">
                       <p>{candidate.capabilities.join(" · ")}</p>
                       <div className="model-specs">
-                        <span>{formatSize(candidate.bundleDownloadBytes)} complete bundle</span>
+                        <span>{formatSize(candidate.bundleDownloadBytes)} {candidate.id === "meta-models/muse-glimmer-1.5-30b" ? "required download" : "complete bundle"}</span>
                         {candidate.multipart ? <span>Tested on Apple Silicon with {formatSize(candidate.recommendedMemoryBytes)} unified memory</span> : null}
                         {candidate.setupOnly ? <span>Development file setup</span> : !candidate.providerAvailable ? <span className="model-runtime-warning">Local runtime needs attention</span> : null}
                       </div>
@@ -618,7 +618,7 @@ export function App() {
               </div>
               <div className="model-details">
                 <div className="model-specs">
-                  <span>{formatSize(model.bundleDownloadBytes)} complete bundle</span>
+                  <span>{formatSize(model.bundleDownloadBytes)} {model.id === "meta-models/muse-glimmer-1.5-30b" ? "required download" : "complete bundle"}</span>
                   <span>{model.multipart
                     ? `Tested on Apple Silicon with ${formatSize(model.recommendedMemoryBytes)} unified memory`
                     : `${formatSize(model.recommendedMemoryBytes)} recommended base memory`}</span>
@@ -628,7 +628,7 @@ export function App() {
 
               {model.companions.length > 0 && !model.multipart && !moduleSetupActive && !model.externalFiles ? (
                 <div className="companion-options" aria-label="Included model modules">
-                  <strong>Included modules</strong>
+                  <strong>{model.id === "meta-models/muse-glimmer-1.5-30b" ? "Model modules" : "Included modules"}</strong>
                   {model.companions.map((companion) => {
                     const title = companion.kind === "visionProjector" ? "Vision projector" : "Faster generation draft";
                     const description = companion.kind === "visionProjector"
@@ -638,13 +638,17 @@ export function App() {
                       <div className="companion-option" key={companion.artifactId}>
                         <span>
                           <strong>{title}</strong>
-                          <small>{description} · {formatSize(companion.downloadBytes)} download · loaded only when needed</small>
+                          <small>{description} · {formatSize(companion.downloadBytes)} download · {model.id === "meta-models/muse-glimmer-1.5-30b"
+                            ? (companion.required ? "Required" : "Optional")
+                            : "loaded only when needed"}</small>
                         </span>
                         {companion.installed ? <em>Available</em> : null}
                       </div>
                     );
                   })}
-                  <p className="companion-summary">Downloading the complete bundle installs every module. Runtime memory is used only for modules needed by the active request.</p>
+                  <p className="companion-summary">{model.id === "meta-models/muse-glimmer-1.5-30b"
+                    ? "Setup installs the model and image projector. Add the optional draft in Settings to enable faster generation on supported Macs."
+                    : "Downloading the complete bundle installs every module. Runtime memory is used only for modules needed by the active request."}</p>
                 </div>
               ) : null}
 

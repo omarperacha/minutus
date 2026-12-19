@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 5,
+  "models": [
+    {
+      "id": "meta-models/muse-glimmer-1.5-30b",
+      "version": "916bf4e6737f6e99751310a7d4c569f21da516aa",
+      "displayName": "Muse Glimmer 1.5 30B",
+      "artifact": {
+        "id": "target-int4-q4-k",
+        "fileName": "Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+        "format": "gguf",
+        "downloadUrl": "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/resolve/916bf4e6737f6e99751310a7d4c569f21da516aa/Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf?download=true",
+        "downloadBytes": 15686273440,
+        "installedBytes": 15686273440,
+        "sha256": "ded20b3bb3e98b9872a53e6e4c59b4b2e4c77d793c9559ac5c534d415addeb91"
+      },
+      "companions": [
+        {
+          "id": "vision-projector-int4",
+          "kind": "visionProjector",
+          "required": true,
+          "fileName": "mmproj-Muse-Glimmer-1.5-30B-INT4.gguf",
+          "format": "gguf",
+          "downloadUrl": "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/resolve/916bf4e6737f6e99751310a7d4c569f21da516aa/mmproj-Muse-Glimmer-1.5-30B-INT4.gguf?download=true",
+          "downloadBytes": 1664293760,
+          "installedBytes": 1664293760,
+          "sha256": "7b7ccaf0d05732d42c6c41add16616086cffdf426c7c55b9460db82429da2827",
+          "compatibilityVersion": "916bf4e6737f6e99751310a7d4c569f21da516aa",
+          "memoryRequirementBytes": 2147483648
+        },
+        {
+          "id": "dflash2-int4-q4-k",
+          "kind": "draftModel",
+          "required": false,
+          "fileName": "dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf",
+          "format": "gguf",
+          "downloadUrl": "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/resolve/916bf4e6737f6e99751310a7d4c569f21da516aa/dflash-Muse-Glimmer-1.5-30B-INT4-Q4_K.gguf?download=true",
+          "downloadBytes": 1883980192,
+          "installedBytes": 1883980192,
+          "sha256": "f60ab6dee1087d830cea161e8b9aa0190fe4e1dd857a78caa892aa2664f461d2",
+          "compatibilityVersion": "916bf4e6737f6e99751310a7d4c569f21da516aa",
+          "memoryRequirementBytes": 2147483648
+        }
+      ],
+      "companionCompatibilityVersion": "916bf4e6737f6e99751310a7d4c569f21da516aa",
+      "multimodalProfile": {
+        "projectorArtifactId": "vision-projector-int4",
+        "imageTokens": 4096,
+        "maxImages": 4
+      },
+      "recommendedMemoryBytes": 34359738368,
+      "defaults": {
+        "contextTokens": 32768,
+        "outputTokens": 4096
+      },
+      "integrationStatus": "integrated",
+      "capabilities": {
+        "features": [
+          "textInput",
+          "imageInput",
+          "structuredToolCalls",
+          "separateReasoningOutput"
+        ],
+        "contextLimitTokens": 32768
+      },
+      "backend": {
+        "kind": "llamaCpp",
+        "compatibilityVersion": "b4db4ebf88c515e9d525c4065748741e0912e829"
+      },
+      "licenseUrl": "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/blob/916bf4e6737f6e99751310a7d4c569f21da516aa/LICENSE",
+      "usagePolicyUrl": "https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/blob/916bf4e6737f6e99751310a7d4c569f21da516aa/USAGE_POLICY.md"
+    }
+  ]
+}

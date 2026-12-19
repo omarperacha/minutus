@@ -108,6 +108,17 @@ impl AppCore {
     ) -> Result<u32, AppCoreError> {
         let model = self.validated_chat_selection(selection)?;
         #[cfg(unix)]
+        if model.key().id() == model_runtime::glimmer_native::MODEL_ID {
+            self.glimmer_binding(
+                model,
+                context_tokens.unwrap_or(model.defaults().context_tokens()),
+            )?;
+            if extended_output {
+                return Err(AppCoreError::InvalidInferenceLimits);
+            }
+            return Ok(product_output_tokens(model));
+        }
+        #[cfg(unix)]
         if self.qwen4_chat_supported(model) {
             let context = context_tokens.unwrap_or(model.defaults().context_tokens());
             self.qwen4_binding(model, context)?;
@@ -240,10 +251,6 @@ impl AppCore {
     ///
     /// Returns an error when runtime cancellation fails.
     pub fn stop_generation(&self, generation_id: &str) -> Result<bool, AppCoreError> {
-        #[cfg(unix)]
-        if self.qwen4.cancel(Some(generation_id))? {
-            return Ok(true);
-        }
         if let Some(cancellation) = self
             .ollama_generations
             .lock()
@@ -252,6 +259,10 @@ impl AppCore {
             .cloned()
         {
             cancellation.cancel();
+            return Ok(true);
+        }
+        #[cfg(unix)]
+        if self.qwen4.cancel(Some(generation_id))? {
             return Ok(true);
         }
         self.model_runtime
@@ -334,6 +345,15 @@ impl AppCore {
     ) -> Result<(), AppCoreError> {
         let images = self.read_generation_images(asset_ids)?;
         match prompt {
+            #[cfg(unix)]
+            PreparedChatPrompt::Glimmer15(prompt) => self.glimmer_generate(
+                generation_id,
+                binding,
+                (context_tokens, output_tokens),
+                &prompt,
+                &images,
+                emit,
+            ),
             #[cfg(unix)]
             PreparedChatPrompt::Qwen4(prompt) => self.start_qwen4_generation(
                 generation_id,

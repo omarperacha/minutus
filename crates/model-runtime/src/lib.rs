@@ -8,6 +8,9 @@ mod external;
 mod generation;
 mod gguf;
 mod glimmer;
+/// Muse Glimmer 1.5 native worker and typed chat protocol.
+#[cfg(unix)]
+pub mod glimmer_native;
 mod import;
 mod inference;
 mod ollama;

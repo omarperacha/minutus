@@ -57,9 +57,12 @@ mod evm_transactions;
 mod evm_transfers;
 mod external_model_commands;
 mod filesystem_commands;
+mod glimmer_qualification;
 mod image_commands;
 mod model_commands;
 mod model_file_access;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod native_glimmer;
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 mod native_qwen4;
 mod skill_pdf_qualification;
@@ -401,6 +404,7 @@ fn main() -> ExitCode {
         .or_else(contract_workflow_qualification::dispatch)
         .or_else(contract_source_qualification::dispatch)
         .or_else(skill_pdf_qualification::dispatch)
+        .or_else(glimmer_qualification::dispatch)
     {
         return result;
     }

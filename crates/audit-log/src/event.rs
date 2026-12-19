@@ -182,6 +182,15 @@ pub enum DiagnosticEvent {
         /// Host-admitted context window.
         context_tokens: u32,
     },
+    /// Content-free native Glimmer speculative decoding measurements.
+    GlimmerDraftCompleted {
+        /// Whether the resolved profile supplied the official draft.
+        enabled: bool,
+        /// Native count of proposed draft tokens.
+        proposed: u64,
+        /// Native count of accepted tokens.
+        accepted: u64,
+    },
     /// One chat generation failed without retaining request or response content.
     GenerationFailed {
         /// Trusted coarse failure category.
