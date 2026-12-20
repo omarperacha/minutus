@@ -58,11 +58,11 @@ fn qwen38_remains_portable_and_mlx_requires_an_apple_silicon_experiment()
 fn mutated_tensor_manifest_and_gguf_tensor_mismatch_are_rejected() -> Result<(), Box<dyn Error>> {
     let mut document: serde_json::Value =
         serde_json::from_str(include_str!("../../../catalogue/v5.json"))?;
-    document["models"][2]["backend"]["ollama"]["tensorBundleManifest"] = serde_json::json!("{}");
+    document["models"][1]["backend"]["ollama"]["tensorBundleManifest"] = serde_json::json!("{}");
     assert!(crate::ModelCatalogue::parse_json(&document.to_string()).is_err());
     let mut document: serde_json::Value =
         serde_json::from_str(include_str!("../../../catalogue/v5.json"))?;
-    document["models"][2]["artifact"]["format"] = serde_json::json!("gguf");
+    document["models"][1]["artifact"]["format"] = serde_json::json!("gguf");
     assert!(crate::ModelCatalogue::parse_json(&document.to_string()).is_err());
     Ok(())
 }

@@ -1512,7 +1512,7 @@ maxImages: number,
  */
 downloadBytes: number,
 /**
- * Expected transferred size for the primary and every declared companion.
+ * Expected transferred size of the standard download before any modules are installed.
  */
 bundleDownloadBytes: number,
 /**
@@ -1552,6 +1552,10 @@ chatSelectable: boolean,
  */
 multipart: boolean,
 /**
+ * Whether standard setup downloads only missing required modules.
+ */
+requiredModuleDownload: boolean,
+/**
  * Development-only file setup before the serving provider is available.
  */
 setupOnly: boolean,
@@ -1563,6 +1567,16 @@ companions: Array<CatalogueCompanion>,
  * Independently selectable setup modules, primary first.
  */
 modules: Array<CatalogueModule>, };
+
+export type ConversationModelStatus = {
+/**
+ * The durable model selection.
+ */
+selection: ModelSelection | null,
+/**
+ * Whether a retired Glimmer chat was moved to its successor.
+ */
+glimmerReplaced: boolean, };
 
 export type SpeechModelRequest = {
 /**

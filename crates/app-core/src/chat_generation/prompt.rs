@@ -1,4 +1,26 @@
-use super::*;
+#[cfg(test)]
+use super::focused_phase_messages;
+use super::{
+    AppCore, AppCoreError, Arc, AssetId, BTreeSet, ChatActivityLease, ContextAdmissionController,
+    ContextAdmissionError, ContextAdmissionPolicy, ContextTokenEstimate, Conversation,
+    ExecutionBudgets, ExecutionProfile, ExecutionProfileDecision, ExecutionRoundBudget,
+    GenerationBinding, InferenceBackend, InferenceError, Message, ModelAdapterKind, ModelSelection,
+    PreparedChatGeneration, PreparedChatPrompt, PromptContent, PromptMessage,
+    PromptPreparationTiming, PromptRenderRequest, PromptToolDefinition, QwenAdapter,
+    ReasoningStrength, ResolvedRichInputPresentationPolicy, RichInputPresentationPolicy,
+    RoundAllowance, ToolOrchestrationContext, ToolScheduleLimits, WorkingContextError,
+    WorkingPromptAdapterContext, build_agent_system_instructions, execution_round_budget,
+    latest_user_selection_text, message_asset_ids, product_output_tokens, prompt_message,
+    render_model_prompt, round_reasoning_strength, selected_bounded_history,
+    selected_prompt_history, selected_tool_names, working_context,
+};
+#[cfg(test)]
+use crate::{
+    BTreeMap, ConversationId, ExecutionWorkKind, JsonValue, MessageId, MessagePart, MessageRole,
+    ProjectId, ToolExecutionState, ToolName, ToolOperationBudget, ToolOrchestrationPhase,
+    ToolOutcome, ToolPhaseScope, ToolPlanOutcome, ToolPlanProgress, ToolPlanStepProgress,
+    ToolPlanStepStatus, ToolResultPart,
+};
 use agent_core::ExecutionLedger;
 use std::{
     sync::atomic::{AtomicBool, Ordering},
@@ -884,23 +906,7 @@ impl AppCore {
             return Err(AppCoreError::InvalidInferenceLimits);
         }
         match model.backend() {
-            InferenceBackend::LlamaCpp => {
-                let verified = self.ensure_glimmer_ollama_model(model)?;
-                Ok(model_runtime::ActiveInferenceProfile::verified(
-                    GenerationBinding::glimmer_ollama(
-                        model.key().id(),
-                        model.key().version(),
-                        model.artifact().sha256(),
-                        verified.provider_version(),
-                        model.capabilities().clone(),
-                    ),
-                    context_tokens,
-                    product_output_tokens(model),
-                    model
-                        .multimodal_profile()
-                        .map(model_runtime::MultimodalProfile::image_tokens),
-                ))
-            }
+            InferenceBackend::LlamaCpp => Err(AppCoreError::UnsupportedConversationContent),
             InferenceBackend::Ollama => {
                 let verified = self.with_ollama_provider(|provider| {
                     provider.verify_model(model).map_err(AppCoreError::from)
@@ -1189,37 +1195,7 @@ impl AppCore {
                 profile,
                 cancellation,
             ),
-            PreparedChatPrompt::Local { rendered, tools } => {
-                let model = self.model_for_binding(profile.binding())?;
-                let prompt = glimmer_ollama_image_markers(rendered.clone(), image_count)?;
-                let verified = self.ensure_glimmer_ollama_model(model)?;
-                let placeholder_images =
-                    vec![BASE64_STANDARD.encode(b"\x89PNG\r\n\x1a\n"); image_count];
-                let native = model_runtime::OllamaChatRequest::adapter_prompt(
-                    &verified,
-                    prompt,
-                    placeholder_images,
-                    tools,
-                )
-                .with_context(profile.context_tokens(), output_tokens);
-                let render_started = Instant::now();
-                let rendered = self.with_ollama_provider(|provider| {
-                    provider
-                        .render_chat_prompt_with_cancellation(&native, || {
-                            cancellation.is_some_and(|flag| flag.load(Ordering::Acquire))
-                        })
-                        .map_err(AppCoreError::from)
-                })?;
-                let provider_prompt_render_ms = elapsed_millis(render_started);
-                let tokenization_started = Instant::now();
-                let tokens = self.count_model_text_tokens(model, &rendered)?;
-                let exact_tokenization_ms = elapsed_millis(tokenization_started);
-                Ok((
-                    tokens,
-                    rendered,
-                    PromptPreparationTiming::new(provider_prompt_render_ms, exact_tokenization_ms),
-                ))
-            }
+            PreparedChatPrompt::Local { .. } => Err(AppCoreError::UnsupportedConversationContent),
             PreparedChatPrompt::Qwen(request) => {
                 let model = self.model_for_binding(profile.binding())?;
                 let verified = self.with_ollama_provider(|provider| {

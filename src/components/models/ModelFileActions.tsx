@@ -30,13 +30,14 @@ export function ModelFileActions({ model, disabled, onChanged, children, setting
   const [cancelRequested, setCancelRequested] = useState(false);
   const busy = operation !== null || removing;
   const readiness = moduleSetupReadiness(model.modules);
+  const setupReady = model.requiredModuleDownload ? readiness.requiredReady : readiness.allReady;
   const missingModules = model.modules.filter((module) => module.registrationState !== "available");
   const missingRequired = missingModules.filter((module) => module.required);
   const selection = { modelId: model.id, modelVersion: model.version };
 
   useEffect(() => {
-    if (expanded && !busy && readiness.allReady && onSetupFinished) onSetupFinished();
-  }, [expanded, busy, readiness.allReady, onSetupFinished]);
+    if (expanded && !busy && setupReady && onSetupFinished) onSetupFinished();
+  }, [expanded, busy, setupReady, onSetupFinished]);
 
   async function run(modules: CatalogueModule | CatalogueModule[], kind: Operation["kind"], bundle = false) {
     if (busy || disabled) return;
@@ -161,16 +162,16 @@ export function ModelFileActions({ model, disabled, onChanged, children, setting
     </div> : null}
     <div className="model-file-action-buttons">
       {!busy && !expanded ? children : null}
-      {!expanded && model.multipart && !readiness.requiredReady && model.providerAvailable ? (
+      {!expanded && model.requiredModuleDownload && !readiness.requiredReady && model.providerAvailable ? (
         <button className={settings ? "secondary-action" : "primary-action"} type="button" disabled={disabled || busy}
           onClick={() => { setExpanded(true); void run(missingRequired, "download", true); }}>Download</button>
       ) : null}
       {!expanded && (model.multipart || !settings || !model.installed || !readiness.allReady) ? <button className="secondary-action" type="button" disabled={disabled || busy} onClick={() => { onSetupStarted?.(); setExpanded(true); }}>{model.installed ? "Manage modules" : "Import local files"}</button> : null}
       {settings && expanded ? <button className="secondary-action" type="button" disabled={disabled || busy} onClick={() => setExpanded(false)}>Done</button> : null}
-      {expanded && model.multipart && !readiness.requiredReady ? <button className="primary-action" type="button" disabled={disabled || busy} onClick={() => void run(missingRequired, "download", true)}>Download required files</button> : null}
+      {expanded && model.requiredModuleDownload && !readiness.requiredReady && model.providerAvailable ? <button className="primary-action" type="button" disabled={disabled || busy} onClick={() => void run(missingRequired, "download", true)}>Download required files</button> : null}
       {expanded && onSetupFinished ? <>
-        {missingModules.some((module) => !module.required) ? <button className="primary-action" type="button" disabled={disabled || busy} onClick={() => void run(missingModules, "download")}>Download all modules</button> : null}
-        {(!model.multipart || readiness.requiredReady) ? <button className="primary-action" type="button" disabled={disabled || busy} onClick={() => readiness.requiredReady ? onSetupFinished() : void run(missingRequired, "download")}>{readiness.requiredReady ? "Finish setup" : "Download required modules"}</button> : null}
+        {!model.requiredModuleDownload && missingModules.some((module) => !module.required) ? <button className="primary-action" type="button" disabled={disabled || busy} onClick={() => void run(missingModules, "download")}>Download all modules</button> : null}
+        {(!model.requiredModuleDownload || readiness.requiredReady) ? <button className="primary-action" type="button" disabled={disabled || busy} onClick={() => readiness.requiredReady ? onSetupFinished() : void run(missingRequired, "download")}>{readiness.requiredReady ? "Finish setup" : "Download required modules"}</button> : null}
       </> : null}
       {settings && (model.multipart ? expanded && model.registrationState !== "notInstalled" : model.externalFiles) ? <button className="secondary-action" type="button" disabled={disabled || busy} onClick={() => void remove()}>Remove from Minutus</button> : null}
     </div>

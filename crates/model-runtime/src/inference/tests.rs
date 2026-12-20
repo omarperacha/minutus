@@ -15,6 +15,26 @@ use super::*;
 const TYPE_UINT32: u32 = 4;
 const TYPE_STRING: u32 = 8;
 
+#[test]
+fn known_retired_glimmer_files_are_rejected_before_launch() -> Result<(), Box<dyn Error>> {
+    let fixture = crate::ModelCatalogue::parse_json(include_str!(
+        "../../catalogue/retired-glimmer-test.json"
+    ))?;
+    let runtime = LocalInferenceRuntime::new()?;
+    for file in fixture.models()[0].artifacts() {
+        assert!(matches!(
+            runtime.load_model(ModelLoadConfig::new(
+                "absent-executable",
+                "absent-model",
+                file.sha256(),
+                file.installed_bytes(),
+            )),
+            Err(InferenceError::ProfileBindingMismatch)
+        ));
+    }
+    Ok(())
+}
+
 fn append_string(bytes: &mut Vec<u8>, value: &str) -> Result<(), io::Error> {
     bytes.extend_from_slice(
         &u64::try_from(value.len())

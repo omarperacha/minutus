@@ -36,8 +36,9 @@ impl Fixture {
         core.ollama_shutdown = service.shutdown_handle();
         core.ollama_service = std::sync::Mutex::new(service);
 
-        let mut document: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../model-runtime/catalogue/v5.json"))?;
+        let mut document: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../model-runtime/catalogue/retired-glimmer-test.json"
+        ))?;
         let models = document["models"].as_array_mut().ok_or("models missing")?;
         models.truncate(1);
         let model = &mut models[0];

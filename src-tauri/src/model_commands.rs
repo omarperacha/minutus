@@ -44,7 +44,7 @@ fn standard_download_bytes(model: &model_runtime::ModelManifest) -> Result<u64, 
     {
         return Ok(bytes);
     }
-    let required_only = model.key().id() == "meta-models/muse-glimmer-1.5-30b";
+    let required_only = model.uses_required_module_download();
     model
         .artifacts()
         .filter(|artifact| {
@@ -142,6 +142,7 @@ fn catalogue_snapshot(core: &AppCore) -> Result<Vec<CatalogueModel>, IpcError> {
                     .map_err(app_core_error)?,
                 chat_selectable,
                 multipart: model.multipart().is_some(),
+                required_module_download: model.uses_required_module_download(),
                 setup_only: core.multipart_setup_supported(model) && !chat_selectable,
                 modules: core
                     .catalogue_modules(model.key())
@@ -210,13 +211,24 @@ pub(crate) fn set_project_model(
 
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)]
-pub(crate) fn conversation_model(
+pub(crate) async fn conversation_model(
     core: State<'_, Arc<AppCore>>,
+    executable: State<'_, crate::app_state::InferenceExecutable>,
     conversation_id: ipc_types::ConversationId,
-) -> Result<Option<ModelSelection>, IpcError> {
+) -> Result<ipc_types::ConversationModelStatus, IpcError> {
     conversation_id.validate()?;
-    core.conversation_model(&conversation_id)
+    let core = Arc::clone(core.inner());
+    let executable = executable.0.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        core.reopen_conversation_model(
+            &conversation_id,
+            &executable,
+            &uuid::Uuid::now_v7().to_string(),
+        )
         .map_err(app_core_error)
+    })
+    .await
+    .map_err(|_| IpcError::internal())?
 }
 
 #[tauri::command]

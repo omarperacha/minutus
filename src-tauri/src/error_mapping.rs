@@ -316,7 +316,7 @@ pub(crate) fn app_core_error(error: AppCoreError) -> IpcError {
         },
         AppCoreError::Ollama(error) => ollama_error(error),
         AppCoreError::ModelImport(
-            error @ (ImportError::Gguf(_)
+            error @ (ImportError::Gguf(_) | ImportError::RetiredModel
             | ImportError::SourceNotRegularFile
             | ImportError::SourceChanged),
         ) => IpcError {

@@ -36,6 +36,68 @@ fn project_model_preference_round_trips_and_clears() -> Result<(), Box<dyn Error
 }
 
 #[test]
+fn glimmer_retirement_preserves_chat_and_records_replacement_once() -> Result<(), Box<dyn Error>> {
+    let database = NamedTempFile::new()?;
+    let mut store = ApplicationStore::open(database.path())?;
+    let project = ProjectId("project-default".to_owned());
+    let chat = ConversationId("retired-chat".to_owned());
+    let retired = ModelSelection {
+        model_id: "meta-models/muse-glimmer-30b".into(),
+        model_version: "previous".into(),
+    };
+    let successor = ModelSelection {
+        model_id: "meta-models/muse-glimmer-1.5-30b".into(),
+        model_version: "successor".into(),
+    };
+    let manual = ModelSelection {
+        model_id: "qwen/qwen4-35b-a3b".into(),
+        model_version: "manual".into(),
+    };
+    save_test_project(&store)?;
+    save_test_conversation(&mut store, &chat)?;
+    store.set_conversation_model(&chat, &retired)?;
+    store.set_project_model(&project, Some(&retired), NOW)?;
+    let setting = serde_json::json!({"explicitModel": retired}).to_string();
+    store.set_setting(&SettingValue::SelectedModel(Some(setting)), NOW)?;
+    let external_file = NamedTempFile::new()?;
+    fs::write(external_file.path(), b"retained user file")?;
+    let receipt_id = "meta-models/muse-glimmer-30b@previous#target";
+    store.connection.execute(
+        "INSERT INTO external_model_registrations (model_id, record) VALUES (?1, ?2)",
+        rusqlite::params![
+            receipt_id,
+            serde_json::json!({"path":external_file.path()}).to_string()
+        ],
+    )?;
+    let original = store.conversation(&chat)?;
+    store.connection.execute_batch(
+        "ALTER TABLE conversations DROP COLUMN glimmer_replaced;
+         DELETE FROM schema_migrations WHERE version = 27;
+         PRAGMA user_version = 26;",
+    )?;
+    drop(store);
+
+    let mut upgraded = ApplicationStore::open(database.path())?;
+    assert_eq!(upgraded.project_model(&project)?, None);
+    assert_eq!(upgraded.setting(SettingKey::SelectedModel)?, None);
+    assert!(upgraded.external_model(receipt_id)?.is_none());
+    assert_eq!(fs::read(external_file.path())?, b"retained user file");
+    assert_eq!(upgraded.conversation_model(&chat)?.as_ref(), Some(&retired));
+    assert!(!upgraded.conversation_glimmer_replaced(&chat)?);
+    assert!(upgraded.replace_retired_conversation_model(&chat, &retired, &successor)?);
+    assert!(!upgraded.replace_retired_conversation_model(&chat, &retired, &successor)?);
+    assert_eq!(upgraded.conversation(&chat)?, original);
+    upgraded.set_conversation_model(&chat, &manual)?;
+    drop(upgraded);
+
+    let reopened = ApplicationStore::open(database.path())?;
+    assert!(reopened.conversation_glimmer_replaced(&chat)?);
+    assert_eq!(reopened.conversation_model(&chat)?, Some(manual));
+    assert_eq!(reopened.conversation(&chat)?, original);
+    Ok(())
+}
+
+#[test]
 fn execution_ledger_survives_restart_and_follows_conversation_lifecycle()
 -> Result<(), Box<dyn Error>> {
     let database = NamedTempFile::new()?;

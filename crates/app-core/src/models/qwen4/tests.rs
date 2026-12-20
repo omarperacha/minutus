@@ -22,10 +22,6 @@ fn legacy_routes_cannot_select_or_prepare_qwen4() -> Result<(), Box<dyn Error>> 
         Err(AppCoreError::UnsupportedConversationContent)
     ));
     assert!(matches!(
-        app.ensure_glimmer_ollama_model(model),
-        Err(AppCoreError::UnsupportedConversationContent)
-    ));
-    assert!(matches!(
         app.prepare_external_runtime_references(model),
         Err(AppCoreError::UnsupportedConversationContent)
     ));

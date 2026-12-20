@@ -153,6 +153,9 @@ impl ModelImportManager {
             total_bytes: source_size,
         });
         let sha256 = copy_and_hash(&mut source, pending.file_mut()?, source_size, &mut progress)?;
+        if is_retired_glimmer_digest(&sha256) {
+            return Err(ImportError::RetiredModel);
+        }
         pending
             .file_mut()?
             .sync_all()
@@ -187,7 +190,8 @@ impl ModelImportManager {
     /// hashing and GGUF inspection immediately before load.
     #[must_use]
     pub fn is_published(&self, path: &Path, sha256: &str, byte_size: u64) -> bool {
-        if sha256.len() != 64
+        if is_retired_glimmer_digest(sha256)
+            || sha256.len() != 64
             || !sha256
                 .bytes()
                 .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
@@ -208,6 +212,15 @@ impl ModelImportManager {
         }
         Ok(self.importing_directory.join(format!("import-{name}.part")))
     }
+}
+
+pub(crate) fn is_retired_glimmer_digest(sha256: &str) -> bool {
+    matches!(
+        sha256,
+        "4cc57c0f51040a226e5a72cc47b7613f7772950e460a665f7083de89f183f60e"
+            | "f48b452316f9b213758e8659444029b961a24a07f99a1abb2a9f88b06f7c00c6"
+            | "b2e808bf656086fe86bd0d0bd990f01d33e377537a07c02d45371517c8b264ef"
+    )
 }
 
 fn copy_and_hash(
@@ -364,6 +377,8 @@ fn unix_permissions(mode: u32) -> fs::Permissions {
 /// Failure while importing a user-selected GGUF model.
 #[derive(Debug)]
 pub enum ImportError {
+    /// The verified file belongs to a retired model release.
+    RetiredModel,
     /// The selected source could not be read.
     Source(io::Error),
     /// Managed import storage could not be prepared or updated.
@@ -392,6 +407,9 @@ pub enum ImportError {
 impl fmt::Display for ImportError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::RetiredModel => formatter.write_str(
+                "Muse Glimmer 1.0 has been retired. Add Muse Glimmer 1.5 in model settings.",
+            ),
             Self::Source(_) => formatter.write_str("the selected GGUF could not be read"),
             Self::Storage(_) => formatter.write_str("managed model storage is unavailable"),
             Self::Gguf(error) => error.fmt(formatter),

@@ -525,6 +525,12 @@ impl ModelManifest {
         self.multipart.as_ref()
     }
 
+    /// Whether standard setup acquires only missing, independently verified required modules.
+    #[must_use]
+    pub fn uses_required_module_download(&self) -> bool {
+        self.multipart().is_some() || self.key().id() == "meta-models/muse-glimmer-1.5-30b"
+    }
+
     /// Iterates over all required weights in loader order.
     pub fn weight_artifacts(&self) -> impl Iterator<Item = &ModelArtifact> {
         std::iter::once(self.artifact()).chain(

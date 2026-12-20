@@ -122,7 +122,12 @@ fn schema_upgrade_preserves_existing_releases_and_refuses_downgrade() -> Result<
     let legacy = ModelCatalogue::parse_json(&legacy.to_string())?;
     let current = bundled_catalogue()?;
     assert_eq!(legacy.schema_version(), 4);
-    assert_eq!(legacy.models(), &current.models()[..3]);
+    assert!(
+        legacy.models().iter().eq(current
+            .models()
+            .iter()
+            .filter(|model| model.multipart().is_none()))
+    );
     assert!(
         legacy
             .models()
@@ -135,7 +140,9 @@ fn schema_upgrade_preserves_existing_releases_and_refuses_downgrade() -> Result<
 #[test]
 fn malformed_multipart_membership_and_provenance_fail_closed() -> Result<(), Box<dyn Error>> {
     let valid = document()?;
-    let valid_release = &valid["models"][3];
+    let valid_release = &valid["models"][2];
+    let glimmer: Value =
+        serde_json::from_str(include_str!("../../../catalogue/glimmer-staging.json"))?;
     let shards = valid_release["multipart"]["additionalShards"]
         .as_array()
         .ok_or("missing shards")?;
@@ -178,7 +185,7 @@ fn malformed_multipart_membership_and_provenance_fail_closed() -> Result<(), Box
             "/companions",
             json!([
                 valid_release["companions"][0],
-                valid["models"][0]["companions"][1]
+                glimmer["models"][0]["companions"][1]
             ]),
         ),
         ("/companions/0/required", json!(false)),
@@ -193,7 +200,7 @@ fn malformed_multipart_membership_and_provenance_fail_closed() -> Result<(), Box
         ("/integrationStatus", json!("integrated")),
     ] {
         let mut bad = valid.clone();
-        *bad["models"][3]
+        *bad["models"][2]
             .pointer_mut(pointer)
             .ok_or("missing test field")? = value;
         assert!(
@@ -202,7 +209,7 @@ fn malformed_multipart_membership_and_provenance_fail_closed() -> Result<(), Box
         );
     }
     let mut header_only = valid;
-    header_only["models"][3]
+    header_only["models"][2]
         .as_object_mut()
         .ok_or("missing model")?
         .remove("multipart");

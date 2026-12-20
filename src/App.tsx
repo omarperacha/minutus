@@ -356,7 +356,7 @@ export function App() {
   }
 
   async function installModel(target: CatalogueModel | undefined = model) {
-    if (!target || !progressListenerReady || downloadState === "downloading") return;
+    if (!target || target.requiredModuleDownload || !progressListenerReady || downloadState === "downloading") return;
     setSelectedModelKey(`${target.id}@${target.version}`);
     setDownloadState("downloading");
     setDownloadError(null);
@@ -469,6 +469,7 @@ export function App() {
             onHistoryChanged={updateConversationHistory}
             onGenerationActivityChanged={updateGenerationActivity}
             onSkillImport={openSkills}
+            onOpenModelSettings={() => setShowAppSettings(true)}
             hidden={showWallet || showAppSettings || showProjectSettings || showSkills}
           />
         ) : null}
@@ -500,14 +501,14 @@ export function App() {
                     <div className="managed-model-body">
                       <p>{candidate.capabilities.join(" · ")}</p>
                       <div className="model-specs">
-                        <span>{formatSize(candidate.bundleDownloadBytes)} {candidate.id === "meta-models/muse-glimmer-1.5-30b" ? "required download" : "complete bundle"}</span>
+                        <span>{formatSize(candidate.bundleDownloadBytes)} {candidate.requiredModuleDownload ? "required download" : "complete bundle"}</span>
                         {candidate.multipart ? <span>Tested on Apple Silicon with {formatSize(candidate.recommendedMemoryBytes)} unified memory</span> : null}
                         {candidate.setupOnly ? <span>Development file setup</span> : !candidate.providerAvailable ? <span className="model-runtime-warning">Local runtime needs attention</span> : null}
                       </div>
                     </div>
                     <Suspense fallback={<p className="phase-note">Loading module options…</p>}>
                     <ModelFileActions settings model={candidate} disabled={downloadState === "downloading" || activeChatResponse !== null} onChanged={refreshModels}>
-                      {!candidate.multipart && !candidate.installed && !candidate.externalFiles ? (
+                      {!candidate.requiredModuleDownload && !candidate.installed && !candidate.externalFiles ? (
                         <button className="secondary-action" type="button"
                           disabled={downloadState === "downloading"}
                           onClick={() => void installModel(candidate)}>
@@ -618,7 +619,7 @@ export function App() {
               </div>
               <div className="model-details">
                 <div className="model-specs">
-                  <span>{formatSize(model.bundleDownloadBytes)} {model.id === "meta-models/muse-glimmer-1.5-30b" ? "required download" : "complete bundle"}</span>
+                  <span>{formatSize(model.bundleDownloadBytes)} {model.requiredModuleDownload ? "required download" : "complete bundle"}</span>
                   <span>{model.multipart
                     ? `Tested on Apple Silicon with ${formatSize(model.recommendedMemoryBytes)} unified memory`
                     : `${formatSize(model.recommendedMemoryBytes)} recommended base memory`}</span>
@@ -696,7 +697,7 @@ export function App() {
                     </button>
                   ) : null}
                 </div>
-              ) : !model.multipart && !model.externalFiles && !moduleSetupActive ? (
+              ) : !model.requiredModuleDownload && !model.externalFiles && !moduleSetupActive ? (
                 <button
                   className="primary-action"
                   type="button"

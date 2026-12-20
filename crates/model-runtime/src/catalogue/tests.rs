@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::*;
 
 fn valid_document() -> Result<Value, serde_json::Error> {
-    serde_json::from_str(include_str!("../../catalogue/v5.json"))
+    serde_json::from_str(include_str!("../../catalogue/glimmer-staging.json"))
 }
 
 fn parse_value(value: &Value) -> Result<ModelCatalogue, CatalogueError> {
@@ -11,63 +11,42 @@ fn parse_value(value: &Value) -> Result<ModelCatalogue, CatalogueError> {
 }
 
 #[test]
-fn bundled_glimmer_release_has_pinned_values() -> Result<(), Box<dyn Error>> {
-    let catalogue = bundled_catalogue()?;
+fn catalogue_retires_glimmer_v1_and_staging_uses_the_pinned_successor() -> Result<(), Box<dyn Error>>
+{
+    let mut catalogue = bundled_catalogue()?;
     assert_eq!(catalogue.schema_version(), CATALOGUE_SCHEMA_VERSION);
-    assert_eq!(catalogue.models().len(), 4);
-    let model = &catalogue.models()[0];
-    assert_eq!(model.key().id(), "meta-models/muse-glimmer-30b");
-    assert_eq!(model.recommended_memory_bytes(), 24 * 1024 * 1024 * 1024);
-    assert_eq!(model.defaults().context_tokens(), 32_768);
-    assert_eq!(model.defaults().output_tokens(), 4_096);
-    assert!(model.is_integrated());
-    assert_eq!(model.capabilities().context_limit_tokens(), 131_072);
+    assert_eq!(catalogue.models().len(), 3);
+    assert!(
+        catalogue
+            .models()
+            .iter()
+            .all(|model| model.key().id() != "meta-models/muse-glimmer-30b")
+    );
+    catalogue.add_glimmer_staging()?;
+    let model = catalogue.models().last().ok_or("missing Glimmer 1.5")?;
+    assert_eq!(model.key().id(), "meta-models/muse-glimmer-1.5-30b");
+    assert_eq!(
+        model.key().version(),
+        "916bf4e6737f6e99751310a7d4c569f21da516aa"
+    );
+    assert_eq!(model.required_artifacts().count(), 2);
+    assert_eq!(model.artifacts().count(), 3);
+    assert_eq!(
+        model
+            .required_artifacts()
+            .map(ModelArtifact::download_bytes)
+            .sum::<u64>(),
+        17_350_567_200
+    );
     assert!(model.capabilities().native_image_input());
     assert!(model.capabilities().structured_tool_calls());
-    assert!(model.capabilities().separate_reasoning_output());
-    assert_eq!(model.backend(), InferenceBackend::LlamaCpp);
-    assert_eq!(model.artifact().download_bytes(), 16_756_683_904);
-    assert_eq!(model.artifact().installed_bytes(), 16_756_683_904);
-    assert_eq!(
-        model.artifact().sha256(),
-        "4cc57c0f51040a226e5a72cc47b7613f7772950e460a665f7083de89f183f60e"
-    );
-    assert_eq!(catalogue.model(model.key()), Some(model));
-    assert_eq!(
-        catalogue.artifact(model.artifact().key()),
-        Some(model.artifact())
-    );
-    assert_eq!(model.companions().len(), 2);
-    let projector = &model.companions()[0];
-    assert_eq!(projector.kind(), CompanionKind::VisionProjector);
-    assert!(!projector.required());
-    assert_eq!(projector.artifact().installed_bytes(), 1_400_328_928);
-    assert_eq!(
-        projector.artifact().sha256(),
-        "f48b452316f9b213758e8659444029b961a24a07f99a1abb2a9f88b06f7c00c6"
-    );
-    assert_eq!(
-        projector.compatibility_version(),
-        model.companion_compatibility_version()
-    );
-    assert_eq!(projector.memory_requirement_bytes(), 2 * 1024 * 1024 * 1024);
-    assert_eq!(model.companions()[1].kind(), CompanionKind::DraftModel);
-    let multimodal = model
-        .multimodal_profile()
-        .ok_or_else(|| std::io::Error::other("missing multimodal profile"))?;
-    assert_eq!(
-        multimodal.projector_artifact_id(),
-        Some(projector.artifact().key().id())
-    );
-    assert_eq!(multimodal.image_tokens(), 1_024);
-    assert_eq!(multimodal.max_images(), 4);
     Ok(())
 }
 
 #[test]
 fn bundled_qwen_release_has_pinned_provider_identity() -> Result<(), Box<dyn Error>> {
     let catalogue = bundled_catalogue()?;
-    let model = &catalogue.models()[1];
+    let model = &catalogue.models()[0];
     assert_eq!(model.key().id(), "qwen/qwen3.8-27b");
     assert_eq!(
         model.key().version(),
@@ -158,7 +137,7 @@ fn companion_compatibility_memory_and_roles_fail_closed() -> Result<(), Box<dyn 
         ("/models/0/companions/1/kind", json!("visionProjector")),
         (
             "/models/0/multimodalProfile/projectorArtifactId",
-            json!("draft-model-q4-k-m"),
+            json!("dflash2-int4-q4-k"),
         ),
         ("/models/0/multimodalProfile/imageTokens", json!(0)),
         ("/models/0/multimodalProfile/maxImages", json!(5)),

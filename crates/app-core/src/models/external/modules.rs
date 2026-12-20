@@ -122,7 +122,7 @@ impl AppCore {
         let mut file = verified_file(artifact, path, |bytes| {
             progress(bytes, artifact.installed_bytes());
         })?;
-        if model.multipart().is_none() && model.key().id() != "meta-models/muse-glimmer-1.5-30b" {
+        if !model.uses_required_module_download() {
             file.file_identity = None;
         }
         file.access_bookmark = access_bookmark;
@@ -168,7 +168,7 @@ impl AppCore {
     /// # Errors
     /// Returns setup, disk-space, cancellation, transfer or persistence failures.
     /// Successfully registered modules survive cancellation and later failures.
-    pub fn download_required_multipart_modules(
+    pub fn download_required_modules(
         &self,
         key: &ModelKey,
         cancellation: &DownloadCancellation,
@@ -176,7 +176,7 @@ impl AppCore {
     ) -> Result<(), AppCoreError> {
         let _activity = self.foreground_activity.begin_chat()?;
         let model = self.module_model(key)?;
-        if !self.multipart_setup_supported(model) {
+        if !model.uses_required_module_download() {
             return Err(ExternalModelError::Unsupported.into());
         }
         let modules = self.catalogue_modules(key)?;
@@ -231,7 +231,7 @@ impl AppCore {
         if cancellation.is_cancelled() {
             return Err(model_runtime::DownloadError::Cancelled.into());
         }
-        let downloaded = if model.multipart().is_some() {
+        let downloaded = if model.uses_required_module_download() {
             // An explicitly imported file remains external even inside the private store.
             if self
                 .external_registration(model)?
@@ -267,7 +267,7 @@ impl AppCore {
         }
         // A managed rename changes ctime. Bind the receipt to the installed
         // descriptor with a fresh digest while this setup operation owns the bundle.
-        let file_identity = if model.multipart().is_some() {
+        let file_identity = if model.uses_required_module_download() {
             let (_, verified) =
                 verify_external_model_descriptor(artifact, downloaded.path(), |_| {}, cancellation)
                     .map_err(|error| match error {
@@ -341,7 +341,7 @@ impl AppCore {
                         |_| {},
                     )?;
                     retained.access_bookmark = bookmark;
-                    if model.multipart().is_none() {
+                    if !model.uses_required_module_download() {
                         retained.file_identity = None;
                     }
                 }
@@ -366,7 +366,7 @@ impl AppCore {
             verification_failed: false,
             files,
         };
-        if model.multipart().is_none() {
+        if !model.uses_required_module_download() {
             self.model_runtime.unload_model()?;
             self.ollama_shutdown.stop_for_model_change()?;
             if let Some(store) = &self.ollama_models_directory {

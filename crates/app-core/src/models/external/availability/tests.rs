@@ -514,13 +514,12 @@ fn multipart_download_cancellation_keeps_verified_members_for_retry() -> Result<
         fs::rename(&file.path, &owned)?;
     }
     let cancel = DownloadCancellation::new();
-    let result =
-        app.download_required_multipart_modules(&key, &cancel, |id, step, bytes, total| {
-            assert!(bytes <= total);
-            if id == second.artifact_id && step.phase() == DownloadPhase::Verifying {
-                cancel.cancel();
-            }
-        });
+    let result = app.download_required_modules(&key, &cancel, |id, step, bytes, total| {
+        assert!(bytes <= total);
+        if id == second.artifact_id && step.phase() == DownloadPhase::Verifying {
+            cancel.cancel();
+        }
+    });
     assert!(matches!(
         result,
         Err(crate::AppCoreError::ModelDownload(DownloadError::Cancelled))
@@ -536,7 +535,7 @@ fn multipart_download_cancellation_keeps_verified_members_for_retry() -> Result<
     );
     assert!(!app.catalogue_model_installed(&key)?);
     let mut transferred = Vec::new();
-    app.download_required_multipart_modules(
+    app.download_required_modules(
         &key,
         &DownloadCancellation::new(),
         |id, step, bytes, total| {
@@ -560,6 +559,114 @@ fn multipart_download_cancellation_keeps_verified_members_for_retry() -> Result<
     );
     assert!(app.catalogue_model_installed(&key)?);
     assert!(!app.catalogue_uses_external_files(&key)?);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn glimmer_setup_keeps_imported_weights_and_downloads_only_the_required_projector()
+-> Result<(), Box<dyn Error>> {
+    use crate::{AppCoreError, OllamaProvider, OllamaProviderConfig, OllamaService};
+    use ipc_types::ModelModuleSource;
+    use model_runtime::{OllamaSidecar, OllamaSidecarConfig};
+
+    let directory = tempfile::tempdir()?;
+    let root = directory.path().join("app");
+    let absent = directory.path().join("unavailable-worker");
+    let service = OllamaService::bundled(
+        OllamaProvider::new(OllamaProviderConfig::default())?,
+        OllamaSidecar::new(),
+        OllamaSidecarConfig::new(&absent, root.join("ollama-models")),
+    );
+    let mut app =
+        AppCore::initialize_with_ollama(&root, service, &absent, Some(root.join("ollama-models")))?;
+    let mut document: Value = serde_json::from_str(include_str!(
+        "../../../../../model-runtime/catalogue/glimmer-staging.json"
+    ))?;
+    let target_bytes = b"GGUF target";
+    let projector_bytes = b"GGUF image projector";
+    let draft_bytes = b"GGUF draft data";
+    for (pointer, bytes) in [
+        ("/models/0/artifact", target_bytes.as_slice()),
+        ("/models/0/companions/0", projector_bytes.as_slice()),
+        ("/models/0/companions/1", draft_bytes.as_slice()),
+    ] {
+        let artifact = document.pointer_mut(pointer).ok_or("missing artifact")?;
+        artifact["downloadBytes"] = bytes.len().into();
+        artifact["installedBytes"] = bytes.len().into();
+        artifact["sha256"] = format!("{:x}", Sha256::digest(bytes)).into();
+    }
+    app.model_catalogue = ModelCatalogue::parse_json(&document.to_string())?;
+    let model = &app.model_catalogue().models()[0];
+    let key = model.key();
+    let target = model.artifact();
+    let [projector, draft] = model.companions() else {
+        return Err("expected a projector and draft".into());
+    };
+    let (projector, draft) = (projector.artifact(), draft.artifact());
+    let local_target = directory.path().join("original-target.gguf");
+    fs::write(&local_target, target_bytes)?;
+    app.register_catalogue_module(key, target.key().id(), &local_target, |_, _| {})?;
+    assert!(!app.catalogue_model_installed(key)?);
+
+    // A complete retained transfer enters the ordinary final verification and publication path.
+    let partial = root
+        .join("models/partial")
+        .join(format!("{}.part", projector.sha256()));
+    fs::write(&partial, projector_bytes)?;
+    let attempt = app.install_catalogue_model(
+        key,
+        &[],
+        &DownloadCancellation::new(),
+        |_| {},
+        "2026-12-19T00:00:00Z",
+    );
+    assert!(matches!(
+        attempt,
+        Err(AppCoreError::ExternalModel(ExternalModelError::Unsupported))
+    ));
+    let cancel = DownloadCancellation::new();
+    let attempt = app.download_required_modules(key, &cancel, |id, step, _, total| {
+        assert_eq!(id, projector.key().id());
+        assert_eq!(total, projector.download_bytes());
+        if step.phase() == DownloadPhase::Verifying {
+            cancel.cancel();
+        }
+    });
+    assert!(matches!(
+        attempt,
+        Err(AppCoreError::ModelDownload(DownloadError::Cancelled))
+    ));
+    assert!(!app.catalogue_model_installed(key)?);
+
+    let mut published = Vec::new();
+    app.download_required_modules(
+        key,
+        &DownloadCancellation::new(),
+        |id, step, bytes, total| {
+            assert_eq!(total, projector.download_bytes());
+            if step.phase() == DownloadPhase::Installing {
+                assert_eq!(bytes, total);
+                published.push(id.to_owned());
+            }
+        },
+    )?;
+    assert_eq!(published, [projector.key().id()]);
+    assert!(app.catalogue_model_installed(key)?);
+
+    let local_draft = directory.path().join("optional-draft.gguf");
+    fs::write(&local_draft, draft_bytes)?;
+    app.register_catalogue_module(key, draft.key().id(), &local_draft, |_, _| {})?;
+    fs::write(&local_draft, b"GGUF changed draft")?;
+    assert!(app.catalogue_model_installed(key)?);
+    let modules = app.catalogue_modules(key)?;
+    assert_eq!(modules[0].source, Some(ModelModuleSource::Imported));
+    assert_eq!(modules[1].source, Some(ModelModuleSource::Downloaded));
+    assert_eq!(
+        modules[2].registration_state,
+        ModelRegistrationState::VerificationFailed
+    );
+    assert_eq!(fs::read(&local_target)?, target_bytes);
     Ok(())
 }
 
@@ -607,15 +714,11 @@ fn multipart_retry_repairs_only_the_damaged_managed_shard() -> Result<(), Box<dy
     fs::write(&partial, &expected)?;
     let before = app.catalogue_modules(&key)?;
     let mut repaired = Vec::new();
-    app.download_required_multipart_modules(
-        &key,
-        &DownloadCancellation::new(),
-        |id, step, _, _| {
-            if step.phase() == DownloadPhase::Installing {
-                repaired.push(id.to_owned());
-            }
-        },
-    )?;
+    app.download_required_modules(&key, &DownloadCancellation::new(), |id, step, _, _| {
+        if step.phase() == DownloadPhase::Installing {
+            repaired.push(id.to_owned());
+        }
+    })?;
     assert_eq!(repaired, std::slice::from_ref(&second.artifact_id));
     assert_eq!(fs::read(owned)?, expected);
     assert!(app.catalogue_model_installed(&key)?);

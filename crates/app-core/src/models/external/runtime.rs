@@ -92,12 +92,6 @@ impl AppCore {
             }
             if model.backend() == model_runtime::InferenceBackend::Ollama {
                 model_runtime::register_external_qwen_metadata(store, model)?;
-            } else if model.key().id() == "meta-models/muse-glimmer-30b" {
-                let with_projector = model
-                    .multimodal_profile()
-                    .and_then(model_runtime::MultimodalProfile::projector_artifact_id)
-                    .is_some_and(|id| registration.files.iter().any(|file| file.artifact_id == id));
-                model_runtime::register_external_glimmer_metadata(store, model, with_projector)?;
             }
         }
         Ok(())

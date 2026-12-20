@@ -11,6 +11,7 @@ mod lifecycle;
 pub(super) mod ollama_service;
 #[cfg(unix)]
 mod qwen4;
+mod retirement;
 #[cfg(test)]
 mod selection_tests;
 pub(super) mod tuning;

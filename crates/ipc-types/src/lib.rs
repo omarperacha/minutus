@@ -55,10 +55,11 @@ pub use generation::{
     ChatGenerationAccepted, ChatGenerationEvent, ChatGenerationPhase, FinishReason, GenerationEvent,
 };
 pub use model::{
-    CatalogueCompanion, CatalogueModel, CatalogueModule, ExternalModelProgress, ModelCompanionKind,
-    ModelDownloadEvent, ModelDownloadPhase, ModelDownloadRequest, ModelImportEvent,
-    ModelImportReceipt, ModelInstallReceipt, ModelModuleSource, ModelPreferences,
-    ModelRegistrationState, ModelSelection, SetConversationModelRequest, SetDefaultModelRequest,
+    CatalogueCompanion, CatalogueModel, CatalogueModule, ConversationModelStatus,
+    ExternalModelProgress, ModelCompanionKind, ModelDownloadEvent, ModelDownloadPhase,
+    ModelDownloadRequest, ModelImportEvent, ModelImportReceipt, ModelInstallReceipt,
+    ModelModuleSource, ModelPreferences, ModelRegistrationState, ModelSelection,
+    SetConversationModelRequest, SetDefaultModelRequest,
 };
 pub use permission::{PermissionDecision, PermissionKind, PermissionOutcome, PermissionRequest};
 pub use project::{

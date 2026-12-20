@@ -18,11 +18,6 @@
     "license": "MIT",
     "verification": "Official checkpoint IDs from pinned source; original PT downloads not yet re-converted locally."
   },
-  "resident_chat": {
-    "model": "Muse Glimmer 30B Q4_K_M",
-    "sha256": "4cc57c0f51040a226e5a72cc47b7613f7772950e460a665f7083de89f183f60e",
-    "context_tokens": 32768
-  },
   "artifacts": [
     {
       "id": "small",

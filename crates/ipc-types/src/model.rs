@@ -13,6 +13,16 @@ pub struct ModelSelection {
     pub model_version: String,
 }
 
+/// The chat's active selection and its display-only retirement notice.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ConversationModelStatus {
+    /// The durable model selection.
+    pub selection: Option<ModelSelection>,
+    /// Whether a retired Glimmer chat was moved to its successor.
+    pub glimmer_replaced: bool,
+}
+
 /// Persisted application-level model preference.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -144,7 +154,7 @@ pub struct CatalogueModel {
     /// Expected download size in bytes.
     #[ts(type = "number")]
     pub download_bytes: u64,
-    /// Expected transferred size for the primary and every declared companion.
+    /// Expected transferred size of the standard download before any modules are installed.
     #[ts(type = "number")]
     pub bundle_download_bytes: u64,
     /// Recommended unified memory in bytes.
@@ -166,6 +176,8 @@ pub struct CatalogueModel {
     pub chat_selectable: bool,
     /// Whether the complete model uses independently verified weight shards.
     pub multipart: bool,
+    /// Whether standard setup downloads only missing required modules.
+    pub required_module_download: bool,
     /// Development-only file setup before the serving provider is available.
     pub setup_only: bool,
     /// Required and optional companion artifacts in catalogue order.

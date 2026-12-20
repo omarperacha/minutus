@@ -16,8 +16,10 @@ pub use web::{
     web_search_tool_registry, web_tool_registry,
 };
 
+#[cfg(test)]
+use std::collections::BTreeMap;
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap},
     error::Error,
     fmt, fs,
     path::Path,
@@ -51,7 +53,6 @@ use audit_log::{
     DiagnosticExportReceipt, DiagnosticLogger, DiagnosticOutcome, LogWriteOutcome, Operation,
     TransactionAuditLogger,
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use filesystem_tools::{
     FilesystemCreateDirectoryError, FilesystemCreateDirectoryResult, FilesystemToolError,
     FilesystemUndoChange, FilesystemWriteError, WorkspaceAuthorizationError, WorkspaceOperation,
@@ -84,7 +85,6 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 const MAX_PRODUCT_CONTEXT_TOKENS: u32 = 262_144;
 const MAX_PRODUCT_OUTPUT_TOKENS: u32 = 8_192;
 const DEFAULT_CONVERSATION_TITLE: &str = "New conversation";
-const GLIMMER_OLLAMA_TAG: &str = "zeta/muse-glimmer-30b:4cc57c0f5104-v2";
 
 mod execution_context;
 use execution_context::WorkingPromptAdapterContext;
@@ -369,10 +369,13 @@ impl AppCore {
         let data_directory = data_directory.as_ref();
         fs::create_dir_all(data_directory)?;
         restrict_directory_permissions(data_directory)?;
+        let model_store = data_directory.join("ollama-models");
+        // The bundled provider owns this store. Reap only the old launch manifest.
+        model_runtime::retire_glimmer_ollama_manifest(&model_store)?;
         let sidecar = OllamaSidecar::new();
         let mut sidecar_config = models::tuning::configure_sidecar(OllamaSidecarConfig::new(
             ollama_executable.as_ref(),
-            data_directory.join("ollama-models"),
+            &model_store,
         ))?;
         if let Some(guardian_executable) = guardian_executable {
             sidecar_config = sidecar_config.with_guardian_executable(guardian_executable);
@@ -391,7 +394,7 @@ impl AppCore {
             data_directory,
             OllamaService::bundled(provider, sidecar, sidecar_config),
             tokenizer_executable.as_ref(),
-            Some(data_directory.join("ollama-models")),
+            Some(model_store),
         )
     }
 

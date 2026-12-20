@@ -384,7 +384,7 @@ fn schema_twenty_four_upgrade_retains_original_scoped_history()
     let id = store
         .create_scoped_contract_workflow(&ConversationId("c".into()), &MessageId("m".into()), &old)?
         .ok_or("old scope")?;
-    store.connection.execute_batch("DROP TABLE installed_skills; DROP TRIGGER contract_scope_excludes_generic; DROP TABLE contract_workflow_evidence; DROP TABLE contract_workflow_preparations; DROP TABLE contract_workflow_declarations; DELETE FROM schema_migrations WHERE version>=25; PRAGMA user_version=24;")?;
+    store.connection.execute_batch("ALTER TABLE conversations DROP COLUMN glimmer_replaced; DROP TABLE installed_skills; DROP TRIGGER contract_scope_excludes_generic; DROP TABLE contract_workflow_evidence; DROP TABLE contract_workflow_preparations; DROP TABLE contract_workflow_declarations; DELETE FROM schema_migrations WHERE version>=25; PRAGMA user_version=24;")?;
     crate::migration::initialize(&mut store.connection)?;
     assert_eq!(store.contract_workflow_scope(&id)?, Some(old));
     assert!(store.contract_workflow_declaration(&id)?.is_none());

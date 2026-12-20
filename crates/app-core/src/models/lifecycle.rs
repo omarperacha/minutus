@@ -1,11 +1,11 @@
 use crate::{
-    AppCore, AppCoreError, ApplicationStore, BTreeMap, CatalogueInstallProgress,
-    CatalogueInstallReceipt, CompanionArtifact, CompanionKind, CompanionLoadConfig, ConversationId,
-    DownloadCancellation, DownloadError, GLIMMER_IMAGE_TOKENS, GLIMMER_OLLAMA_TAG, ImportProgress,
-    ImportedModelArtifact, InferenceBackend, MAX_GENERATION_IMAGES, MAX_PRODUCT_CONTEXT_TOKENS,
-    MAX_PRODUCT_OUTPUT_TOKENS, ModelArtifact, ModelCatalogue, ModelCompanionMetadata, ModelKey,
-    ModelLoadConfig, ModelMetadata, ModelSelection, OffsetDateTime, OllamaProvider, Path,
-    ProjectId, Rfc3339, SettingKey, SettingValue, StorageError, fs, restrict_directory_permissions,
+    AppCore, AppCoreError, ApplicationStore, CatalogueInstallProgress, CatalogueInstallReceipt,
+    CompanionArtifact, CompanionKind, CompanionLoadConfig, ConversationId, DownloadCancellation,
+    DownloadError, GLIMMER_IMAGE_TOKENS, ImportProgress, ImportedModelArtifact, InferenceBackend,
+    MAX_GENERATION_IMAGES, MAX_PRODUCT_CONTEXT_TOKENS, MAX_PRODUCT_OUTPUT_TOKENS, ModelArtifact,
+    ModelCatalogue, ModelCompanionMetadata, ModelKey, ModelLoadConfig, ModelMetadata,
+    ModelSelection, OffsetDateTime, OllamaProvider, Path, ProjectId, Rfc3339, SettingKey,
+    SettingValue, StorageError,
 };
 
 pub(super) fn decode_default_model(value: &str) -> Result<Option<ModelSelection>, AppCoreError> {
@@ -70,7 +70,10 @@ impl AppCore {
             .model_catalogue
             .model(key)
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
-        if !model.is_integrated() || model.backend() != model_runtime::InferenceBackend::LlamaCpp {
+        if !model.is_integrated()
+            || model.backend() != model_runtime::InferenceBackend::LlamaCpp
+            || model.uses_required_module_download()
+        {
             return Err(AppCoreError::CatalogueModelNotFound);
         }
         let id = model.artifact().key().to_string();
@@ -515,7 +518,7 @@ impl AppCore {
     }
 
     #[cfg(unix)]
-    fn run_switch_startup(
+    pub(super) fn run_switch_startup(
         &self,
         executable: &Path,
         selection: &ModelSelection,
@@ -675,9 +678,10 @@ impl AppCore {
         let model = self
             .model_catalogue
             .model(key)
+            .filter(|model| model.is_manageable())
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
-        if !model.is_manageable() {
-            return Err(AppCoreError::CatalogueModelNotFound);
+        if model.uses_required_module_download() {
+            return Err(model_runtime::ExternalModelError::Unsupported.into());
         }
         if self.external_registration(model)?.is_some() {
             return Err(model_runtime::ExternalModelError::Registered.into());
@@ -906,115 +910,6 @@ impl AppCore {
         operation(service.provider()?)
     }
 
-    pub(crate) fn ensure_glimmer_ollama_model(
-        &self,
-        model: &model_runtime::ModelManifest,
-    ) -> Result<model_runtime::VerifiedOllamaModel, AppCoreError> {
-        if model.multipart().is_some() {
-            return Err(AppCoreError::UnsupportedConversationContent);
-        }
-        let external = self.external_primary(model)?;
-        let is_external = external.is_some();
-        if is_external {
-            // The create API touches and can rewrite GGUF source layers. External
-            // registrations instead prepare read-only aliases and small metadata.
-            self.prepare_external_runtime_references(model)?;
-            return self.with_ollama_provider(|provider| {
-                provider
-                    .verify_registered_tag(GLIMMER_OLLAMA_TAG)
-                    .map_err(AppCoreError::from)
-            });
-        }
-        if let Ok(verified) = self.with_ollama_provider(|provider| {
-            provider
-                .verify_registered_tag(GLIMMER_OLLAMA_TAG)
-                .map_err(AppCoreError::from)
-        }) {
-            return Ok(verified);
-        }
-        let primary_id = model.artifact().key().to_string();
-        let primary = external
-            .or(self.with_storage(|storage| storage.model(&primary_id))?)
-            .ok_or(AppCoreError::InstalledModelNotFound)?;
-        if primary.content_digest != model.artifact().sha256()
-            || primary.byte_size != model.artifact().installed_bytes()
-            || (!is_external
-                && !self
-                    .model_downloads
-                    .is_published(model.artifact(), Path::new(&primary.local_path)))
-        {
-            return Err(AppCoreError::InstalledModelInvalid);
-        }
-        let mut files = BTreeMap::from([(
-            model.artifact().file_name().to_owned(),
-            format!("sha256:{}", model.artifact().sha256()),
-        )]);
-        let mut artifacts = vec![(
-            Path::new(&primary.local_path).to_owned(),
-            model.artifact().sha256().to_owned(),
-        )];
-        if let Some(profile) = model.multimodal_profile()
-            && let Some(id) = profile.projector_artifact_id()
-            && let Some(projector) = model.companion(id)
-            && let Some(metadata) = self
-                .external_companion(model, projector.artifact().key().id())?
-                .or(self.with_storage(|storage| {
-                    storage.model_companion(&primary_id, projector.artifact().key().id())
-                })?)
-            && (is_external
-                || self
-                    .model_downloads
-                    .is_published(projector.artifact(), Path::new(&metadata.local_path)))
-        {
-            files.insert(
-                projector.artifact().file_name().to_owned(),
-                format!("sha256:{}", projector.artifact().sha256()),
-            );
-            artifacts.push((
-                Path::new(&metadata.local_path).to_owned(),
-                projector.artifact().sha256().to_owned(),
-            ));
-        }
-        self.with_ollama_provider(|provider| {
-            if !is_external {
-                for (path, digest) in &artifacts {
-                    self.ensure_ollama_blob(provider, path, digest)?;
-                }
-            }
-            provider
-                .create_from_blobs(GLIMMER_OLLAMA_TAG, files)
-                .map_err(AppCoreError::from)
-        })
-    }
-
-    fn ensure_ollama_blob(
-        &self,
-        provider: &OllamaProvider,
-        source: &Path,
-        digest: &str,
-    ) -> Result<(), AppCoreError> {
-        if let Some(models_directory) = &self.ollama_models_directory {
-            let blobs = models_directory.join("blobs");
-            fs::create_dir_all(&blobs)?;
-            restrict_directory_permissions(&blobs)?;
-            let target = blobs.join(format!("sha256-{digest}"));
-            if !target.exists() {
-                match fs::hard_link(source, &target) {
-                    Ok(()) => {}
-                    Err(error)
-                        if matches!(
-                            error.kind(),
-                            std::io::ErrorKind::CrossesDevices
-                                | std::io::ErrorKind::PermissionDenied
-                                | std::io::ErrorKind::Unsupported
-                        ) => {}
-                    Err(error) => return Err(error.into()),
-                }
-            }
-        }
-        provider.ensure_blob(source, digest).map_err(Into::into)
-    }
-
     #[cfg(test)]
     pub(crate) fn stop_managed_ollama_for_test(&self) -> Result<bool, AppCoreError> {
         self.ollama_shutdown.stop_managed()
@@ -1051,11 +946,7 @@ pub(crate) fn complete_bundle_companions<'a>(
     model: &'a model_runtime::ModelManifest,
     legacy_selected_ids: &[String],
 ) -> Result<Vec<&'a CompanionArtifact>, AppCoreError> {
-    let selected = selected_companions(model, legacy_selected_ids)?;
-    // Older releases install their entire bundle. Glimmer's draft is optional.
-    if model.key().id() == "meta-models/muse-glimmer-1.5-30b" {
-        return Ok(selected);
-    }
+    selected_companions(model, legacy_selected_ids)?;
     Ok(model.companions().iter().collect())
 }
 pub(super) fn checked_artifact_bytes(artifacts: &[&ModelArtifact]) -> Result<u64, AppCoreError> {

@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    AgentSystemInstructionIdentity, AppCore, AppCoreError, AssetId, Conversation,
+    DownloadCancellation, GenerationBinding, GenerationEvent, InferenceBackend, InferenceError,
+    InferenceRuntimeStatus, MAX_GENERATION_IMAGES, MAX_PRODUCT_OUTPUT_TOKENS, ModelSelection, Path,
+    PreparedChatPrompt, QwenAdapter, QwenStreamDecoder, build_agent_system_instructions,
+    latest_user_selection_text, product_output_tokens, working_context,
+};
 
 impl AppCore {
     pub(crate) fn model_for_binding(
@@ -138,23 +144,6 @@ impl AppCore {
         self.prepare_external_runtime_references(model)?;
         if !model.is_integrated() {
             return Err(AppCoreError::CatalogueModelNotFound);
-        }
-        if model.key().id() == "meta-models/muse-glimmer-30b" {
-            self.ensure_glimmer_ollama_model(model)?;
-            if require_multimodal {
-                let profile = model
-                    .multimodal_profile()
-                    .ok_or(AppCoreError::VisionProjectorNotInstalled)?;
-                if !self.catalogue_companion_installed_by_id(
-                    model.key(),
-                    profile
-                        .projector_artifact_id()
-                        .ok_or(AppCoreError::VisionProjectorNotInstalled)?,
-                )? {
-                    return Err(AppCoreError::VisionProjectorNotInstalled);
-                }
-            }
-            return Ok(product_output_tokens(model));
         }
         if model.backend() == InferenceBackend::Ollama {
             if require_multimodal {
@@ -326,10 +315,6 @@ impl AppCore {
     /// Returns an error if an asset is absent or changed, the image/profile
     /// limits fail, memory is pressured, or local inference fails.
     #[expect(
-        clippy::too_many_lines,
-        reason = "asset verification and both adapter-specific generation paths remain one lock-scoped operation"
-    )]
-    #[expect(
         clippy::too_many_arguments,
         reason = "the trusted runtime boundary binds both context and output ceilings to assets and model identity"
     )]
@@ -363,68 +348,7 @@ impl AppCore {
                 &images,
                 emit,
             ),
-            PreparedChatPrompt::Local { rendered, tools } => {
-                let model = self
-                    .model_catalogue
-                    .models()
-                    .iter()
-                    .find(|model| {
-                        model.key().id() == binding.model_id()
-                            && model.key().version() == binding.model_version()
-                    })
-                    .ok_or(AppCoreError::CatalogueModelNotFound)?;
-                let verified = self.ensure_glimmer_ollama_model(model)?;
-                if context_tokens < output_tokens
-                    || context_tokens > model.capabilities().context_limit_tokens()
-                    || context_tokens > crate::MAX_PRODUCT_CONTEXT_TOKENS
-                {
-                    return Err(InferenceError::ProfileBindingMismatch.into());
-                }
-                let expected = GenerationBinding::glimmer_ollama(
-                    model.key().id(),
-                    model.key().version(),
-                    model.artifact().sha256(),
-                    verified.provider_version(),
-                    model.capabilities().clone(),
-                );
-                if *binding != expected || output_tokens > MAX_PRODUCT_OUTPUT_TOKENS {
-                    return Err(InferenceError::ProfileBindingMismatch.into());
-                }
-                let prompt = glimmer_ollama_image_markers(rendered, images.len())?;
-                let encoded_images = images
-                    .iter()
-                    .map(|image| BASE64_STANDARD.encode(image))
-                    .collect();
-                let request = model_runtime::OllamaChatRequest::adapter_prompt(
-                    &verified,
-                    prompt,
-                    encoded_images,
-                    &tools,
-                )
-                .with_context(context_tokens, output_tokens);
-                let mut decoder = QwenStreamDecoder::new(generation_id)
-                    .map_err(|_| InferenceError::InvalidPrompt)?;
-                let cancellation = DownloadCancellation::new();
-                if self
-                    .ollama_generations
-                    .lock()
-                    .map_err(|_| AppCoreError::OllamaServiceUnavailable)?
-                    .insert(generation_id.to_owned(), cancellation.clone())
-                    .is_some()
-                {
-                    return Err(InferenceError::GenerationAlreadyActive.into());
-                }
-                let result = self.with_ollama_provider(|provider| {
-                    provider
-                        .stream_chat_events(&request, &cancellation, &mut decoder, emit)
-                        .map_err(AppCoreError::from)
-                });
-                self.ollama_generations
-                    .lock()
-                    .map_err(|_| AppCoreError::OllamaServiceUnavailable)?
-                    .remove(generation_id);
-                result
-            }
+            PreparedChatPrompt::Local { .. } => Err(InferenceError::ProfileBindingMismatch.into()),
             PreparedChatPrompt::Qwen(request) => {
                 let model = self
                     .model_catalogue

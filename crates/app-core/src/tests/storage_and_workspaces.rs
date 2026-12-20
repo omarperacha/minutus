@@ -10,7 +10,7 @@ fn initializes_private_rust_owned_storage() -> Result<(), Box<dyn Error>> {
         SCHEMA_VERSION
     );
     assert!(app.diagnostic_logging_enabled());
-    assert_eq!(app.model_catalogue().models().len(), 4);
+    assert_eq!(app.model_catalogue().models().len(), 3);
     assert_eq!(
         app.model_catalogue()
             .models()
@@ -23,9 +23,9 @@ fn initializes_private_rust_owned_storage() -> Result<(), Box<dyn Error>> {
             .iter()
             .any(|model| model.is_mlx() && model.supports_current_runtime())
         {
-            3
-        } else {
             2
+        } else {
+            1
         }
     );
 
@@ -62,20 +62,19 @@ fn application_core_can_be_created_and_released_inside_tokio() -> Result<(), Box
 #[test]
 fn install_policy_resolves_every_declared_companion() -> Result<(), Box<dyn Error>> {
     let catalogue = bundled_catalogue()?;
-    let glimmer = &catalogue.models()[0];
+    let model = &catalogue.models()[0];
 
-    let complete = complete_bundle_companions(glimmer, &[])?;
-    assert_eq!(complete.len(), glimmer.companions().len());
+    let complete = complete_bundle_companions(model, &[])?;
+    assert_eq!(complete.len(), model.companions().len());
     assert_eq!(complete[0].kind(), CompanionKind::VisionProjector);
-    assert_eq!(complete[1].kind(), CompanionKind::DraftModel);
 
     let legacy_single = vec![complete[0].artifact().key().id().to_owned()];
     assert_eq!(
-        complete_bundle_companions(glimmer, &legacy_single)?.len(),
-        glimmer.companions().len()
+        complete_bundle_companions(model, &legacy_single)?.len(),
+        model.companions().len()
     );
     assert!(matches!(
-        complete_bundle_companions(glimmer, &["unknown-module".to_owned()]),
+        complete_bundle_companions(model, &["unknown-module".to_owned()]),
         Err(AppCoreError::InvalidCompanionSelection)
     ));
     Ok(())

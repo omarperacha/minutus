@@ -194,6 +194,44 @@ impl ApplicationStore {
         conversation_id: &ConversationId,
         selection: &ModelSelection,
     ) -> Result<bool, StorageError> {
+        self.update_conversation_model(conversation_id, selection, None)
+    }
+
+    /// Records a retirement notice with the replacement, if the retired choice still owns the chat.
+    ///
+    /// # Errors
+    /// Returns an error if the replacement or transaction is invalid.
+    pub fn replace_retired_conversation_model(
+        &mut self,
+        conversation_id: &ConversationId,
+        retired: &ModelSelection,
+        successor: &ModelSelection,
+    ) -> Result<bool, StorageError> {
+        self.update_conversation_model(conversation_id, successor, Some(retired))
+    }
+
+    /// Returns whether this chat was automatically moved from retired Glimmer.
+    ///
+    /// # Errors
+    /// Returns an error if the record cannot be read.
+    pub fn conversation_glimmer_replaced(&self, id: &ConversationId) -> Result<bool, StorageError> {
+        Ok(self
+            .connection
+            .query_row(
+                "SELECT glimmer_replaced FROM conversations WHERE id = ?1",
+                [&id.0],
+                |row| row.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    fn update_conversation_model(
+        &mut self,
+        conversation_id: &ConversationId,
+        selection: &ModelSelection,
+        retired: Option<&ModelSelection>,
+    ) -> Result<bool, StorageError> {
         if selection.model_id.is_empty() || selection.model_version.is_empty() {
             return Err(StorageError::InvalidRecord(
                 "model identity must not be empty",
@@ -203,12 +241,16 @@ impl ApplicationStore {
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let changed = transaction.execute(
-            "UPDATE conversations SET model_id = ?1, model_version = ?2
-             WHERE id = ?3 AND (model_id IS NOT ?1 OR model_version IS NOT ?2)",
+            "UPDATE conversations SET model_id = ?1, model_version = ?2,
+                 glimmer_replaced = CASE WHEN ?4 IS NOT NULL THEN 1 ELSE glimmer_replaced END
+             WHERE id = ?3 AND (model_id IS NOT ?1 OR model_version IS NOT ?2)
+               AND (?4 IS NULL OR (model_id = ?4 AND model_version = ?5))",
             params![
                 selection.model_id,
                 selection.model_version,
-                conversation_id.0
+                conversation_id.0,
+                retired.map(|model| &model.model_id),
+                retired.map(|model| &model.model_version),
             ],
         )?;
         if changed != 0 {

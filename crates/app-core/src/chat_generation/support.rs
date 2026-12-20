@@ -1,23 +1,9 @@
 use super::{
     AppCoreError, AssetId, Conversation, ExecutionProfile, ExecutionProfileDecision,
-    ExecutionRoundBudget, InferenceError, JsonValue, MAX_PRODUCT_OUTPUT_TOKENS, Message,
-    MessagePart, MessageRole, PromptContent, PromptMessage, PromptToolCall, ReasoningStrength,
+    ExecutionRoundBudget, JsonValue, MAX_PRODUCT_OUTPUT_TOKENS, Message, MessagePart, MessageRole,
+    PromptContent, PromptMessage, PromptToolCall, ReasoningStrength,
     ResolvedRichInputPresentationPolicy, ToolName, ToolOutcome, ToolResultPart, working_context,
 };
-
-pub(crate) fn glimmer_ollama_image_markers(
-    mut prompt: String,
-    image_count: usize,
-) -> Result<String, AppCoreError> {
-    const GLIMMER_MARKER: &str = "<|patch|>";
-    if prompt.matches(GLIMMER_MARKER).count() != image_count {
-        return Err(InferenceError::ImageMarkerMismatch.into());
-    }
-    for index in 0..image_count {
-        prompt = prompt.replacen(GLIMMER_MARKER, &format!("[img-{index}]"), 1);
-    }
-    Ok(prompt)
-}
 
 #[expect(
     clippy::too_many_lines,

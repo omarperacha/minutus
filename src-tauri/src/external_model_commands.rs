@@ -163,7 +163,7 @@ pub(crate) async fn download_model_module(
                     );
                 })
             }
-            None => core.download_required_multipart_modules(&key, &cancellation, emit),
+            None => core.download_required_modules(&key, &cancellation, emit),
         }
         .map_err(app_core_error)?;
         Ok(())

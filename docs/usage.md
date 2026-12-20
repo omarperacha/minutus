@@ -20,14 +20,14 @@ projector, for example. The module list shows **Imported · Verified** or
 **Downloaded · Verified** after each successful operation. Verification of a
 large local file can take time without a download.
 
-Qwen3.8 and Glimmer require their main GGUF and image projector. Glimmer’s
-faster generation draft is optional. **Download required modules**
-downloads any missing required files; **Download all modules** includes optional
-files too. Already verified files are retained. The main button becomes
-**Finish setup** once every required module is verified; optional modules can be
-added later in Settings: choose **Manage modules** on the installed model
-card to open the module list. Setup completes automatically
-when every required module is ready.
+Qwen3.8 and Glimmer 1.5 require their main GGUF and matching image projector.
+In Apple Silicon Staging, Glimmer 1.5 setup downloads missing required modules
+and retains already verified files. Add the optional draft later in Settings
+under **Manage modules** to enable faster generation on supported Macs.
+
+Muse Glimmer 1.0 has been retired. Existing chats stay readable. A chat using
+1.0 moves to 1.5 when the replacement is ready and shows an in-chat notice.
+You can open Settings to set up 1.5 or choose another available model.
 
 External files remain yours: Minutus does not copy, move or delete them.
 **Remove from Minutus** in Settings forgets their registration and app-owned runtime references.

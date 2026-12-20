@@ -82,7 +82,7 @@ fn provider_errors_map_to_closed_output_failure_classes() {
 #[test]
 fn verification_is_read_only_and_requires_the_exact_digest() -> Result<(), Box<dyn Error>> {
     let catalogue = bundled_catalogue()?;
-    let model = &catalogue.models()[1];
+    let model = &catalogue.models()[0];
     let distribution = model
         .ollama_distribution()
         .ok_or(OllamaError::InvalidConfiguration)?;
@@ -109,7 +109,7 @@ fn verification_is_read_only_and_requires_the_exact_digest() -> Result<(), Box<d
 #[test]
 fn explicit_pull_reports_aggregate_layers_then_reverifies() -> Result<(), Box<dyn Error>> {
     let catalogue = bundled_catalogue()?;
-    let model = &catalogue.models()[1];
+    let model = &catalogue.models()[0];
     let distribution = model
         .ollama_distribution()
         .ok_or(OllamaError::InvalidConfiguration)?;

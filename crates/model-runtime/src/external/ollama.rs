@@ -125,9 +125,6 @@ pub fn unregister_external_model_metadata(
 ) -> Result<(), ExternalModelError> {
     let relative = match model.key().id() {
         "qwen/qwen3.8-27b" => "manifests/registry.ollama.ai/library/qwen3.8/27b",
-        "meta-models/muse-glimmer-30b" => {
-            "manifests/registry.ollama.ai/zeta/muse-glimmer-30b/4cc57c0f5104-v2"
-        }
         _ => return Ok(()),
     };
     let manifest = store.join(relative);
@@ -150,6 +147,23 @@ pub(super) fn private_directory(path: &Path) -> Result<(), ExternalModelError> {
         }
     }
     fs::create_dir_all(path).map_err(|_| ExternalModelError::Unavailable)
+}
+
+/// Removes Glimmer 1.0's launch manifest from a caller-owned private Ollama store.
+///
+/// # Errors
+/// Returns an error for unexpected paths and filesystem failures.
+pub fn retire_glimmer_ollama_manifest(store: &Path) -> Result<(), ExternalModelError> {
+    let directory = store.join("manifests/registry.ollama.ai/zeta/muse-glimmer-30b");
+    let manifest = directory.join("4cc57c0f5104-v2");
+    match fs::symlink_metadata(&manifest) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Ok(metadata) if metadata.is_file() || metadata.file_type().is_symlink() => {
+            private_directory(&directory)?;
+            fs::remove_file(manifest).map_err(|_| ExternalModelError::Unavailable)
+        }
+        _ => Err(ExternalModelError::Unavailable),
+    }
 }
 
 pub(super) fn write_metadata(

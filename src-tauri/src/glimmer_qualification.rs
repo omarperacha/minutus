@@ -2,17 +2,25 @@
 use std::{ffi::OsStr, process::ExitCode};
 
 #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+mod acquisition;
+#[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
 mod switches;
 
 pub(crate) fn dispatch() -> Option<ExitCode> {
     let argument = std::env::args_os().nth(1);
     let switching = argument.as_deref() == Some(OsStr::new("--qualify-glimmer-switches"));
-    if !switching && argument.as_deref() != Some(OsStr::new("--qualify-glimmer-staging")) {
+    let acquiring = argument.as_deref() == Some(OsStr::new("--qualify-glimmer-acquisition"));
+    if !switching
+        && !acquiring
+        && argument.as_deref() != Some(OsStr::new("--qualify-glimmer-staging"))
+    {
         return None;
     }
     #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
     let result = match if switching {
         switches::execute()
+    } else if acquiring {
+        acquisition::execute()
     } else {
         live::execute()
     } {

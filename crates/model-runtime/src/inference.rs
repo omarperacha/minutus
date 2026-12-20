@@ -99,6 +99,14 @@ impl LocalInferenceRuntime {
     /// Returns a typed error for integrity, compatibility, pressure, launch or
     /// readiness failures.
     pub fn load_model(&self, config: ModelLoadConfig) -> Result<(), InferenceError> {
+        if crate::import::is_retired_glimmer_digest(&config.expected_sha256)
+            || config
+                .companions
+                .iter()
+                .any(|file| crate::import::is_retired_glimmer_digest(&file.expected_sha256))
+        {
+            return Err(InferenceError::ProfileBindingMismatch);
+        }
         let _lifecycle = self.lock_lifecycle()?;
         if self.lock_state()?.active.is_some() {
             return Err(InferenceError::GenerationAlreadyActive);

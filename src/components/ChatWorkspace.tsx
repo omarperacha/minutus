@@ -14,6 +14,7 @@ import type {
   CatalogueModel,
   Conversation,
   ConversationId,
+  ConversationModelStatus,
   FilesystemUndoRequest,
   FilesystemUndoResult,
   FilesystemWriteResult,
@@ -80,6 +81,7 @@ type ChatWorkspaceProps = {
   onHistoryChanged: () => void;
   onGenerationActivityChanged: (response: ActiveChatResponse | null) => void;
   onSkillImport: (request: SkillImportRequest) => void;
+  onOpenModelSettings: () => void;
   hidden: boolean;
 };
 
@@ -354,6 +356,7 @@ export function ChatWorkspace({
   onHistoryChanged,
   onGenerationActivityChanged,
   onSkillImport,
+  onOpenModelSettings,
   hidden,
 }: ChatWorkspaceProps) {
   const [projectHasNoFolders, setProjectHasNoFolders] = useState(false);
@@ -390,6 +393,8 @@ export function ChatWorkspace({
   const [loadingSavedModel, setLoadingSavedModel] = useState(true);
   const modelLoading = !overridesSaved && loadingSavedModel;
   const [modelError, setModelError] = useState<string | null>(null);
+  const [glimmerNoticeId, setGlimmerNoticeId] = useState<ConversationId | null>(null);
+  const retiredModel = selectedModel?.modelId === "meta-models/muse-glimmer-30b";
   const [capacity, setCapacity] = useState<CapacityChoice>("default");
   const [effort, setEffort] = useState<ChatEffort | null>("quick");
   const [extendedOutput, setExtendedOutput] = useState(false);
@@ -446,7 +451,7 @@ export function ChatWorkspace({
     setModelError(null);
     // First-send acceptance can arrive before the native worker commits the
     // requested model to the new conversation. Reconcile after the response.
-    if (overridesSaved) return;
+    if (overridesSaved || hidden) return;
     let mounted = true;
     setLoadingSavedModel(true);
     setSavedModel(null);
@@ -455,16 +460,20 @@ export function ChatWorkspace({
       ?? models.find((candidate) => candidate.installed && candidate.chatSelectable && candidate.recommended)
       ?? models.find((candidate) => candidate.installed && candidate.chatSelectable);
     const fallbackSelection = fallback ? { modelId: fallback.id, modelVersion: fallback.version } : null;
-    const command = conversation ? "conversation_model" : "project_model";
-    const args = conversation ? { conversationId: conversation.id } : { projectId };
-    void invoke<ModelSelection | null>(command, args).then((selection) => {
+    const preference = conversation
+      ? invoke<ConversationModelStatus>("conversation_model", { conversationId: conversation.id }).then((status) => {
+          if (mounted) setGlimmerNoticeId(status.glimmerReplaced ? conversation.id : null);
+          return status.selection;
+        })
+      : invoke<ModelSelection | null>("project_model", { projectId });
+    void preference.then((selection) => {
       if (!mounted) return;
       const configured = selection ?? (conversation ? null : defaultModel);
       const available = models.some((candidate) => candidate.installed && candidate.chatSelectable
         && candidate.id === configured?.modelId && candidate.version === configured.modelVersion);
       const resolved = configured ?? fallbackSelection;
       setSavedModel(resolved ? { scope: modelScope, selection: resolved } : null);
-      if (configured && !available) {
+      if (configured && !available && configured.modelId !== "meta-models/muse-glimmer-30b") {
         const registered = models.find((candidate) => candidate.id === configured.modelId && candidate.version === configured.modelVersion);
         setModelError(registered ? `${modelAvailabilityLabel(registered)}. Open Settings to locate the files or choose another available model.` : "The chosen model is not installed. Choose an available model to continue.");
       }
@@ -1102,6 +1111,12 @@ export function ChatWorkspace({
       </div>
 
       <div className="composer-wrap">
+        {conversation?.id === glimmerNoticeId ? (
+          <p className="generation-note" role="status">Muse Glimmer 1.0 was retired. This chat was moved to Muse Glimmer 1.5.</p>
+        ) : null}
+        {retiredModel ? (
+          <p className="generation-note">Muse Glimmer 1.0 was retired. <button type="button" className="secondary-action" onClick={onOpenModelSettings}>Set up Glimmer 1.5</button> or choose another model below.</p>
+        ) : null}
         <div className="composer" data-generating={generating} data-dictating={dictation.active}>
           {attachments.length > 0 ? (
             <div className="composer-attachments" aria-label="Images ready to send">

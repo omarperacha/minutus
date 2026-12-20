@@ -283,11 +283,12 @@ fn inference_limits_are_product_bounded() -> Result<(), Box<dyn Error>> {
         Err(AppCoreError::InvalidInferenceLimits)
     ));
 
-    let catalogue = bundled_catalogue()?;
-    let glimmer = &catalogue.models()[0];
-    let qwen = &catalogue.models()[1];
-    assert_eq!(product_output_tokens(glimmer), 4_096);
+    let mut catalogue = bundled_catalogue()?;
+    let qwen = &catalogue.models()[0];
     assert_eq!(product_output_tokens(qwen), 8_192);
+    catalogue.add_glimmer_staging()?;
+    let glimmer = catalogue.models().last().ok_or("missing Glimmer")?;
+    assert_eq!(product_output_tokens(glimmer), 4_096);
     Ok(())
 }
 
@@ -320,8 +321,9 @@ fn multimodal_generation_accepts_only_managed_verified_asset_ids() -> Result<(),
     assert!(
         matches!(
             result,
-            Err(AppCoreError::InstalledModelNotFound
-                | AppCoreError::Inference(InferenceError::ProfileBindingMismatch))
+            Err(AppCoreError::Inference(
+                InferenceError::ProfileBindingMismatch
+            ))
         ),
         "unexpected generation result: {result:?}"
     );
