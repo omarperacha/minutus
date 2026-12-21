@@ -9,6 +9,7 @@ mod provider;
 mod recording;
 mod tool_scope;
 mod trials;
+mod watchdog;
 mod workspace;
 pub(crate) use tool_scope::tool_denial;
 

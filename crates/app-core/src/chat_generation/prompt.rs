@@ -1175,10 +1175,10 @@ impl AppCore {
                 let started = Instant::now();
                 let tokens = self.glimmer_count(
                     profile.binding(),
-                    profile.context_tokens(),
+                    (profile.context_tokens(), output_tokens),
                     prompt,
                     &images,
-                    output_tokens,
+                    &model_runtime::DownloadCancellation::new(),
                 )?;
                 Ok((
                     tokens,

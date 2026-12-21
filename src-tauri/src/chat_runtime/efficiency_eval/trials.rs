@@ -17,6 +17,7 @@ use super::{
     EvalResult, images,
     recording::Recording,
     tool_scope::{FixtureScope, RestrictedTools},
+    watchdog,
 };
 use crate::app_state::{CHAT_GENERATION_EVENT, ChatGenerationControl};
 use crate::chat_runtime::generation::ChatGenerationSettings;
@@ -97,6 +98,18 @@ impl Suite {
                 return Err(
                     "workspace_read_only requires a boolean and an isolated workspace fixture"
                         .into(),
+                );
+            }
+            if case.get("stop_after_write_receipt").is_some()
+                && !(value["fixture_only"] == true
+                    && case["id"] == "A08"
+                    && case["workspace_fixture"] == "A08"
+                    && case["workspace_read_only"] != true
+                    && case["followup"].as_str().is_some()
+                    && case["stop_after_write_receipt"] == true)
+            {
+                return Err(
+                    "the write-receipt stop requires writable fixture A08 with a follow-up".into(),
                 );
             }
             if case.get("followups").is_some_and(|value| {
@@ -207,9 +220,14 @@ pub(super) fn run(
                     executable,
                     conversation,
                     suite.timeout_seconds,
-                    (settings, uses_release_summary_fixture(case)),
+                    (
+                        settings,
+                        uses_release_summary_fixture(case),
+                        phase == "initial" && case["stop_after_write_receipt"] == true,
+                    ),
                 )?;
-                let completed = row["terminal"]["type"] == "final";
+                let completed = row["terminal"]["type"] == "final"
+                    || row["stop_reason"] == "persisted_fixture_write";
                 let row = json!({"schema_version": 1, "case": case["id"], "block": block,
                     "warmup": block == 0, "phase": phase, "started_at": started_at,
                     "context_tokens": settings.context_tokens, "extended_output": settings.extended_output,
@@ -337,7 +355,7 @@ fn trial(
     executable: &Path,
     conversation: ipc_types::Conversation,
     timeout_seconds: u64,
-    (settings, use_fixture_skill): (ChatGenerationSettings, bool),
+    (settings, use_fixture_skill, stop_after_write_receipt): (ChatGenerationSettings, bool, bool),
 ) -> EvalResult<Value> {
     let request_id = RequestId(uuid::Uuid::now_v7().to_string());
     let conversation_id: ConversationId = conversation.id.clone();
@@ -373,14 +391,14 @@ fn trial(
     let watchdog_core = Arc::clone(core);
     let watchdog_control = Arc::clone(control);
     let watchdog_id = request_id.clone();
+    let watchdog_conversation = conversation_id.clone();
     let watchdog = std::thread::spawn(move || {
-        if receiver
-            .recv_timeout(Duration::from_secs(timeout_seconds))
-            .is_err()
-        {
-            let _ = watchdog_control.cancel(&watchdog_id);
-            let _ = watchdog_core.stop_generation(&watchdog_id.0);
-        }
+        watchdog::stop_reason(
+            &receiver,
+            Duration::from_secs(timeout_seconds),
+            stop_after_write_receipt.then_some((&*watchdog_core, &watchdog_conversation)),
+        )
+        .filter(|_| watchdog::cancel(&watchdog_core, &watchdog_control, &watchdog_id))
     });
     super::super::generation::run_chat_generation(
         app.clone(),
@@ -395,7 +413,9 @@ fn trial(
         active_skill,
     );
     let _ = finished.send(());
-    let _ = watchdog.join();
+    let stop_reason = watchdog
+        .join()
+        .map_err(|_| "evaluation watchdog panicked")?;
     app.unlisten(listener);
     let mut result = recording
         .lock()
@@ -403,6 +423,9 @@ fn trial(
         .finish();
     result["request_id"] = json!(request_id.0);
     result["conversation_id"] = json!(conversation_id.0);
+    if let Some(stop_reason) = stop_reason {
+        result["stop_reason"] = json!(stop_reason);
+    }
     Ok(result)
 }
 

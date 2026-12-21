@@ -88,40 +88,43 @@ impl AppCore {
         #[cfg(not(unix))]
         let _ = (context, request);
         #[cfg(unix)]
-        if binding.adapter() == model_runtime::ModelAdapterKind::Qwen4Native {
-            return self.count_native_skill_tokens(text, (binding, context), request);
+        match binding.provider() {
+            model_runtime::InferenceProviderKind::GlimmerWorker => {
+                let cancel = request
+                    .1
+                    .map(ChatActivityLease::worker_cancellation)
+                    .unwrap_or_default();
+                return self.glimmer_count(
+                    binding,
+                    (context, 2),
+                    &skill_count_prompt(text),
+                    &[],
+                    &cancel,
+                );
+            }
+            _ if binding.adapter() == model_runtime::ModelAdapterKind::Qwen4Native => {
+                return self.count_qwen4_skill_tokens(text, (binding, context), request);
+            }
+            _ => {}
         }
         self.exact_generated_text_tokens(binding, text)
     }
 
     #[cfg(unix)]
-    fn count_native_skill_tokens(
+    fn count_qwen4_skill_tokens(
         &self,
         text: &str,
         (binding, context): (&GenerationBinding, u32),
         (id, activity, conversation): SkillTokenScope<'_>,
     ) -> Result<u64, AppCoreError> {
-        use model_runtime::{
-            PromptRenderRequest, ReasoningStrength,
-            qwen4::{Qwen4Chat, Qwen4Effort, Qwen4WorkerError},
-        };
+        use model_runtime::qwen4::{Qwen4Chat, Qwen4Effort, Qwen4WorkerError};
 
         let model = self.qwen4_model_for_binding(binding, context)?;
         let cache = crate::models::Qwen4CacheScope {
             conversation: conversation.id.clone(),
             project: conversation.project_id.clone(),
         };
-        let prompt = PromptRenderRequest {
-            messages: vec![PromptMessage::User {
-                content: vec![PromptContent::Text(text.to_owned())],
-            }],
-            tools: Vec::new(),
-            historical_tool_names: Vec::new(),
-            current_date: String::new(),
-            reasoning_strength: ReasoningStrength::Disabled,
-            add_generation_prompt: true,
-        };
-        let chat = Qwen4Chat::new(&prompt, Qwen4Effort::Off, &[])?;
+        let chat = Qwen4Chat::new(&skill_count_prompt(text), Qwen4Effort::Off, &[])?;
         // Count the framed text without prefill or retiring the conversation worker.
         // The full provider prompt is admitted separately before any prefill.
         match self.count_qwen4_chat(
@@ -139,6 +142,20 @@ impl AppCore {
             Err(AppCoreError::Qwen4Worker(Qwen4WorkerError::InvalidAdmission)) => Ok(u64::MAX),
             Err(other) => Err(other),
         }
+    }
+}
+
+#[cfg(unix)]
+fn skill_count_prompt(text: &str) -> model_runtime::PromptRenderRequest {
+    model_runtime::PromptRenderRequest {
+        messages: vec![PromptMessage::User {
+            content: vec![PromptContent::Text(text.to_owned())],
+        }],
+        tools: Vec::new(),
+        historical_tool_names: Vec::new(),
+        current_date: String::new(),
+        reasoning_strength: model_runtime::ReasoningStrength::Disabled,
+        add_generation_prompt: true,
     }
 }
 

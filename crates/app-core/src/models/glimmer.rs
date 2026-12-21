@@ -224,16 +224,15 @@ impl AppCore {
     pub(crate) fn glimmer_count(
         &self,
         binding: &GenerationBinding,
-        context: u32,
+        (context, output): (u32, u32),
         prompt: &PromptRenderRequest,
         images: &[Vec<u8>],
-        output: u32,
+        cancel: &DownloadCancellation,
     ) -> Result<u64, AppCoreError> {
         let model = self.model_for_binding(binding)?;
         let chat = GlimmerChat::new(prompt, images, output)?;
-        let cancel = DownloadCancellation::new();
-        let result = self.run_glimmer(model.key(), context, binding, &cancel, |worker| {
-            worker.count(&chat, &cancel)
+        let result = self.run_glimmer(model.key(), context, binding, cancel, |worker| {
+            worker.count(&chat, cancel)
         });
         match result {
             Err(AppCoreError::Qwen4Worker(Qwen4WorkerError::InvalidAdmission)) => Ok(u64::MAX),
