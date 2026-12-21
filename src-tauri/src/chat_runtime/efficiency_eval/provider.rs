@@ -18,9 +18,11 @@ pub(super) fn initialize(
     application: &Path,
     tokenizer: &Path,
     files: &[OsString],
+    glimmer: bool,
 ) -> EvalResult<(AppCore, Option<ModelSelection>)> {
     if !files.is_empty() {
-        let (core, selection) = initialize_qwen4(directory, application, tokenizer, files)?;
+        let (core, selection) =
+            initialize_packaged(directory, application, tokenizer, files, glimmer)?;
         return Ok((core, Some(selection)));
     }
     let models = std::env::var_os("ZETA_DEV_OLLAMA_MODELS")
@@ -80,11 +82,12 @@ fn initialize_ollama(directory: &Path, tokenizer: &Path, models: &OsStr) -> Eval
     }
 }
 
-fn initialize_qwen4(
+fn initialize_packaged(
     directory: &Path,
     application: &Path,
     tokenizer: &Path,
     files: &[OsString],
+    glimmer: bool,
 ) -> EvalResult<(AppCore, ModelSelection)> {
     let runtime = application
         .parent()
@@ -98,21 +101,39 @@ fn initialize_qwen4(
         application,
     )?;
     let core = crate::model_file_access::configure(core, application)?;
+    let id = if glimmer {
+        "meta-models/muse-glimmer-1.5-30b"
+    } else {
+        "qwen/qwen4-35b-a3b"
+    };
     let model = core
         .model_catalogue()
         .models()
         .iter()
-        .find(|model| model.key().id() == "qwen/qwen4-35b-a3b")
-        .ok_or("pinned Qwen4 catalogue entry missing")?;
-    let artifacts = model.required_artifacts().collect::<Vec<_>>();
+        .find(|model| model.key().id() == id)
+        .ok_or("pinned packaged model catalogue entry missing")?;
+    let artifacts = model
+        .required_artifacts()
+        .chain(
+            model
+                .companions()
+                .iter()
+                .filter(|item| {
+                    glimmer
+                        && files.len() == 3
+                        && item.kind() == model_runtime::CompanionKind::DraftModel
+                })
+                .map(model_runtime::CompanionArtifact::artifact),
+        )
+        .collect::<Vec<_>>();
     if artifacts.len() != files.len() {
-        return Err("Qwen4 fixture does not match the pinned catalogue".into());
+        return Err("fixture does not match the pinned catalogue".into());
     }
     for (artifact, file) in artifacts.into_iter().zip(files) {
         let path = fs::canonicalize(file)?;
         let bookmark =
             crate::model_file_access::bookmark_for_import(&path).map_err(|error| error.message)?;
-        eprintln!("Verifying Qwen4 fixture {}", artifact.key().id());
+        eprintln!("Verifying {id} fixture {}", artifact.key().id());
         core.register_catalogue_module_with_access(
             model.key(),
             artifact.key().id(),

@@ -9,16 +9,18 @@ mod switches;
 pub(crate) fn dispatch() -> Option<ExitCode> {
     let argument = std::env::args_os().nth(1);
     let switching = argument.as_deref() == Some(OsStr::new("--qualify-glimmer-switches"));
+    let soaking = argument.as_deref() == Some(OsStr::new("--qualify-glimmer-soak"));
     let acquiring = argument.as_deref() == Some(OsStr::new("--qualify-glimmer-acquisition"));
     if !switching
+        && !soaking
         && !acquiring
         && argument.as_deref() != Some(OsStr::new("--qualify-glimmer-staging"))
     {
         return None;
     }
     #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
-    let result = match if switching {
-        switches::execute()
+    let result = match if switching || soaking {
+        switches::execute(soaking)
     } else if acquiring {
         acquisition::execute()
     } else {

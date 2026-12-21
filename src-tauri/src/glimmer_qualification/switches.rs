@@ -26,7 +26,7 @@ struct FixtureModel {
     provider: InferenceProviderKind,
 }
 
-pub(super) fn execute() -> Result<(), Box<dyn Error>> {
+pub(super) fn execute(soak: bool) -> Result<(), Box<dyn Error>> {
     let fixtures = std::env::current_dir()?
         .join("tmp/glm002-switch-fixtures")
         .canonicalize()?;
@@ -64,6 +64,12 @@ pub(super) fn execute() -> Result<(), Box<dyn Error>> {
         InferenceProviderKind::Ollama,
     )?;
     let project = core.create_project("Glimmer switching fixture", NOW)?;
+    if soak {
+        let result = run_soak(&core, &tokenizer, &project.id, [&glimmer, &qwen4, &qwen38]);
+        let shutdown = core.shutdown();
+        result?;
+        return Ok(shutdown?);
+    }
     let chat = core.create_project_conversation(&project.id, NOW)?;
     core.set_conversation_model(&chat.id, &glimmer.selection)?;
     let baseline = reply(&core, &chat.id, &glimmer, "glm002-switch-baseline", "maple")?;
@@ -89,6 +95,67 @@ pub(super) fn execute() -> Result<(), Box<dyn Error>> {
         "{}",
         json!({"case":"glm002-switches", "outcome":"passed", "successful":4,
                            "missingFileRejected":4, "activeCancellation":4})
+    );
+    Ok(())
+}
+
+fn run_soak(
+    core: &AppCore,
+    executable: &Path,
+    project: &ipc_types::ProjectId,
+    [glimmer, qwen4, qwen38]: [&FixtureModel; 3],
+) -> Result<(), Box<dyn Error>> {
+    let start = Instant::now();
+    let mut cycle = 0;
+    println!("{}", json!({"case":"glm004-soak-start", "seconds":1800}));
+    while start.elapsed() < Duration::from_mins(30) {
+        let chat = core.create_project_conversation(project, NOW)?;
+        core.set_conversation_model(&chat.id, &glimmer.selection)?;
+        let marker = format!("soak-{cycle}");
+        reply(
+            core,
+            &chat.id,
+            glimmer,
+            &format!("{marker}-initial"),
+            "maple",
+        )?;
+        let mut previous = glimmer;
+        for (position, (target, word)) in [
+            (qwen4, "birch"),
+            (glimmer, "alder"),
+            (qwen38, "willow"),
+            (glimmer, "cedar"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let label = format!("{marker}-{position}");
+            cancelled_switch(
+                core,
+                executable,
+                &chat.id,
+                target,
+                &format!("{label}-cancel"),
+            )?;
+            assert_selection(core, &chat.id, &previous.selection)?;
+            if !attempt_switch(core, executable, &chat.id, &target.selection, &label)? {
+                return Err("soak did not switch to the intended provider".into());
+            }
+            assert_selection(core, &chat.id, &target.selection)?;
+            reply(core, &chat.id, target, &label, word)?;
+            println!(
+                "{}",
+                json!({"case":label,"target":target.selection.model_id,
+                "cancelledSwitchRetainedSelection":true,"elapsedSeconds":start.elapsed().as_secs_f64()})
+            );
+            previous = target;
+        }
+        cycle += 1;
+    }
+    println!(
+        "{}",
+        json!({"case":"glm004-soak", "outcome":"passed", "cycles":cycle,
+        "elapsedSeconds":start.elapsed().as_secs_f64()})
     );
     Ok(())
 }

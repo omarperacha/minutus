@@ -29,6 +29,9 @@ pub const CONTEXT_TOKENS: u32 = 32_768;
 pub const OUTPUT_TOKENS: u32 = 4_096;
 const MAX_REQUEST: usize = 40 * 1024 * 1024;
 const MAX_RESPONSE: usize = 256 * 1024;
+// The worker sends no generation frames while it prefills the admitted prompt.
+const PREFILL_TIMEOUT: Duration = Duration::from_mins(10);
+const STREAM_IDLE_TIMEOUT: Duration = Duration::from_mins(2);
 
 fn frame(
     process: &mut Qwen4Worker,
@@ -160,8 +163,9 @@ impl GlimmerWorker {
     ) -> Result<GlimmerDraftUsage, Failure> {
         self.request("chat", chat, cancel)?;
         let mut decoder = stream::Decoder::default();
+        let mut response_timeout = PREFILL_TIMEOUT;
         loop {
-            let response = frame(&mut self.process, cancel, Duration::from_mins(2))?;
+            let response = frame(&mut self.process, cancel, response_timeout)?;
             if response["end"] == true {
                 return decoder.finish(&chat.tools, emit);
             }
@@ -169,6 +173,7 @@ impl GlimmerWorker {
                 response.get("chunk").ok_or(Failure::InvalidResponse)?,
                 &mut emit,
             )?;
+            response_timeout = STREAM_IDLE_TIMEOUT;
         }
     }
 

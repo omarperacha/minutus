@@ -212,7 +212,12 @@ pub(super) fn execute_prepared_chat_tool(
         mut activity,
     } = prepared;
     #[cfg(debug_assertions)]
-    if let Some(error) = crate::chat_runtime::evaluation_tool_denial(app, &call.name) {
+    if let Some(error) = crate::chat_runtime::evaluation_tool_denial(
+        app,
+        &conversation.id,
+        &call.name,
+        call.arguments.get("path"),
+    ) {
         activity.status = TaskActivityStatus::Failed;
         return ChatToolExchange {
             request: request.clone(),

@@ -1,18 +1,69 @@
-//! Additional deny-only scope for the isolated debug evaluator. This cannot
-//! approve a tool, create a wallet, allow network RPC or mint production authority.
-use ipc_types::IpcError;
+//! Additional tool scope for the isolated debug evaluator. Passing this scope
+//! leaves every production permission and operation gate in force.
+use ipc_types::{ConversationId, IpcError, IpcErrorCode};
+use serde_json::Value;
+use std::sync::Mutex;
 use tauri::Manager as _;
 
 pub(super) struct RestrictedTools {
     workspace_fixture: bool,
+    current_case: Mutex<Option<(ConversationId, FixtureScope)>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum FixtureScope {
+    ComputeReport,
+    FailFirstSummaryRead,
 }
 impl RestrictedTools {
     pub(super) const fn new(workspace_fixture: bool) -> Self {
-        Self { workspace_fixture }
+        Self {
+            workspace_fixture,
+            current_case: Mutex::new(None),
+        }
+    }
+
+    pub(super) fn begin_fixture(
+        &self,
+        chat: &ConversationId,
+        fixture: Option<FixtureScope>,
+    ) -> Result<(), &'static str> {
+        *self
+            .current_case
+            .lock()
+            .map_err(|_| "evaluation scope is unavailable")? =
+            fixture.map(|scope| (chat.clone(), scope));
+        Ok(())
     }
 }
-pub(crate) fn tool_denial(app: &tauri::AppHandle, name: &str) -> Option<IpcError> {
+pub(crate) fn tool_denial(
+    app: &tauri::AppHandle,
+    conversation: &ConversationId,
+    name: &str,
+    path: Option<&Value>,
+) -> Option<IpcError> {
     let scope = app.try_state::<RestrictedTools>()?;
+    if scope.workspace_fixture
+        && let Ok(mut fixture) = scope.current_case.lock()
+        && let Some((chat, kind)) = fixture.as_ref()
+        && chat == conversation
+    {
+        match kind {
+            FixtureScope::ComputeReport if name == "computation.run" => return None,
+            FixtureScope::FailFirstSummaryRead
+                if name == "filesystem.read_text"
+                    && path.and_then(Value::as_str) == Some("summary.txt") =>
+            {
+                *fixture = None;
+                return Some(IpcError {
+                    code: IpcErrorCode::Internal,
+                    message: "The fixture summary is temporarily unavailable".to_owned(),
+                    retryable: true,
+                });
+            }
+            _ => {}
+        }
+    }
     let wallet_absent = app
         .try_state::<crate::wallet_lifecycle::WalletControl>()
         .is_some_and(|wallet| wallet.public_state().is_ok_and(|state| no_wallet(&state)));

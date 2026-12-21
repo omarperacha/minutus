@@ -3,6 +3,8 @@
 //! This debug-only composition entry point creates a new private store and has
 //! no webview or IPC surface. It does not replace admission, tools or inference.
 
+mod history;
+mod images;
 mod provider;
 mod recording;
 mod tool_scope;
@@ -20,9 +22,13 @@ use crate::{
 type EvalResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
 pub(crate) fn run() -> EvalResult<()> {
+    let glimmer = std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new("--glimmer-usability-eval"));
     let args: Vec<_> = std::env::args_os().skip(2).collect();
     let (suite_path, directory, files) = match args.as_slice() {
-        [suite, run, files @ ..] if files.is_empty() || files.len() == 4 => (suite, run, files),
+        [suite, run, files @ ..] if glimmer && matches!(files.len(), 2 | 3) => (suite, run, files),
+        [suite, run, files @ ..] if !glimmer && (files.is_empty() || files.len() == 4) => (suite, run, files),
+        _ if glimmer => return Err("usage: --glimmer-usability-eval SUITE_JSON NEW_RUN_DIRECTORY TARGET PROJECTOR [DRAFT]".into()),
         _ => return Err("usage: --qwen-efficiency-eval SUITE_JSON NEW_RUN_DIRECTORY [SHARD_1 SHARD_2 SHARD_3 PROJECTOR]".into()),
     };
     let suite_path = fs::canonicalize(suite_path)?;
@@ -36,9 +42,10 @@ pub(crate) fn run() -> EvalResult<()> {
         .parent()
         .ok_or("executable has no parent")?
         .join("zeta-tokenizer");
-    let (core, selection) = provider::initialize(&directory, &application, &executable, files)?;
+    let (core, selection) =
+        provider::initialize(&directory, &application, &executable, files, glimmer)?;
     let core = Arc::new(core);
-    core.create_project("Qwen efficiency evaluation", &trials::timestamp()?)?;
+    core.create_project("Local model evaluation", &trials::timestamp()?)?;
     fs::copy(&suite_path, directory.join("suite.json"))?;
     let control = Arc::new(ChatGenerationControl::new());
     let shutdown_core = Arc::clone(&core);

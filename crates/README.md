@@ -255,6 +255,8 @@ gives it verified read-only descriptors over an anonymous socket, with no
 worker listener. The exact worker admission counts text tokens and image
 positions and enforces the remaining output budget. The host decodes complete
 structured tool calls before they reach the existing tool admission path.
+The first generation frame allows up to ten minutes for prefill. Each later
+frame has a two-minute idle deadline. Both waits remain cancellable.
 
 The catalogue requires the target and its projector. On the 32 GiB Staging
 profile, installing the matching optional draft makes it eligible on the

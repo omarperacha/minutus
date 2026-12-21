@@ -461,11 +461,18 @@ fn main() -> ExitCode {
         };
     }
     #[cfg(debug_assertions)]
-    if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("--qwen-efficiency-eval")) {
+    if std::env::args_os()
+        .nth(1)
+        .as_deref()
+        .is_some_and(|argument| {
+            argument == OsStr::new("--qwen-efficiency-eval")
+                || argument == OsStr::new("--glimmer-usability-eval")
+        })
+    {
         return match chat_runtime::run_efficiency_eval() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("Qwen evaluation failed: {error}");
+                eprintln!("Local model evaluation failed: {error}");
                 ExitCode::FAILURE
             }
         };

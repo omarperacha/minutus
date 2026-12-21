@@ -11,9 +11,13 @@ use std::{
 use app_core::AppCore;
 use ipc_types::{ChatRequest, ConversationId, ModelSelection, RequestId, ValidateIpc};
 use serde_json::{Value, json};
-use tauri::Listener;
+use tauri::{Listener, Manager};
 
-use super::{EvalResult, recording::Recording};
+use super::{
+    EvalResult, images,
+    recording::Recording,
+    tool_scope::{FixtureScope, RestrictedTools},
+};
 use crate::app_state::{CHAT_GENERATION_EVENT, ChatGenerationControl};
 use crate::chat_runtime::generation::ChatGenerationSettings;
 
@@ -65,6 +69,9 @@ impl Suite {
         }
         for case in &cases {
             case_settings(case)?;
+            images::validate(case)?;
+            super::history::validate(case)?;
+            fixture_scope(case)?;
             if value["fixture_only"] == true && case["workspace_fixture"].as_str().is_none() {
                 return Err("local fixture cases require an isolated workspace fixture".into());
             }
@@ -83,6 +90,14 @@ impl Suite {
             }
             if case.get("read_only_followup").is_some() && case.get("workspace_fixture").is_none() {
                 return Err("a read-only follow-up requires an isolated workspace fixture".into());
+            }
+            if let Some(mode) = case.get("workspace_read_only")
+                && (!mode.is_boolean() || case["workspace_fixture"].as_str().is_none())
+            {
+                return Err(
+                    "workspace_read_only requires a boolean and an isolated workspace fixture"
+                        .into(),
+                );
             }
             if case.get("followups").is_some_and(|value| {
                 value.as_array().is_none_or(|items| {
@@ -116,6 +131,9 @@ pub(super) fn run(
     suite: &Suite,
     selection: Option<&ModelSelection>,
 ) -> EvalResult<()> {
+    if suite.cases.iter().any(uses_release_summary_fixture) {
+        install_release_summary_fixture(core, &suite.fixture_directory)?;
+    }
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -135,30 +153,39 @@ pub(super) fn run(
             if let Some(model) = selection {
                 core.set_conversation_model(&conversation.id, model)?;
             }
-            let asset_ids = match case["image"].as_str() {
-                Some(path) => vec![
-                    core.import_image(
-                        &fs::read(suite.fixture_directory.join(path))?,
-                        &timestamp()?,
-                    )?
-                    .id,
-                ],
-                None => Vec::new(),
-            };
-            for (phase, prompt) in case_prompts(case)? {
+            app.state::<RestrictedTools>()
+                .begin_fixture(&conversation.id, fixture_scope(case)?)?;
+            super::history::seed(core, &conversation.id, &suite.fixture_directory, case)?;
+            let asset_ids = images::initial(core, &suite.fixture_directory, case)?;
+            for (index, (phase, prompt)) in case_prompts(case)?.into_iter().enumerate() {
+                if index == 1
+                    && let Some(path) = case["replacement_image"].as_str()
+                {
+                    let mut updated = core
+                        .conversation(&conversation.id)?
+                        .ok_or("fixture chat is missing")?;
+                    images::replace(
+                        core,
+                        &suite.fixture_directory,
+                        &mut updated,
+                        &asset_ids,
+                        path,
+                    )?;
+                }
                 if phase == "read_only_continuation" {
                     super::workspace::downgrade_to_read_only(core, &conversation.project_id)?;
                 }
+                let turn_assets = match phase {
+                    "initial" => asset_ids.clone(),
+                    "continuation" => images::followup(core, &suite.fixture_directory, case)?,
+                    _ => Vec::new(),
+                };
                 let started_at = timestamp()?;
                 ChatRequest {
                     project_id: conversation.project_id.clone(),
                     conversation_id: Some(conversation.id.clone()),
                     text: prompt.to_owned(),
-                    asset_ids: if phase == "initial" {
-                        asset_ids.clone()
-                    } else {
-                        Vec::new()
-                    },
+                    asset_ids: turn_assets.clone(),
                     model_selection: None,
                     skill_selection: None,
                     context_tokens: settings.context_tokens,
@@ -170,11 +197,7 @@ pub(super) fn run(
                 let conversation = core.append_user_message(
                     &conversation.id,
                     prompt.to_owned(),
-                    if phase == "initial" {
-                        asset_ids.clone()
-                    } else {
-                        Vec::new()
-                    },
+                    turn_assets,
                     &timestamp()?,
                 )?;
                 let row = trial(
@@ -184,7 +207,7 @@ pub(super) fn run(
                     executable,
                     conversation,
                     suite.timeout_seconds,
-                    settings,
+                    (settings, uses_release_summary_fixture(case)),
                 )?;
                 let completed = row["terminal"]["type"] == "final";
                 let row = json!({"schema_version": 1, "case": case["id"], "block": block,
@@ -193,7 +216,10 @@ pub(super) fn run(
                     "measurement": row});
                 writeln!(output, "{row}")?;
                 output.flush()?;
-                eprintln!("Qwen evaluation: block {block}, {} / {phase}", case["id"]);
+                eprintln!(
+                    "Local model evaluation: block {block}, {} / {phase}",
+                    case["id"]
+                );
                 if !completed {
                     break;
                 }
@@ -227,6 +253,46 @@ fn case_settings(case: &Value) -> EvalResult<ChatGenerationSettings> {
     })
 }
 
+fn uses_release_summary_fixture(case: &Value) -> bool {
+    case["id"] == "A09" && case["workspace_fixture"] == "A09" && case["workspace_read_only"] == true
+}
+
+fn install_release_summary_fixture(core: &AppCore, directory: &Path) -> EvalResult<()> {
+    let directory = directory.canonicalize()?;
+    let root = directory.join("release-summary").canonicalize()?;
+    if root.parent() != Some(directory.as_path()) {
+        return Err("the release-summary fixture must live inside the evaluation directory".into());
+    }
+    let preview = core
+        .stage_skill_folder(&root)
+        .map_err(|error| error.message)?;
+    if preview.details.name != "release-summary"
+        || preview.details.has_scripts
+        || preview.replaces.is_some()
+    {
+        return Err("expected a new, instructions-only release-summary fixture".into());
+    }
+    core.confirm_skill_install(&preview.review_id, false)
+        .map_err(|error| error.message)?;
+    Ok(())
+}
+
+fn fixture_scope(case: &Value) -> EvalResult<Option<FixtureScope>> {
+    let Some(scope) = case.get("fixture_scope") else {
+        return Ok(None);
+    };
+    if case["workspace_fixture"].as_str().is_none() {
+        return Err("the specialised test scope requires a disposable workspace".into());
+    }
+    match (case["id"].as_str(), scope.as_str()) {
+        (Some("A03"), Some("compute_report")) => Ok(Some(FixtureScope::ComputeReport)),
+        (Some("A05"), Some("fail_first_summary_read")) if case["workspace_read_only"] == true => {
+            Ok(Some(FixtureScope::FailFirstSummaryRead))
+        }
+        _ => Err("unrecognised specialised test scope".into()),
+    }
+}
+
 fn case_prompts(case: &Value) -> EvalResult<Vec<(&'static str, &str)>> {
     let mut prompts = vec![("initial", case["prompt"].as_str().ok_or("prompt missing")?)];
     if let Some(followup) = case["followup"].as_str() {
@@ -255,6 +321,9 @@ fn conversation_for_case(
     if let Some(relative) = case["workspace_fixture"].as_str() {
         let project = core.create_project("Isolated trajectory fixture", &timestamp()?)?;
         super::workspace::install(core, &project.id, fixtures, relative, destination)?;
+        if case["workspace_read_only"] == true {
+            super::workspace::downgrade_to_read_only(core, &project.id)?;
+        }
         Ok(core.create_project_conversation(&project.id, &timestamp()?)?)
     } else {
         Ok(core.create_conversation(&timestamp()?)?)
@@ -268,13 +337,31 @@ fn trial(
     executable: &Path,
     conversation: ipc_types::Conversation,
     timeout_seconds: u64,
-    settings: ChatGenerationSettings,
+    (settings, use_fixture_skill): (ChatGenerationSettings, bool),
 ) -> EvalResult<Value> {
     let request_id = RequestId(uuid::Uuid::now_v7().to_string());
     let conversation_id: ConversationId = conversation.id.clone();
     let cancellation = control
         .begin(request_id.clone(), core.begin_chat_activity()?)
         .map_err(|error| format!("evaluation admission failed: {error:?}"))?;
+    let skill = if use_fixture_skill {
+        let prompt = super::super::generation::latest_user_text(&conversation).unwrap_or_default();
+        core.skill_requested_in_message(prompt)
+            .and_then(|selection| {
+                selection
+                    .map(|selection| core.activate_skill(selection, &cancellation))
+                    .transpose()
+            })
+    } else {
+        Ok(None)
+    };
+    let active_skill = match skill {
+        Ok(skill) => skill,
+        Err(error) => {
+            control.finish(&request_id);
+            return Err(error.message.into());
+        }
+    };
     let recording = Arc::new(Mutex::new(Recording::new()));
     let listener_recording = Arc::clone(&recording);
     let listener = app.listen(CHAT_GENERATION_EVENT, move |event| {
@@ -305,7 +392,7 @@ fn trial(
         cancellation,
         None,
         settings,
-        None,
+        active_skill,
     );
     let _ = finished.send(());
     let _ = watchdog.join();
