@@ -25,8 +25,9 @@ On signed Apple Silicon builds, Glimmer 1.5 setup downloads missing required
 modules and retains already verified files. You can also import the official
 INT4 target and matching projector individually. Allow about 16.16 GiB for
 the required files. Add the optional 1.75 GiB DFlash-2 draft in Settings under
-**Manage modules**. The verified draft activates automatically on the
-qualified 32 GiB profile.
+**Manage modules**. The verified draft activates automatically with at
+least 32 GiB of unified memory. Real-weight testing ran in signed Staging
+on an M1 Pro with 32 GiB.
 
 Glimmer supports a 32,768-token context, up to 4,096 output tokens per round,
 and up to four static images in a prompt, within the context and attachment

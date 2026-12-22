@@ -15,12 +15,6 @@ pub struct GlimmerPrompt {
 }
 
 impl GlimmerPrompt {
-    /// Prepares a host-only standalone request without conversation residency.
-    #[must_use]
-    pub fn isolated(request: PromptRenderRequest) -> Self {
-        Self::new(request, None, None)
-    }
-
     pub(crate) fn new(
         request: PromptRenderRequest,
         activity: Option<&Arc<ChatActivityLease>>,

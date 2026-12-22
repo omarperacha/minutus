@@ -38,8 +38,10 @@ checks the sealed app's Glimmer catalogue before reporting success.
 ### Glimmer 1.5 release notes
 
 Signed Apple Silicon builds offer the official Muse Glimmer 1.5 30B INT4
-profile for text, reasoning, images and structured tools. The qualified 32 GiB
-profile can automatically use an installed DFlash-2 draft. Glimmer reuses
+profile for text, reasoning, images and structured tools. Real-weight
+qualification ran in signed Staging on an M1 Pro with 32 GiB, including
+automatic activation of the installed DFlash-2 draft. The local release
+package passed worker launch and catalogue checks. Glimmer reuses
 eligible prefixes in the same chat. The target and projector are downloaded
 or imported separately from the app. Glimmer 1.0 is retired and chat history
 remains readable. See [model setup and limits](usage.md).

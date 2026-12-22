@@ -72,7 +72,7 @@ impl Suite {
             case_settings(case)?;
             images::validate(case)?;
             super::history::validate(case)?;
-            fixture_scope(case)?;
+            validate_fixture_behaviors(case, value["fixture_only"] == true)?;
             if value["fixture_only"] == true && case["workspace_fixture"].as_str().is_none() {
                 return Err("local fixture cases require an isolated workspace fixture".into());
             }
@@ -98,18 +98,6 @@ impl Suite {
                 return Err(
                     "workspace_read_only requires a boolean and an isolated workspace fixture"
                         .into(),
-                );
-            }
-            if case.get("stop_after_write_receipt").is_some()
-                && !(value["fixture_only"] == true
-                    && case["id"] == "A08"
-                    && case["workspace_fixture"] == "A08"
-                    && case["workspace_read_only"] != true
-                    && case["followup"].as_str().is_some()
-                    && case["stop_after_write_receipt"] == true)
-            {
-                return Err(
-                    "the write-receipt stop requires writable fixture A08 with a follow-up".into(),
                 );
             }
             if case.get("followups").is_some_and(|value| {
@@ -272,7 +260,7 @@ fn case_settings(case: &Value) -> EvalResult<ChatGenerationSettings> {
 }
 
 fn uses_release_summary_fixture(case: &Value) -> bool {
-    case["id"] == "A09" && case["workspace_fixture"] == "A09" && case["workspace_read_only"] == true
+    case["fixture_skill"] == "release-summary"
 }
 
 fn install_release_summary_fixture(core: &AppCore, directory: &Path) -> EvalResult<()> {
@@ -299,16 +287,40 @@ fn fixture_scope(case: &Value) -> EvalResult<Option<FixtureScope>> {
     let Some(scope) = case.get("fixture_scope") else {
         return Ok(None);
     };
-    if case["workspace_fixture"].as_str().is_none() {
-        return Err("the specialised test scope requires a disposable workspace".into());
-    }
-    match (case["id"].as_str(), scope.as_str()) {
-        (Some("A03"), Some("compute_report")) => Ok(Some(FixtureScope::ComputeReport)),
-        (Some("A05"), Some("fail_first_summary_read")) if case["workspace_read_only"] == true => {
+    match scope.as_str() {
+        Some("compute_report") => Ok(Some(FixtureScope::ComputeReport)),
+        Some("fail_first_summary_read") if case["workspace_read_only"] == true => {
             Ok(Some(FixtureScope::FailFirstSummaryRead))
         }
         _ => Err("unrecognised specialised test scope".into()),
     }
+}
+
+fn validate_fixture_behaviors(case: &Value, fixture_only: bool) -> EvalResult<()> {
+    let disposable = fixture_only && case["workspace_fixture"].as_str().is_some();
+    if fixture_scope(case)?.is_some() && !disposable {
+        return Err("the specialised test scope requires a disposable workspace".into());
+    }
+    if case.get("stop_after_write_receipt").is_some()
+        && !(disposable
+            && case["workspace_read_only"] != true
+            && case["followup"].as_str().is_some()
+            && case["stop_after_write_receipt"] == true)
+    {
+        return Err(
+            "the write-receipt stop requires a writable workspace fixture and a follow-up".into(),
+        );
+    }
+    if case.get("fixture_skill").is_some()
+        && !(disposable
+            && uses_release_summary_fixture(case)
+            && case["workspace_read_only"] == true)
+    {
+        return Err(
+            "the instructions-only fixture skill requires a read-only workspace fixture".into(),
+        );
+    }
+    Ok(())
 }
 
 fn case_prompts(case: &Value) -> EvalResult<Vec<(&'static str, &str)>> {
@@ -432,6 +444,43 @@ fn trial(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fixture_behaviors_depend_on_scope_and_permissions_instead_of_case_names() -> EvalResult<()> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("suite.json");
+        let mut suite = json!({"schema_version":1,"fixture_only":true,"repeats":1,
+        "timeout_seconds":300,"cases":[
+            {"id":"one","prompt":"OK","workspace_fixture":"data","fixture_scope":"compute_report"},
+            {"id":"two","prompt":"OK","workspace_fixture":"data","fixture_scope":"fail_first_summary_read","workspace_read_only":true},
+            {"id":"three","prompt":"OK","workspace_fixture":"data","stop_after_write_receipt":true,"followup":"Continue"},
+            {"id":"four","prompt":"OK","workspace_fixture":"data","fixture_skill":"release-summary","workspace_read_only":true}
+        ]});
+        fs::write(&path, serde_json::to_vec(&suite)?)?;
+        let parsed = Suite::read(&path)?;
+        assert!(matches!(
+            fixture_scope(&parsed.cases[0])?,
+            Some(FixtureScope::ComputeReport)
+        ));
+        assert!(uses_release_summary_fixture(&parsed.cases[3]));
+        for (index, key, invalid) in [
+            (0, "workspace_fixture", Value::Null),
+            (1, "workspace_read_only", json!(false)),
+            (2, "workspace_read_only", json!(true)),
+            (2, "followup", Value::Null),
+            (3, "fixture_skill", json!("arbitrary-skill")),
+        ] {
+            let previous = std::mem::replace(&mut suite["cases"][index][key], invalid);
+            fs::write(&path, serde_json::to_vec(&suite)?)?;
+            assert!(Suite::read(&path).is_err());
+            suite["cases"][index][key] = previous;
+        }
+        suite["fixture_only"] = json!(false);
+        suite["synthetic_only"] = json!(true);
+        fs::write(&path, serde_json::to_vec(&suite)?)?;
+        assert!(Suite::read(&path).is_err());
+        Ok(())
+    }
 
     #[test]
     fn suite_requires_explicit_input_scope_and_bounded_execution() -> EvalResult<()> {
