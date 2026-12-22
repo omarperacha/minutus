@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 use super::*;
 
 fn valid_document() -> Result<Value, serde_json::Error> {
-    serde_json::from_str(include_str!("../../catalogue/glimmer-staging.json"))
+    serde_json::from_str(include_str!("../../catalogue/glimmer.json"))
 }
 
 fn parse_value(value: &Value) -> Result<ModelCatalogue, CatalogueError> {
@@ -22,7 +22,7 @@ fn catalogue_retires_glimmer_v1_and_staging_uses_the_pinned_successor() -> Resul
             .iter()
             .all(|model| model.key().id() != "meta-models/muse-glimmer-30b")
     );
-    catalogue.add_glimmer_staging()?;
+    catalogue.add_glimmer_release()?;
     let model = catalogue.models().last().ok_or("missing Glimmer 1.5")?;
     assert_eq!(model.key().id(), "meta-models/muse-glimmer-1.5-30b");
     assert_eq!(

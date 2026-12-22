@@ -141,8 +141,7 @@ fn schema_upgrade_preserves_existing_releases_and_refuses_downgrade() -> Result<
 fn malformed_multipart_membership_and_provenance_fail_closed() -> Result<(), Box<dyn Error>> {
     let valid = document()?;
     let valid_release = &valid["models"][2];
-    let glimmer: Value =
-        serde_json::from_str(include_str!("../../../catalogue/glimmer-staging.json"))?;
+    let glimmer: Value = serde_json::from_str(include_str!("../../../catalogue/glimmer.json"))?;
     let shards = valid_release["multipart"]["additionalShards"]
         .as_array()
         .ok_or("missing shards")?;

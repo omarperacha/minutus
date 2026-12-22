@@ -16,6 +16,8 @@ BROKER="$CONTENTS/MacOS/zeta-computation-broker"
 WHISPER_HELPER="$CONTENTS/MacOS/zeta-whisper-helper"
 QWEN4_WORKER="$CONTENTS/MacOS/minutus-qwen4-worker"
 QWEN4_RUNTIME="$CONTENTS/Resources/qwen4-runtime"
+GLIMMER_WORKER="$CONTENTS/MacOS/minutus-glimmer-worker"
+GLIMMER_RUNTIME="$CONTENTS/Resources/glimmer-runtime"
 XPC_SERVICE="$CONTENTS/XPCServices/com.flowzed.zeta.computation-service.xpc"
 SERVICE_EXECUTABLE="$XPC_SERVICE/Contents/MacOS/zeta-computation-service"
 RUNNER="$XPC_SERVICE/Contents/MacOS/zeta-computation-runner"
@@ -42,6 +44,8 @@ for required in \
   "$QWEN4_RUNTIME/LICENSE.llama.cpp" \
   "$QWEN4_RUNTIME/LICENSE.nlohmann-json" \
   "$QWEN4_RUNTIME/NOTICE" \
+  "$GLIMMER_WORKER" \
+  "$GLIMMER_RUNTIME/worker.signed.sha256" \
   "$BROKER" \
   "$SERVICE_EXECUTABLE" \
   "$RUNNER" \
@@ -102,26 +106,25 @@ if [ "$(printf '%s' "$QWEN4_ENTITLEMENTS" | awk -F'<key>' '{ count += NF - 1 } E
   exit 1
 fi
 
-GLIMMER_WORKER="$CONTENTS/MacOS/minutus-glimmer-worker"
-GLIMMER_RUNTIME="$CONTENTS/Resources/glimmer-runtime"
-if [ -e "$GLIMMER_WORKER" ] || [ -d "$GLIMMER_RUNTIME" ]; then
-  cmp "$REPOSITORY_ROOT/src-tauri/glimmer-runtime/runtime.lock.json" "$GLIMMER_RUNTIME/runtime.lock.json"
-  cmp "$REPOSITORY_ROOT/src-tauri/glimmer-runtime/LICENSE.llama.cpp" "$GLIMMER_RUNTIME/LICENSE.llama.cpp"
-  read -r GLIMMER_DIGEST GLIMMER_PATH < "$GLIMMER_RUNTIME/worker.signed.sha256"
-  if [ "$GLIMMER_PATH" != "MacOS/minutus-glimmer-worker" ] ||     [ "$GLIMMER_DIGEST" != "$(shasum -a 256 "$GLIMMER_WORKER" | awk '{print $1}')" ]; then
-    echo "The Glimmer worker differs from its sealed digest." >&2
-    exit 1
-  fi
-  codesign --display --verbose=4 "$GLIMMER_WORKER" 2>&1 | grep -q '^Identifier=com.flowzed.minutus.glimmer-worker$'
-  GLIMMER_ENTITLEMENTS=$(codesign --display --entitlements :- "$GLIMMER_WORKER" 2>/dev/null)
-  for entitlement in com.apple.security.app-sandbox com.apple.security.inherit; do
-    printf '%s' "$GLIMMER_ENTITLEMENTS" | grep -q "$entitlement"
-  done
-  if [ "$(printf '%s' "$GLIMMER_ENTITLEMENTS" | awk -F'<key>' '{ count += NF - 1 } END { print count }')" -ne 2 ]; then
-    echo "The Glimmer worker entitlement set differs from reviewed policy." >&2
-    exit 1
-  fi
+for input in "$REPOSITORY_ROOT"/src-tauri/glimmer-runtime/*; do
+  cmp "$input" "$GLIMMER_RUNTIME/${input##*/}"
+done
+read -r GLIMMER_DIGEST GLIMMER_PATH < "$GLIMMER_RUNTIME/worker.signed.sha256"
+if [ "$GLIMMER_PATH" != "MacOS/minutus-glimmer-worker" ] || \
+  [ "$GLIMMER_DIGEST" != "$(shasum -a 256 "$GLIMMER_WORKER" | awk '{print $1}')" ]; then
+  echo "The Glimmer worker differs from its sealed digest." >&2
+  exit 1
 fi
+codesign --display --verbose=4 "$GLIMMER_WORKER" 2>&1 | grep -q '^Identifier=com.flowzed.minutus.glimmer-worker$'
+codesign --display --entitlements :- "$GLIMMER_WORKER" 2>/dev/null | python3 -c '
+import plistlib
+import sys
+
+entitlements = plistlib.loads(sys.stdin.buffer.read())
+expected = {"com.apple.security.app-sandbox", "com.apple.security.inherit"}
+if set(entitlements) != expected or any(value is not True for value in entitlements.values()):
+    sys.exit("The Glimmer worker differs from the reviewed sandbox inheritance policy.")
+'
 
 if [ -e "$CONTENTS/MacOS/zeta-computation-runner" ]; then
   echo "The unsafe raw computation child is still present in the app executable directory." >&2

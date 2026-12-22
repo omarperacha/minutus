@@ -581,7 +581,7 @@ fn glimmer_setup_keeps_imported_weights_and_downloads_only_the_required_projecto
     let mut app =
         AppCore::initialize_with_ollama(&root, service, &absent, Some(root.join("ollama-models")))?;
     let mut document: Value = serde_json::from_str(include_str!(
-        "../../../../../model-runtime/catalogue/glimmer-staging.json"
+        "../../../../../model-runtime/catalogue/glimmer.json"
     ))?;
     let target_bytes = b"GGUF target";
     let projector_bytes = b"GGUF image projector";

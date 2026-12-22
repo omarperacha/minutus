@@ -31,6 +31,18 @@ directory. The CycloneDX supplement records the signed arm64 Qwen4 worker hash,
 archive and protocol pins, and the statically linked libraries with their
 bundled licences. Include those entries in the full release SBOM alongside the
 other native runtimes and the locked Rust and JavaScript dependencies.
+The package inspection also records the Glimmer worker hash, engine pin and
+transport version. The source build uses CMake and Ninja for that worker and
+checks the sealed app's Glimmer catalogue before reporting success.
+
+### Glimmer 1.5 release notes
+
+Signed Apple Silicon builds offer the official Muse Glimmer 1.5 30B INT4
+profile for text, reasoning, images and structured tools. The qualified 32 GiB
+profile can automatically use an installed DFlash-2 draft. Glimmer reuses
+eligible prefixes in the same chat. The target and projector are downloaded
+or imported separately from the app. Glimmer 1.0 is retired and chat history
+remains readable. See [model setup and limits](usage.md).
 
 The repository contains the public Minisign verification key. Choosing
 **Check for updates** uses the manual

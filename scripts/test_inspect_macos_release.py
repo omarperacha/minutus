@@ -6,12 +6,31 @@ import tempfile
 import unittest
 
 from inspect_macos_release import (
-    QWEN4_WORKER, ROOT, digest, qwen4_sbom, safe_files, verify_dmg_volume,
+    GLIMMER_WORKER, QWEN4_WORKER, ROOT, digest, glimmer_runtime, qwen4_sbom, safe_files, verify_dmg_volume,
     verify_manifest,
 )
 
 
 class PackageInspectionTests(unittest.TestCase):
+    def test_glimmer_requires_reviewed_notices_and_signed_worker_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            contents = Path(directory)
+            runtime = contents / 'Resources/glimmer-runtime'
+            shutil.copytree(ROOT / 'src-tauri/glimmer-runtime', runtime)
+            worker = contents / GLIMMER_WORKER
+            worker.parent.mkdir()
+            worker.write_bytes(b'fixture worker')
+            receipt = runtime / 'worker.signed.sha256'
+            receipt.write_text(f'{digest(worker)}  {GLIMMER_WORKER}\n')
+
+            self.assertEqual(glimmer_runtime(contents, False)['sha256'], digest(worker))
+            worker.write_bytes(b'changed fixture worker')
+            with self.assertRaisesRegex(ValueError, 'sealed digest'):
+                glimmer_runtime(contents, False)
+            (runtime / 'NOTICE').unlink()
+            with self.assertRaisesRegex(ValueError, 'NOTICE'):
+                glimmer_runtime(contents, True)
+
     def test_rejects_weights_by_suffix_and_gguf_magic(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

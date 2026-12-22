@@ -1,4 +1,4 @@
-//! Staging-only Glimmer worker composition, verified files, and residency.
+//! Glimmer worker composition, verified files, and residency.
 use std::{
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
@@ -80,16 +80,16 @@ pub(crate) struct GlimmerPass<'a> {
 }
 
 impl AppCore {
-    /// Enables the signed Staging Glimmer worker and its separate catalogue release.
+    /// Enables the signed Glimmer worker and its separate catalogue release.
     ///
     /// # Errors
     /// Returns a catalogue validation or duplicate identity error.
-    pub fn with_glimmer_staging(
+    pub fn with_glimmer_worker(
         mut self,
         worker: PinnedQwen4Worker,
         memory_bytes: u64,
     ) -> Result<Self, AppCoreError> {
-        self.model_catalogue.add_glimmer_staging()?;
+        self.model_catalogue.add_glimmer_release()?;
         self.glimmer = Some(GlimmerService {
             worker,
             memory_bytes,

@@ -1,4 +1,4 @@
-"""Build and stage the pinned Glimmer qualification worker for Minutus Staging."""
+"""Build and stage the pinned Glimmer worker for signed Minutus bundles."""
 
 import json
 import os
@@ -17,8 +17,11 @@ SOURCES = ROOT / "scripts/glimmer"
 
 def stage(application: Path) -> None:
     if (platform.system(), platform.machine()) != ("Darwin", "arm64"):
-        raise ValueError("Glimmer Staging requires Apple Silicon")
+        raise ValueError("The Glimmer worker requires Apple Silicon")
     pins = json.loads(LOCK.read_text())
+    for relative, expected in pins["patches"].items():
+        if digest(ROOT / relative) != expected:
+            raise ValueError(f"Glimmer patch differs from its pin: {relative}")
     archive = fetch(pins["archive_url"], CACHE / f"glimmer-llama-{pins['archive_sha256']}.tar.gz",
                     pins["archive_sha256"])
     sources = [SOURCES / "CMakeLists.txt", SOURCES / "worker.cpp", LOCK]
@@ -32,10 +35,8 @@ def stage(application: Path) -> None:
             attempt = Path(scratch)
             source = extract(archive, attempt / "source")
             env = dict(os.environ, GLIMMER_LLAMA_SOURCE=str(source), GIT_CEILING_DIRECTORIES=str(attempt))
-            for relative, expected in pins["patches"].items():
+            for relative in pins["patches"]:
                 patch = ROOT / relative
-                if digest(patch) != expected:
-                    raise ValueError(f"Glimmer patch differs from its pin: {relative}")
                 run("git", "-C", source, "apply", "--whitespace=error", patch, env=env)
             build = attempt / "build"
             run("cmake", "-S", SOURCES, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",

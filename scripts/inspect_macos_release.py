@@ -19,12 +19,14 @@ MODEL_MAGICS = {b'GGUF', b'ggml', b'ggmf', b'ggjt'}
 REQUIRED_ARM64 = (
     'MacOS/zeta-desktop', 'MacOS/zeta-tokenizer', 'MacOS/zeta-whisper-helper',
     'MacOS/minutus-qwen4-worker',
+    'MacOS/minutus-glimmer-worker',
     'MacOS/zeta-computation-broker',
     'Resources/ollama-runtime/ollama', 'Resources/ollama-runtime/llama-server',
     'Resources/ollama-runtime/qwen-accel/ollama',
     'Resources/ollama-runtime/qwen-accel/llama-server',
 )
 QWEN4_WORKER = 'MacOS/minutus-qwen4-worker'
+GLIMMER_WORKER = 'MacOS/minutus-glimmer-worker'
 
 
 def capture(*command):
@@ -130,6 +132,23 @@ def qwen4_sbom(contents, version, source_commit, verify_unsigned):
     }
 
 
+def glimmer_runtime(contents, verify_unsigned):
+    source = ROOT / 'src-tauri/glimmer-runtime'
+    bundled = contents / 'Resources/glimmer-runtime'
+    for item in sorted(source.iterdir()):
+        packaged = bundled / item.name
+        if packaged.is_symlink() or not packaged.is_file() or packaged.read_bytes() != item.read_bytes():
+            raise ValueError(f'Bundled Glimmer runtime input differs from repository: {item.name}')
+    lock_file = bundled / 'runtime.lock.json'
+    lock = json.loads(lock_file.read_text())
+    checksum = digest(contents / GLIMMER_WORKER)
+    if not verify_unsigned and (bundled / 'worker.signed.sha256').read_text() != (
+            f'{checksum}  {GLIMMER_WORKER}\n'):
+        raise ValueError('Bundled Glimmer worker differs from its sealed digest')
+    return dict(path=GLIMMER_WORKER, sha256=checksum, commit=lock['commit'],
+                protocol=lock['protocol'], runtime_lock_sha256=digest(lock_file))
+
+
 def verify_dmg_volume(volume, application):
     """Check the installer layout and byte identity against the inspected app."""
     entries = {path.name for path in volume.iterdir()}
@@ -183,6 +202,7 @@ def inspect(application, verify_unsigned=False):
         raise ValueError('Bundled application license differs from repository')
     source_commit = capture('git', '-C', str(ROOT), 'rev-parse', 'HEAD')
     worker_sbom = qwen4_sbom(contents, package['version'], source_commit, verify_unsigned)
+    glimmer = glimmer_runtime(contents, verify_unsigned)
     if verify_unsigned:
         verify_manifest(contents / 'Resources/ollama-runtime',
                         ROOT / 'src-tauri/ollama-runtime/payload.sha256')
@@ -240,9 +260,10 @@ def inspect(application, verify_unsigned=False):
             raise ValueError(f'Required executable lacks arm64: {name}')
     if by_path['MacOS/zeta-desktop']['architectures'] != ['arm64']:
         raise ValueError('Main application must be arm64-only')
-    qwen4 = by_path[QWEN4_WORKER]
-    if qwen4['architectures'] != ['arm64'] or qwen4['bundled_dependencies']:
-        raise ValueError('Qwen4 worker must be arm64-only with system dynamic libraries')
+    for path in (QWEN4_WORKER, GLIMMER_WORKER):
+        worker = by_path[path]
+        if worker['architectures'] != ['arm64'] or worker['bundled_dependencies']:
+            raise ValueError(f'{path} must be arm64-only with system dynamic libraries')
     if not verify_unsigned and (contents / 'MacOS/zeta-computation-runner').exists():
         raise ValueError('Raw computation runner remains beside the main app')
     return dict(schema='minutus-macos-package-v1', version=package['version'],
@@ -253,6 +274,7 @@ def inspect(application, verify_unsigned=False):
                 unsigned_payload_digests_verified=verify_unsigned,
                 distribution_signed=False, notarized=False, native_files=native,
                 qwen4_native_sbom=worker_sbom,
+                glimmer_native=glimmer,
                 file_count=len(files), bytes=sum(path.stat().st_size for path, _ in files),
                 files={str(path.relative_to(contents)): digest(path) for path, _ in files})
 

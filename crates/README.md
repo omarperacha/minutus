@@ -247,9 +247,9 @@ without changing provider residency. Conversation deletion cancels active
 work, retires any parked worker for that conversation, and prevents later
 passes from acquiring its cache scope.
 
-### Native Glimmer Staging worker
+### Native Glimmer worker
 
-The signed Apple Silicon Staging bundle also admits the pinned Glimmer 1.5
+The signed Apple Silicon release and Staging bundles admit the pinned Glimmer 1.5
 release. Its worker runs the upstream inference engine in process. The host
 gives it verified read-only descriptors over an anonymous socket, with no
 worker listener. The exact worker admission counts text tokens and image

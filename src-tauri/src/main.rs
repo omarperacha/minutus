@@ -460,6 +460,16 @@ fn main() -> ExitCode {
             }
         };
     }
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if std::env::args_os().nth(1).as_deref() == Some(OsStr::new("--qualify-glimmer-release")) {
+        return match native_glimmer::qualify_release() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("Glimmer release qualification failed: {error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     #[cfg(debug_assertions)]
     if std::env::args_os()
         .nth(1)

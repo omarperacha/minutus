@@ -56,12 +56,12 @@ impl ModelCatalogue {
         })
     }
 
-    /// Adds the separately gated Glimmer qualification release.
+    /// Adds the separately gated Glimmer release.
     ///
     /// # Errors
-    /// Rejects an invalid or duplicate qualification release.
-    pub fn add_glimmer_staging(&mut self) -> Result<(), CatalogueError> {
-        let catalogue = Self::parse_json(include_str!("../../catalogue/glimmer-staging.json"))?;
+    /// Rejects an invalid or duplicate release.
+    pub fn add_glimmer_release(&mut self) -> Result<(), CatalogueError> {
+        let catalogue = Self::parse_json(include_str!("../../catalogue/glimmer.json"))?;
         for model in catalogue.models {
             if self.model(model.key()).is_some() {
                 return Err(CatalogueError::DuplicateModel(model.key().clone()));

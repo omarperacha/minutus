@@ -1,0 +1,7 @@
+Minutus bundles a native Glimmer inference worker built from the llama.cpp
+revision and Minutus patches listed in runtime.lock.json. The corresponding
+upstream source archive is pinned there. The accompanying LICENSE files
+contain the notices for llama.cpp and bundled third-party source.
+
+Muse Glimmer 1.5 model files are acquired separately under the publisher's
+licence and usage policy for the catalogue revision.

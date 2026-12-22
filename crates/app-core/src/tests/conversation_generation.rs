@@ -286,7 +286,7 @@ fn inference_limits_are_product_bounded() -> Result<(), Box<dyn Error>> {
     let mut catalogue = bundled_catalogue()?;
     let qwen = &catalogue.models()[0];
     assert_eq!(product_output_tokens(qwen), 8_192);
-    catalogue.add_glimmer_staging()?;
+    catalogue.add_glimmer_release()?;
     let glimmer = catalogue.models().last().ok_or("missing Glimmer")?;
     assert_eq!(product_output_tokens(glimmer), 4_096);
     Ok(())

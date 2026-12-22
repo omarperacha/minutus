@@ -21,9 +21,19 @@ projector, for example. The module list shows **Imported · Verified** or
 large local file can take time without a download.
 
 Qwen3.8 and Glimmer 1.5 require their main GGUF and matching image projector.
-In Apple Silicon Staging, Glimmer 1.5 setup downloads missing required modules
-and retains already verified files. Add the optional draft later in Settings
-under **Manage modules** to enable faster generation on supported Macs.
+On signed Apple Silicon builds, Glimmer 1.5 setup downloads missing required
+modules and retains already verified files. You can also import the official
+INT4 target and matching projector individually. Allow about 16.16 GiB for
+the required files. Add the optional 1.75 GiB DFlash-2 draft in Settings under
+**Manage modules**. The verified draft activates automatically on the
+qualified 32 GiB profile.
+
+Glimmer supports a 32,768-token context, up to 4,096 output tokens per round,
+and up to four static images in a prompt, within the context and attachment
+limits. It runs offline after its required files have been verified.
+See the [pinned model files](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/tree/916bf4e6737f6e99751310a7d4c569f21da516aa),
+[licence](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/blob/916bf4e6737f6e99751310a7d4c569f21da516aa/LICENSE)
+and [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/blob/916bf4e6737f6e99751310a7d4c569f21da516aa/USAGE_POLICY.md).
 
 Muse Glimmer 1.0 has been retired. Existing chats stay readable. A chat using
 1.0 moves to 1.5 when the replacement is ready and shows an in-chat notice.

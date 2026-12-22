@@ -7,6 +7,7 @@ import tempfile
 import unittest
 import subprocess
 from unittest.mock import ANY, call, patch
+import glimmer_worker
 
 SPEC = importlib.util.spec_from_file_location(
     "stage_macos_app", Path(__file__).with_name("stage-macos-app.py")
@@ -20,6 +21,7 @@ class StageMacosAppTests(unittest.TestCase):
         # Never inspect or clean real build artifacts in orchestration tests.
         self.maintenance = patch.object(staging, "maintain").start()
         self.python_toolchain = patch.object(staging, "python_toolchain", return_value=None).start()
+        self.stage_glimmer = patch.object(glimmer_worker, "stage").start()
         self.addCleanup(patch.stopall)
 
     def test_failed_process_inventory_cannot_authorise_bundle_replacement(self):
@@ -89,7 +91,9 @@ class StageMacosAppTests(unittest.TestCase):
             patch.object(staging, "environment", return_value={"ZETA_X402_DEBUG_BASE_URL": "http://localhost:5001"}),
             patch.object(staging.subprocess, "run") as run,
         ):
+            self.stage_glimmer.side_effect = lambda _: self.assertEqual(run.call_count, 4)
             staging.stage("A" * 40, profile, application)
+        self.stage_glimmer.assert_called_once_with(application)
         self.assertEqual(
             run.call_args_list,
             [
@@ -131,6 +135,7 @@ class StageMacosAppTests(unittest.TestCase):
             patch.object(staging.subprocess, "run") as run,
         ):
             staging.stage()
+        self.stage_glimmer.assert_called_once_with(staging.APPLICATION)
         commands = [entry.args[0] for entry in run.call_args_list]
         self.assertEqual(commands[4], ["sh", str(staging.REPOSITORY / "scripts/sign-macos-bundle.sh"), str(staging.APPLICATION), "-"])
         self.assertEqual(commands[5], ["sh", str(staging.REPOSITORY / "scripts/verify-macos-bundle.sh"), str(staging.APPLICATION)])
@@ -146,6 +151,7 @@ class StageMacosAppTests(unittest.TestCase):
             patch.object(staging.subprocess, "run") as run,
         ):
             staging.stage()
+        self.stage_glimmer.assert_called_once_with(staging.APPLICATION)
         stage_worker, *_, verify_worker = run.call_args_list
         self.assertEqual(stage_worker.args[0][2:7], ["--release", "--python", "/fixture/bin/python", "--poppler-bin", "/fixture/poppler"])
         stage_dir = stage_worker.kwargs["env"]["MINUTUS_PYTHON_WORKER_STAGE"]

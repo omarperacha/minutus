@@ -100,10 +100,10 @@ for every task or context size. Weights are installed separately from the app.
 | --- | --- | --- | --- |
 | **Qwen4 35B-A3B · GGUF (Q4_K_M)** | Recommended on Apple Silicon | Streaming text, separate reasoning, one static image per message and native structured tools | 31.21 GiB for three shards and the required Q8_0 projector. Use 32 GiB unified memory as the starting recommendation. |
 | **Qwen3.8 27B · GGUF (Q4_K_M + MTP)** | Recommended where the native Qwen4 runtime is unavailable | Text, reasoning, image understanding and native tool calls for workspace, computation and web workflows | About 16.5 GiB complete bundle; 30 GiB memory recommended |
-| **Muse Glimmer 1.5 30B · INT4 GGUF** | Apple Silicon Staging | Text, reasoning, image understanding and structured tool calls | About 16.16 GiB for the target and required projector. Staging qualification uses 32 GiB unified memory. |
+| **Muse Glimmer 1.5 30B · INT4 GGUF** | Signed Apple Silicon builds | Text, reasoning, image understanding and structured tool calls | About 16.16 GiB for the target and required projector, plus 1.75 GiB for the optional draft. Qualified on 32 GiB unified memory. |
 | **Whisper large-v3-turbo Q5_0** | Separate optional dictation model | Speech-to-text input for chat | About 547 MiB; installed independently |
 
-Chat profiles default to a 32,768-token context. The Glimmer 1.5 Staging
+Chat profiles default to a 32,768-token context. The Glimmer 1.5
 profile supports up to 32,768 context tokens and 4,096 output tokens per round.
 Qwen3.8 supports up to 262,144 context tokens and 8,192 output tokens. Qwen4 defaults to
 8,192 tokens at 32k and above, and 4,096 tokens at 16k.

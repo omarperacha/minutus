@@ -20,6 +20,8 @@ XPC_SERVICE="$XPC_DIRECTORY/com.flowzed.zeta.computation-service.xpc"
 BROKER="$CONTENTS/MacOS/zeta-computation-broker"
 WHISPER_HELPER="$CONTENTS/MacOS/zeta-whisper-helper"
 QWEN4_WORKER="$CONTENTS/MacOS/minutus-qwen4-worker"
+GLIMMER_WORKER="$CONTENTS/MacOS/minutus-glimmer-worker"
+GLIMMER_RESOURCES="$CONTENTS/Resources/glimmer-runtime"
 RAW_RUNNER="$CONTENTS/MacOS/zeta-computation-runner"
 SERVICE_RUNNER="$XPC_SERVICE/Contents/MacOS/zeta-computation-runner"
 SIGNED_MANIFEST="$CONTENTS/Resources/computation-service.sha256"
@@ -37,6 +39,11 @@ esac
 QWEN4_PROTOCOL=$(/usr/bin/plutil -extract protocol raw -o - "$CONTENTS/Resources/qwen4-runtime/runtime.lock.json")
 if ! QWEN4_WORKER_PROTOCOL=$("$QWEN4_WORKER" --protocol-version) || [ "$QWEN4_WORKER_PROTOCOL" != "$QWEN4_PROTOCOL" ]; then
   echo "The bundled Qwen4 worker protocol differs from the runtime lock. Rebuild the worker before signing." >&2
+  exit 1
+fi
+GLIMMER_PROTOCOL=$(/usr/bin/plutil -extract protocol raw -o - "$GLIMMER_RESOURCES/runtime.lock.json")
+if ! GLIMMER_WORKER_PROTOCOL=$("$GLIMMER_WORKER" --protocol-version) || [ "$GLIMMER_WORKER_PROTOCOL" != "$GLIMMER_PROTOCOL" ]; then
+  echo "The bundled Glimmer worker protocol differs from the runtime lock. Rebuild the worker before signing." >&2
   exit 1
 fi
 
@@ -93,18 +100,11 @@ sign_with_policy com.flowzed.zeta.whisper-helper \
   "$REPOSITORY_ROOT/src-tauri/WhisperHelper.entitlements.plist" "$WHISPER_HELPER"
 sign_with_policy com.flowzed.minutus.qwen4-worker \
   "$REPOSITORY_ROOT/src-tauri/Qwen4Worker.entitlements.plist" "$QWEN4_WORKER"
-GLIMMER_WORKER="$CONTENTS/MacOS/minutus-glimmer-worker"
-if [ -f "$GLIMMER_WORKER" ]; then
-  GLIMMER_RESOURCES="$CONTENTS/Resources/glimmer-runtime"
-  GLIMMER_PROTOCOL=$(/usr/bin/plutil -extract protocol raw -o - "$GLIMMER_RESOURCES/runtime.lock.json")
-  if [ "$("$GLIMMER_WORKER" --protocol-version)" != "$GLIMMER_PROTOCOL" ]; then
-    echo "The bundled Glimmer worker protocol differs from the runtime lock." >&2
-    exit 1
-  fi
-  sign_with_policy com.flowzed.minutus.glimmer-worker     "$REPOSITORY_ROOT/src-tauri/Qwen4Worker.entitlements.plist" "$GLIMMER_WORKER"
-  GLIMMER_SHA256=$(shasum -a 256 "$GLIMMER_WORKER" | awk '{print $1}')
-  printf '%s  %s\n' "$GLIMMER_SHA256" "MacOS/minutus-glimmer-worker" > "$GLIMMER_RESOURCES/worker.signed.sha256"
-fi
+sign_with_policy com.flowzed.minutus.glimmer-worker \
+  "$REPOSITORY_ROOT/src-tauri/Qwen4Worker.entitlements.plist" "$GLIMMER_WORKER"
+GLIMMER_SHA256=$(shasum -a 256 "$GLIMMER_WORKER" | awk '{print $1}')
+printf '%s  %s\n' "$GLIMMER_SHA256" "MacOS/minutus-glimmer-worker" > "$GLIMMER_RESOURCES/worker.signed.sha256"
+chmod 0644 "$GLIMMER_RESOURCES/worker.signed.sha256"
 sign_with_policy com.flowzed.zeta.computation-runner \
   "$REPOSITORY_ROOT/src-tauri/ComputationRunner.entitlements.plist" "$SERVICE_RUNNER"
 sign_with_policy com.flowzed.zeta.computation-service \

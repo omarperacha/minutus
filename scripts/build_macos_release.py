@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 from inspect_macos_release import ROOT, inspect
+from glimmer_worker import stage as stage_glimmer_worker
 
 OUTPUT = ROOT / 'target/aarch64-apple-darwin/release/bundle'
 APPLICATION = OUTPUT / 'macos/Minutus.app'
@@ -73,6 +74,7 @@ def main():
              distribution['identity'] if distribution else '-'], log)
         run([pnpm, 'tauri', 'build', '--config', 'src-tauri/tauri.evm-workers.conf.json', '--target', 'aarch64-apple-darwin',
              '--bundles', 'app', '--no-sign', '--ci', '--', '--locked'], log, env=environment)
+        stage_glimmer_worker(APPLICATION)
         unsigned = inspect(APPLICATION, verify_unsigned=True)
         (OUTPUT / 'unsigned-package.json').write_text(json.dumps(unsigned, indent=2) + '\n')
         # Existing signer owns XPC relocation and helper confinement. '-' is
@@ -88,6 +90,7 @@ def main():
                  '--require-worker'], log)
             run([str(APPLICATION / 'Contents/MacOS/zeta-desktop'), '--qualify-skill-python-release'], log)
         run(['sh', str(ROOT / 'scripts/verify-macos-bundle.sh'), str(APPLICATION)], log)
+        run([str(APPLICATION / 'Contents/MacOS/zeta-desktop'), '--qualify-glimmer-release'], log)
         run([str(APPLICATION / 'Contents/MacOS/zeta-desktop'), '--qualify-contract-release'], log)
         packaged = inspect(APPLICATION)
         packaged['unsigned_report_sha256'] = hashlib.sha256(
