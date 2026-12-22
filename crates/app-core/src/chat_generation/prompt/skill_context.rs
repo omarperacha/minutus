@@ -94,13 +94,18 @@ impl AppCore {
                     .1
                     .map(ChatActivityLease::worker_cancellation)
                     .unwrap_or_default();
-                return self.glimmer_count(
+                return match self.glimmer_count(
                     binding,
                     (context, 2),
                     &skill_count_prompt(text),
                     &[],
                     &cancel,
-                );
+                ) {
+                    Err(AppCoreError::ContextAdmission(
+                        agent_core::ContextAdmissionError::ContextLimitExceeded { .. },
+                    )) => Ok(u64::MAX),
+                    result => result,
+                };
             }
             _ if binding.adapter() == model_runtime::ModelAdapterKind::Qwen4Native => {
                 return self.count_qwen4_skill_tokens(text, (binding, context), request);

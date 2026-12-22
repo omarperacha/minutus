@@ -235,7 +235,16 @@ impl AppCore {
             worker.count(&chat, cancel)
         });
         match result {
-            Err(AppCoreError::Qwen4Worker(Qwen4WorkerError::InvalidAdmission)) => Ok(u64::MAX),
+            Err(AppCoreError::Qwen4Worker(Qwen4WorkerError::InvalidAdmission)) => {
+                let available_tokens = u64::from(context);
+                // The worker rejected the prompt plus its reserved output.
+                // Report the proven lower bound so prompt admission can compact.
+                Err(agent_core::ContextAdmissionError::ContextLimitExceeded {
+                    required_tokens: available_tokens + 1,
+                    available_tokens,
+                }
+                .into())
+            }
             result => result.map(|(count, _)| count),
         }
     }
