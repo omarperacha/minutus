@@ -1,4 +1,4 @@
-//! App-wide residency admission for the pinned native Qwen4 cohort.
+//! Shared native inference admission and the pinned Qwen4 backend.
 
 use std::{
     sync::{
@@ -20,18 +20,33 @@ use model_runtime::{
 use crate::{AppCore, AppCoreError, ChatActivityLease};
 
 mod resident;
-pub(crate) use resident::Qwen4CacheScope;
+use super::glimmer::GlimmerResident;
+pub(crate) use resident::NativeCacheScope;
 use resident::{Resident, WorkerInput};
 
-#[derive(Clone, Copy)]
-pub(crate) struct Qwen4Request<'a> {
-    pub id: &'a str,
-    pub activity: Option<&'a ChatActivityLease>,
-    pub cache: Option<&'a Qwen4CacheScope>,
+pub(super) enum NativeResident {
+    Qwen4(Resident),
+    Glimmer(GlimmerResident),
 }
 
-impl<'a> Qwen4Request<'a> {
-    const fn isolated(id: &'a str, activity: Option<&'a ChatActivityLease>) -> Self {
+impl NativeResident {
+    fn scope(&self) -> &NativeCacheScope {
+        match self {
+            Self::Qwen4(resident) => &resident.scope,
+            Self::Glimmer(resident) => &resident.scope,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct NativeChatRequest<'a> {
+    pub id: &'a str,
+    pub activity: Option<&'a ChatActivityLease>,
+    pub cache: Option<&'a NativeCacheScope>,
+}
+
+impl<'a> NativeChatRequest<'a> {
+    pub(crate) const fn isolated(id: &'a str, activity: Option<&'a ChatActivityLease>) -> Self {
         Self {
             id,
             activity,
@@ -51,7 +66,7 @@ pub(crate) struct Qwen4Service {
     executable: Option<PinnedQwen4Worker>,
     residency: RwLock<()>,
     active: Mutex<Option<ActiveRequest>>,
-    resident: Mutex<Option<Resident>>,
+    pub(super) resident: Mutex<Option<NativeResident>>,
     unconfirmed: AtomicBool,
 }
 
@@ -66,14 +81,14 @@ impl Qwen4Service {
         Ok(guard)
     }
 
-    pub(crate) fn glimmer_admission(
+    pub(super) fn native_admission(
         &self,
     ) -> Result<std::sync::RwLockWriteGuard<'_, ()>, AppCoreError> {
         let guard = self
             .residency
             .try_write()
             .map_err(|_| AppCoreError::ForegroundActivityBusy)?;
-        self.retire_resident()?;
+        self.require_confirmed_retirement()?;
         Ok(guard)
     }
 
@@ -94,14 +109,30 @@ impl Qwen4Service {
         })
     }
 
-    fn retire_resident(&self) -> Result<(), Qwen4WorkerError> {
+    pub(super) fn retire_glimmer(
+        &self,
+        worker: &mut model_runtime::glimmer_native::GlimmerWorker,
+    ) -> Result<(), Qwen4WorkerError> {
+        worker
+            .retire()
+            .inspect_err(|_| self.mark_unconfirmed_retirement())
+    }
+
+    pub(super) fn retire_native(&self, resident: NativeResident) -> Result<(), Qwen4WorkerError> {
+        match resident {
+            NativeResident::Qwen4(mut resident) => self.retire(&mut resident.worker),
+            NativeResident::Glimmer(mut resident) => self.retire_glimmer(&mut resident.worker),
+        }
+    }
+
+    pub(super) fn retire_resident(&self) -> Result<(), Qwen4WorkerError> {
         self.retire_resident_if(|_| true)?;
         self.require_confirmed_retirement()
     }
 
     fn retire_resident_if(
         &self,
-        matches: impl FnOnce(&Resident) -> bool,
+        matches: impl FnOnce(&NativeResident) -> bool,
     ) -> Result<(), Qwen4WorkerError> {
         // Keep this lock held until exit is confirmed. Concurrent legacy
         // readers must not load another cohort during native retirement.
@@ -110,20 +141,20 @@ impl Qwen4Service {
             .lock()
             .map_err(|_| Qwen4WorkerError::WorkerFailed)?;
         if resident.as_ref().is_some_and(matches)
-            && let Some(mut idle) = resident.take()
+            && let Some(idle) = resident.take()
         {
-            self.retire(&mut idle.worker)?;
+            self.retire_native(idle)?;
         }
         Ok(())
     }
 
-    fn activate(
+    pub(super) fn activate(
         &self,
-        request: Qwen4Request<'_>,
+        request: NativeChatRequest<'_>,
         cancel: &DownloadCancellation,
         cancellation: Option<&AtomicBool>,
         shutdown: &AtomicBool,
-        scope_exists: impl FnOnce(&Qwen4CacheScope) -> Result<bool, AppCoreError>,
+        scope_exists: impl FnOnce(&NativeCacheScope) -> Result<bool, AppCoreError>,
     ) -> Result<ActiveLease<'_>, AppCoreError> {
         let mut active = self
             .active
@@ -173,7 +204,7 @@ impl Qwen4Service {
         &self,
         id: &crate::ConversationId,
     ) -> Result<(), AppCoreError> {
-        self.retire_resident_if(|resident| resident.scope.conversation == *id)?;
+        self.retire_resident_if(|resident| resident.scope().conversation == *id)?;
         Ok(())
     }
 
@@ -206,7 +237,7 @@ impl Qwen4Service {
     }
 }
 
-struct ActiveLease<'a>(&'a Mutex<Option<ActiveRequest>>);
+pub(super) struct ActiveLease<'a>(&'a Mutex<Option<ActiveRequest>>);
 impl Drop for ActiveLease<'_> {
     fn drop(&mut self) {
         if let Ok(mut active) = self.0.lock() {
@@ -241,7 +272,7 @@ impl AppCore {
     ) -> Result<(), AppCoreError> {
         self.with_active_qwen4_worker(
             key,
-            Qwen4Request::isolated(request_id, Some(activity)),
+            NativeChatRequest::isolated(request_id, Some(activity)),
             None,
             Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
             |_, _| Ok(()),
@@ -269,7 +300,7 @@ impl AppCore {
     pub(crate) fn count_qwen4_chat(
         &self,
         key: &ModelKey,
-        request: Qwen4Request<'_>,
+        request: NativeChatRequest<'_>,
         chat: &Qwen4Chat<'_>,
         limits: (u32, u32),
         cancellation: Option<&AtomicBool>,
@@ -302,7 +333,7 @@ impl AppCore {
         validate_admission(tokens.len(), output_tokens)?;
         self.with_active_qwen4_worker(
             key,
-            Qwen4Request::isolated(generation_id, None),
+            NativeChatRequest::isolated(generation_id, None),
             None,
             Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
             |worker, cancel| worker.generate(tokens, output_tokens, cancel, emit),
@@ -324,7 +355,7 @@ impl AppCore {
     ) -> Result<Qwen4Finish, AppCoreError> {
         self.generate_qwen4_chat_for_activity(
             key,
-            Qwen4Request::isolated(generation_id, None),
+            NativeChatRequest::isolated(generation_id, None),
             chat,
             (QWEN4_CONTEXT_TOKENS, output_tokens),
             admit,
@@ -335,7 +366,7 @@ impl AppCore {
     pub(crate) fn generate_qwen4_chat_for_activity(
         &self,
         key: &ModelKey,
-        request: Qwen4Request<'_>,
+        request: NativeChatRequest<'_>,
         chat: &Qwen4Chat<'_>,
         limits: (u32, u32),
         admit: impl FnOnce(Qwen4Admission) -> bool,
@@ -359,7 +390,7 @@ impl AppCore {
     ) -> Result<u32, AppCoreError> {
         self.with_active_qwen4_worker(
             key,
-            Qwen4Request::isolated(request.0, Some(request.1)),
+            NativeChatRequest::isolated(request.0, Some(request.1)),
             None,
             Qwen4WorkerMode::OutputTokenizer,
             |worker, cancel| worker.count_output(text, cancel),
@@ -369,12 +400,12 @@ impl AppCore {
     fn with_active_qwen4_worker<T>(
         &self,
         key: &ModelKey,
-        request: Qwen4Request<'_>,
+        request: NativeChatRequest<'_>,
         cancellation: Option<&AtomicBool>,
         mode: Qwen4WorkerMode,
         run: impl FnOnce(&mut Qwen4Worker, &DownloadCancellation) -> Result<T, Qwen4WorkerError>,
     ) -> Result<T, AppCoreError> {
-        let Qwen4Request {
+        let NativeChatRequest {
             id: generation_id,
             activity,
             cache,
@@ -392,12 +423,7 @@ impl AppCore {
         if cancel.is_cancelled() || cancellation.is_some_and(|flag| flag.load(Ordering::Acquire)) {
             return Err(Qwen4WorkerError::Cancelled.into());
         }
-        let _residency = self
-            .qwen4
-            .residency
-            .try_write()
-            .map_err(|_| AppCoreError::ForegroundActivityBusy)?;
-        self.qwen4.require_confirmed_retirement()?;
+        let _residency = self.qwen4.native_admission()?;
         if generation_id.is_empty() || generation_id.len() > 128 {
             return Err(Qwen4WorkerError::InvalidAdmission.into());
         }

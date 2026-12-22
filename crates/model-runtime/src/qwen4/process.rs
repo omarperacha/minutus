@@ -45,6 +45,14 @@ pub struct RegisteredModelFile {
 }
 
 impl RegisteredModelFile {
+    /// Reopens the same verified revision at its current registered path.
+    ///
+    /// # Errors
+    /// Rejects missing or changed file revisions.
+    pub fn reopen(&self, path: &Path) -> Result<Self, crate::ExternalModelError> {
+        open_registered_file(path, self.bytes, &self.modified_nanos, &self.identity)
+    }
+
     /// Whether two verified descriptors are bound to the same on-disk revision.
     #[must_use]
     pub fn same_revision(&self, other: &Self) -> bool {
@@ -565,7 +573,11 @@ impl Qwen4Worker {
     /// Whether the owned process is still alive and ready for another request.
     #[must_use]
     pub fn is_running(&mut self) -> bool {
-        self.ready && matches!(self.child.try_wait(), Ok(None))
+        self.ready && self.is_alive()
+    }
+
+    pub(crate) fn is_alive(&mut self) -> bool {
+        matches!(self.child.try_wait(), Ok(None))
     }
 
     fn wait_until(&mut self, deadline: Instant) -> Result<bool, Failure> {

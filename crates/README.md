@@ -263,9 +263,19 @@ native worker before full prompt admission.
 The catalogue requires the target and its projector. On the 32 GiB Staging
 profile, installing the matching optional draft makes it eligible on the
 next request. Native draft usage records proposed and accepted counts in
-the opt-in diagnostics log. The host tears down the worker after each
-operation and holds the shared native residency guard through exit. Prefix
-reuse and release catalogue retirement remain separate qualification work.
+the opt-in diagnostics log.
+
+Glimmer shares Qwen4's exclusive provider admission, verified worker
+retirement and conversation deletion boundary. One live slot can stay
+resident for the same project, conversation, worker, context and verified
+target, projector and draft revisions. Count-only admission leaves evaluated
+prompt state untouched. Generation may reuse the native token prefix when
+the ordered digests of the image bytes match the previous pass. An image
+change requests full prefill. Protocol 2 carries the explicit per-pass cache
+decision. The native worker retains one live slot and keeps whole-prompt disk
+and RAM caches disabled. The engine can fall back to full prefill when the
+rendered prefix or a usable checkpoint is unavailable. Unscoped requests
+retire their worker after use.
 
 ### Speech model boundary
 

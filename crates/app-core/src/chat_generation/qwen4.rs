@@ -12,14 +12,14 @@ use super::{
     GenerationBinding, GenerationEvent, InferenceError, ModelSelection, PromptPreparationTiming,
     PromptRenderRequest,
 };
-use crate::models::{Qwen4CacheScope, Qwen4Request};
+use crate::models::{NativeCacheScope, NativeChatRequest};
 
 /// The structured prompt and its host-verified native admission.
 pub struct Qwen4Prompt {
     request: PromptRenderRequest,
     admitted: OnceLock<Admission>,
     activity: Option<Arc<ChatActivityLease>>,
-    cache: Option<Qwen4CacheScope>,
+    cache: Option<NativeCacheScope>,
     effort: Qwen4Effort,
 }
 
@@ -38,10 +38,7 @@ impl Qwen4Prompt {
     }
 
     pub(crate) fn for_conversation(mut self, conversation: &crate::Conversation) -> Self {
-        self.cache = Some(Qwen4CacheScope {
-            conversation: conversation.id.clone(),
-            project: conversation.project_id.clone(),
-        });
+        self.cache = Some(NativeCacheScope::for_conversation(conversation));
         self
     }
 
@@ -93,7 +90,7 @@ impl AppCore {
         let occupied = self
             .count_qwen4_chat(
                 model.key(),
-                Qwen4Request {
+                NativeChatRequest {
                     id: generation_id,
                     activity: prompt.activity.as_deref(),
                     cache: prompt.cache.as_ref(),
@@ -173,7 +170,7 @@ impl AppCore {
         let mut prefill_end = None;
         let finish = self.generate_qwen4_chat_for_activity(
             model.key(),
-            Qwen4Request {
+            NativeChatRequest {
                 id: generation_id,
                 activity: activity.as_deref(),
                 cache: cache.as_ref(),

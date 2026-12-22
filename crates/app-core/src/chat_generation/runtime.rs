@@ -332,10 +332,8 @@ impl AppCore {
         match prompt {
             #[cfg(unix)]
             PreparedChatPrompt::Glimmer15(prompt) => self.glimmer_generate(
-                generation_id,
-                binding,
-                (context_tokens, output_tokens),
-                &prompt,
+                prompt.pass(generation_id, binding, (context_tokens, output_tokens)),
+                &prompt.request,
                 &images,
                 emit,
             ),

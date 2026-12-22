@@ -204,7 +204,9 @@ fn prepare_summary_prompt(
 ) -> Result<crate::PreparedChatPrompt, AppCoreError> {
     #[cfg(unix)]
     if profile.binding().provider() == model_runtime::InferenceProviderKind::GlimmerWorker {
-        return Ok(crate::PreparedChatPrompt::Glimmer15(prompt));
+        return Ok(crate::PreparedChatPrompt::Glimmer15(
+            crate::GlimmerPrompt::new(prompt, scope.activity, None),
+        ));
     }
     Ok(match profile.binding().adapter() {
         ModelAdapterKind::GlimmerAtem => crate::PreparedChatPrompt::Local {

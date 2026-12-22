@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::{
     PromptContent, PromptMessage, PromptRenderRequest, ReasoningStrength,
@@ -13,6 +14,7 @@ pub struct GlimmerChat {
     pub(super) request: Value,
     pub(super) tools: BTreeSet<String>,
     pub(super) limit: u32,
+    pub(super) images: Vec<[u8; 32]>,
 }
 
 impl GlimmerChat {
@@ -99,6 +101,10 @@ impl GlimmerChat {
             }),
             tools: prompt.tools.iter().map(|tool| tool.name.clone()).collect(),
             limit,
+            images: images
+                .iter()
+                .map(|image| Sha256::digest(image).into())
+                .collect(),
         })
     }
 }

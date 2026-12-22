@@ -183,7 +183,7 @@ void serve(server_routes &routes, uint32_t capacity) {
             || (operation != "count" && operation != "chat")) {
             throw std::runtime_error("invalid Glimmer admission");
         }
-        chat["cache_prompt"] = false;
+        chat["cache_prompt"] = operation == "chat" && request.at("reuse_prefix").get<bool>();
         chat["stream"] = true;
         chat["stream_options"] = {{"include_usage", true}};
         chat["n"] = 1;
@@ -223,7 +223,7 @@ void serve(server_routes &routes, uint32_t capacity) {
 int main(int argc, char **argv) {
     try {
         if (argc == 2 && std::string_view(argv[1]) == "--protocol-version") {
-            std::puts("1");
+            std::puts("2");
             return 0;
         }
         if (argc != 3 && argc != 4) {
@@ -270,6 +270,8 @@ int main(int argc, char **argv) {
         params.image_max_tokens = 4096;
         params.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_ENABLED;
         params.ctx_shift = false;
+        // Retain only the live slot. Never save whole prompts in the server's RAM cache.
+        params.cache_ram_mib = 0;
         if (draft) {
             params.speculative.types = {COMMON_SPECULATIVE_TYPE_DRAFT_DFLASH2};
             params.speculative.draft.mparams.path = files.path(2);
@@ -286,7 +288,7 @@ int main(int argc, char **argv) {
         routes.init_routes();
         std::thread evaluation([&engine] { engine.start_loop(); });
         try {
-            emit({{"ready", context}, {"draft", draft}});
+            emit({{"ready", context}, {"draft", draft}, {"protocol", 2}});
             serve(routes, context);
         } catch (...) {
             engine.terminate();

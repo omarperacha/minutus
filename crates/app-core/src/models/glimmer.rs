@@ -1,17 +1,82 @@
 //! Staging-only Glimmer worker composition, verified files, and residency.
-use std::{fs::File, path::Path, sync::atomic::Ordering};
+use std::{
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use model_runtime::{
     DownloadCancellation, GenerationBinding, GenerationEvent, ModelArtifact, ModelManifest,
     glimmer_native::{self, GlimmerChat, GlimmerWorker},
-    qwen4::{PinnedQwen4Worker, Qwen4WorkerError},
+    qwen4::{PinnedQwen4Worker, Qwen4WorkerError, RegisteredModelFile, open_registered_file},
 };
 
-use crate::{AppCore, AppCoreError, CompanionKind, ModelKey, PromptRenderRequest};
+use crate::{AppCore, AppCoreError, ChatActivityLease, CompanionKind, PromptRenderRequest};
+
+use super::qwen4::{NativeCacheScope, NativeChatRequest, NativeResident};
 
 pub(crate) struct GlimmerService {
     worker: PinnedQwen4Worker,
     memory_bytes: u64,
+}
+
+impl GlimmerService {
+    fn binding(
+        &self,
+        model: &ModelManifest,
+        context: u32,
+        draft: Option<&ModelArtifact>,
+    ) -> Result<GenerationBinding, AppCoreError> {
+        if !(4096..=glimmer_native::CONTEXT_TOKENS).contains(&context)
+            || model.key().id() != glimmer_native::MODEL_ID
+            || model.backend_compatibility_version() != glimmer_native::REVISION
+        {
+            return Err(AppCoreError::InvalidInferenceLimits);
+        }
+        Ok(GenerationBinding::glimmer_native(
+            model,
+            self.worker.sha256(),
+            context,
+            draft.map(ModelArtifact::sha256),
+        ))
+    }
+}
+
+pub(super) struct GlimmerResident {
+    pub(super) worker: GlimmerWorker,
+    pub(super) scope: NativeCacheScope,
+    binding: GenerationBinding,
+    files: Vec<RegisteredModelFile>,
+    draft_enabled: bool,
+    cancellation: DownloadCancellation,
+}
+
+impl GlimmerResident {
+    fn matches(&mut self, pass: GlimmerPass<'_>, files: &[RegisteredModelFile]) -> bool {
+        pass.request.cache == Some(&self.scope)
+            && self.binding == *pass.binding
+            && !self.cancellation.is_cancelled()
+            && self.files.len() == files.len()
+            && self
+                .files
+                .iter()
+                .zip(files)
+                .all(|(old, new)| old.same_revision(new))
+            && self.worker.is_running()
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GlimmerOperation {
+    Startup,
+    Count,
+    Generate,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct GlimmerPass<'a> {
+    pub request: NativeChatRequest<'a>,
+    pub limits: (u32, u32),
+    pub binding: &'a GenerationBinding,
 }
 
 impl AppCore {
@@ -37,20 +102,9 @@ impl AppCore {
         model: &ModelManifest,
         context: u32,
     ) -> Result<GenerationBinding, AppCoreError> {
-        if !(4096..=glimmer_native::CONTEXT_TOKENS).contains(&context)
-            || model.key().id() != glimmer_native::MODEL_ID
-            || model.backend_compatibility_version() != glimmer_native::REVISION
-        {
-            return Err(AppCoreError::InvalidInferenceLimits);
-        }
         let native = self.glimmer.as_ref().ok_or(Qwen4WorkerError::Unavailable)?;
         let draft = self.glimmer_draft(model, native);
-        Ok(GenerationBinding::glimmer_native(
-            model,
-            native.worker.sha256(),
-            context,
-            draft.map(ModelArtifact::sha256),
-        ))
+        native.binding(model, context, draft)
     }
 
     fn glimmer_draft<'a>(
@@ -105,8 +159,9 @@ impl AppCore {
         &self,
         model: &ModelManifest,
         artifact: &ModelArtifact,
+        previous: Option<&RegisteredModelFile>,
         cancel: &DownloadCancellation,
-    ) -> Result<File, AppCoreError> {
+    ) -> Result<RegisteredModelFile, AppCoreError> {
         let model_id = model.artifact().key().to_string();
         let path = if let Some(registration) = self.external_registration(model)? {
             let file = registration
@@ -122,11 +177,11 @@ impl AppCore {
                 return Err(AppCoreError::InstalledModelInvalid);
             }
             if let Some(identity) = file.file_identity.as_deref() {
-                return Ok(model_runtime::open_verified_model_file(
+                return Ok(open_registered_file(
                     Path::new(&file.path),
                     file.bytes,
                     &file.modified_nanos,
-                    Some(identity),
+                    identity,
                 )?);
             }
             file.path.clone()
@@ -139,73 +194,208 @@ impl AppCore {
                 .ok_or(AppCoreError::InstalledModelNotFound)?
                 .local_path
         };
-        Ok(model_runtime::verify_external_model_descriptor(
-            artifact,
-            Path::new(&path),
-            |_| {},
-            cancel,
-        )?
-        .0)
+        let path = Path::new(&path);
+        if let Some(previous) = previous
+            && let Ok(file) = previous.reopen(path)
+        {
+            return Ok(file);
+        }
+        let (_, receipt) =
+            model_runtime::verify_external_model_descriptor(artifact, path, |_| {}, cancel)?;
+        Ok(open_registered_file(
+            &receipt.path,
+            artifact.installed_bytes(),
+            &receipt.modified_nanos,
+            receipt
+                .file_identity
+                .as_deref()
+                .ok_or(AppCoreError::InstalledModelInvalid)?,
+        )?)
     }
 
-    fn run_glimmer<T>(
+    fn glimmer_files(
         &self,
-        key: &ModelKey,
-        context: u32,
-        binding: &GenerationBinding,
+        model: &ModelManifest,
+        draft: Option<&ModelArtifact>,
+        prior: Option<&GlimmerResident>,
         cancel: &DownloadCancellation,
-        run: impl FnOnce(&mut GlimmerWorker) -> Result<T, Qwen4WorkerError>,
-    ) -> Result<(T, bool), AppCoreError> {
-        let _residency = self.qwen4.glimmer_admission()?;
-        if self.shutdown_started.load(Ordering::Acquire) {
-            return Err(Qwen4WorkerError::Cancelled.into());
-        }
-        let model = self
-            .model_catalogue
-            .model(key)
-            .ok_or(AppCoreError::CatalogueModelNotFound)?;
-        if &self.glimmer_binding(model, context)? != binding {
-            return Err(AppCoreError::InstalledModelInvalid);
-        }
-        let native = self.glimmer.as_ref().ok_or(Qwen4WorkerError::Unavailable)?;
+    ) -> Result<Vec<RegisteredModelFile>, AppCoreError> {
         let vision = model
             .multimodal_profile()
             .and_then(|profile| profile.projector_artifact_id())
             .and_then(|id| model.companion(id))
             .ok_or(AppCoreError::VisionProjectorNotInstalled)?;
-        let primary = self.open_glimmer_artifact(model, model.artifact(), cancel)?;
-        let projector = self.open_glimmer_artifact(model, vision.artifact(), cancel)?;
-        let draft = self
-            .glimmer_draft(model, native)
-            .map(|artifact| self.open_glimmer_artifact(model, artifact, cancel))
-            .transpose()?;
+        [model.artifact(), vision.artifact()]
+            .into_iter()
+            .chain(draft)
+            .enumerate()
+            .map(|(index, artifact)| {
+                let previous = prior.and_then(|resident| resident.files.get(index));
+                self.open_glimmer_artifact(model, artifact, previous, cancel)
+            })
+            .collect()
+    }
+
+    fn start_glimmer_worker(
+        &self,
+        native: &GlimmerService,
+        files: &[RegisteredModelFile],
+        context: u32,
+        cancel: &DownloadCancellation,
+    ) -> Result<(GlimmerWorker, bool), AppCoreError> {
         self.model_runtime.unload_model()?;
         self.ollama_shutdown.stop_for_model_change()?;
-        let files = [&primary, &projector]
-            .into_iter()
-            .chain(draft.iter())
-            .collect::<Vec<_>>();
-        let mut draft_enabled = draft.is_some();
-        let started = match GlimmerWorker::start(&native.worker, &files, context, cancel) {
+        let draft = files.len() == 3;
+        let started = match GlimmerWorker::start(&native.worker, files, context, cancel) {
             Err(Qwen4WorkerError::WorkerFailed | Qwen4WorkerError::InvalidResponse)
-                if draft_enabled && !cancel.is_cancelled() =>
+                if draft && !cancel.is_cancelled() =>
             {
                 // The failed child has already been reaped. Both paths share
                 // the exact target vocabulary, template and projector.
-                draft_enabled = false;
-                GlimmerWorker::start(&native.worker, &[&primary, &projector], context, cancel)
+                GlimmerWorker::start(&native.worker, &files[..2], context, cancel)
+                    .map(|worker| (worker, false))
             }
-            result => result,
+            result => result.map(|worker| (worker, draft)),
         };
-        let mut worker = started.inspect_err(|error| {
+        Ok(started.inspect_err(|error| {
             if *error == Qwen4WorkerError::UnconfirmedRetirement {
                 self.qwen4.mark_unconfirmed_retirement();
             }
-        })?;
-        let result = run(&mut worker);
-        worker
-            .retire()
-            .inspect_err(|_| self.qwen4.mark_unconfirmed_retirement())?;
+        })?)
+    }
+
+    fn acquire_glimmer_worker(
+        &self,
+        pass: GlimmerPass<'_>,
+        cancel: &DownloadCancellation,
+    ) -> Result<(GlimmerWorker, bool, Vec<RegisteredModelFile>), AppCoreError> {
+        let mut prior = self
+            .qwen4
+            .resident
+            .lock()
+            .map_err(|_| Qwen4WorkerError::WorkerFailed)?
+            .take();
+        let context = pass.limits.0;
+        let prepared = (|| {
+            let native = self.glimmer.as_ref().ok_or(Qwen4WorkerError::Unavailable)?;
+            native.worker.verify()?;
+            let model = self.model_for_binding(pass.binding)?;
+            let draft = self.glimmer_draft(model, native);
+            if &native.binding(model, context, draft)? != pass.binding {
+                return Err(AppCoreError::InstalledModelInvalid);
+            }
+            let verified = match prior.as_ref() {
+                Some(NativeResident::Glimmer(resident)) if resident.binding == *pass.binding => {
+                    Some(resident)
+                }
+                _ => None,
+            };
+            let files = self.glimmer_files(model, draft, verified, cancel)?;
+            if cancel.is_cancelled() {
+                return Err(Qwen4WorkerError::Cancelled.into());
+            }
+            Ok((native, files))
+        })();
+        let (native, files) = match prepared {
+            Ok(value) => value,
+            Err(error) => {
+                if let Some(resident) = prior {
+                    self.qwen4.retire_native(resident)?;
+                }
+                return Err(if cancel.is_cancelled() {
+                    Qwen4WorkerError::Cancelled.into()
+                } else {
+                    error
+                });
+            }
+        };
+        let reuse = match prior.as_mut() {
+            Some(NativeResident::Glimmer(resident)) => resident.matches(pass, &files),
+            _ => false,
+        };
+        if reuse && let Some(NativeResident::Glimmer(resident)) = prior.take() {
+            return Ok((resident.worker, resident.draft_enabled, files));
+        }
+        if let Some(resident) = prior {
+            self.qwen4.retire_native(resident)?;
+        }
+        let (worker, draft_enabled) = self.start_glimmer_worker(native, &files, context, cancel)?;
+        Ok((worker, draft_enabled, files))
+    }
+
+    fn run_glimmer<T>(
+        &self,
+        pass: GlimmerPass<'_>,
+        operation: GlimmerOperation,
+        cancellation: Option<&AtomicBool>,
+        run: impl FnOnce(&mut GlimmerWorker, &DownloadCancellation) -> Result<T, Qwen4WorkerError>,
+    ) -> Result<(T, bool), AppCoreError> {
+        let request = pass.request;
+        let local_activity = if let Some(activity) = request.activity {
+            self.foreground_activity.validate_chat(activity)?;
+            None
+        } else {
+            Some(self.foreground_activity.begin_chat()?)
+        };
+        let cancel = request.activity.or(local_activity.as_ref()).map_or_else(
+            DownloadCancellation::new,
+            ChatActivityLease::worker_cancellation,
+        );
+        let cancelled = || {
+            cancel.is_cancelled()
+                || cancellation.is_some_and(|flag| flag.load(Ordering::Acquire))
+                || self.shutdown_started.load(Ordering::Acquire)
+        };
+        let _residency = self.qwen4.native_admission()?;
+        let _active = self.qwen4.activate(
+            request,
+            &cancel,
+            cancellation,
+            &self.shutdown_started,
+            |scope| {
+                self.with_storage(|storage| {
+                    storage.conversation_in_project(&scope.conversation, &scope.project)
+                })
+            },
+        )?;
+
+        let (mut worker, draft_enabled, files) = self.acquire_glimmer_worker(pass, &cancel)?;
+        let result = run(&mut worker, &cancel);
+        let keep = result.is_ok()
+            || matches!(
+                (operation, &result),
+                (
+                    GlimmerOperation::Count,
+                    Err(Qwen4WorkerError::InvalidAdmission)
+                )
+            );
+        if let Some(scope) = request.cache
+            && keep
+            && worker.is_running()
+        {
+            // Deletion cancels the active pass before taking this lock to evict idle state.
+            let Ok(mut idle) = self.qwen4.resident.lock() else {
+                self.qwen4.retire_glimmer(&mut worker)?;
+                return Err(Qwen4WorkerError::WorkerFailed.into());
+            };
+            if !cancelled() {
+                *idle = Some(NativeResident::Glimmer(GlimmerResident {
+                    worker,
+                    scope: scope.clone(),
+                    binding: pass.binding.clone(),
+                    files,
+                    draft_enabled,
+                    cancellation: cancel.clone(),
+                }));
+                return result
+                    .map(|value| (value, draft_enabled))
+                    .map_err(Into::into);
+            }
+        }
+        self.qwen4.retire_glimmer(&mut worker)?;
+        if cancelled() {
+            return Err(Qwen4WorkerError::Cancelled.into());
+        }
         Ok((result?, draft_enabled))
     }
 
@@ -216,24 +406,34 @@ impl AppCore {
     ) -> Result<(), AppCoreError> {
         let context = model.defaults().context_tokens();
         let binding = self.glimmer_binding(model, context)?;
-        let cancel = activity.worker_cancellation();
-        self.run_glimmer(model.key(), context, &binding, &cancel, |_| Ok(()))?;
+        self.run_glimmer(
+            GlimmerPass {
+                request: NativeChatRequest::isolated("glimmer-startup", Some(activity)),
+                limits: (context, 1),
+                binding: &binding,
+            },
+            GlimmerOperation::Startup,
+            None,
+            |_, _| Ok(()),
+        )?;
         Ok(())
     }
 
     pub(crate) fn glimmer_count(
         &self,
-        binding: &GenerationBinding,
-        (context, output): (u32, u32),
+        pass: GlimmerPass<'_>,
         prompt: &PromptRenderRequest,
         images: &[Vec<u8>],
-        cancel: &DownloadCancellation,
+        cancellation: Option<&AtomicBool>,
     ) -> Result<u64, AppCoreError> {
-        let model = self.model_for_binding(binding)?;
+        let (context, output) = pass.limits;
         let chat = GlimmerChat::new(prompt, images, output)?;
-        let result = self.run_glimmer(model.key(), context, binding, cancel, |worker| {
-            worker.count(&chat, cancel)
-        });
+        let result = self.run_glimmer(
+            pass,
+            GlimmerOperation::Count,
+            cancellation,
+            |worker, cancel| worker.count(&chat, cancel),
+        );
         match result {
             Err(AppCoreError::Qwen4Worker(Qwen4WorkerError::InvalidAdmission)) => {
                 let available_tokens = u64::from(context);
@@ -251,34 +451,19 @@ impl AppCore {
 
     pub(crate) fn glimmer_generate(
         &self,
-        generation_id: &str,
-        binding: &GenerationBinding,
-        limits: (u32, u32),
+        pass: GlimmerPass<'_>,
         prompt: &PromptRenderRequest,
         images: &[Vec<u8>],
         mut emit: impl FnMut(GenerationEvent),
     ) -> Result<(), AppCoreError> {
-        let model = self.model_for_binding(binding)?;
-        let chat = GlimmerChat::new(prompt, images, limits.1)?;
-        let cancel = DownloadCancellation::new();
-        {
-            let mut active = self
-                .ollama_generations
-                .lock()
-                .map_err(|_| AppCoreError::OllamaServiceUnavailable)?;
-            if active.contains_key(generation_id) {
-                return Err(AppCoreError::ForegroundActivityBusy);
-            }
-            active.insert(generation_id.to_owned(), cancel.clone());
-        }
-        let result = self.run_glimmer(model.key(), limits.0, binding, &cancel, |worker| {
-            worker.generate(&chat, &cancel, &mut emit)
+        let chat = GlimmerChat::new(prompt, images, pass.limits.1)?;
+        let result = self.run_glimmer(pass, GlimmerOperation::Generate, None, |worker, cancel| {
+            worker.generate(&chat, pass.request.cache.is_some(), cancel, &mut emit)
         });
-        self.ollama_generations
-            .lock()
-            .map_err(|_| AppCoreError::OllamaServiceUnavailable)?
-            .remove(generation_id);
-        if cancel.is_cancelled() && result.is_err() {
+        if matches!(
+            result,
+            Err(AppCoreError::Qwen4Worker(Qwen4WorkerError::Cancelled))
+        ) {
             emit(GenerationEvent::Cancelled);
         }
         let (usage, enabled) = result?;

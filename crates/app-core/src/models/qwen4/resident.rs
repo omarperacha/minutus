@@ -9,17 +9,26 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::{AppCore, AppCoreError, ConversationId, ProjectId};
 
-use super::complete_worker_request;
+use super::{NativeResident, complete_worker_request};
 
 #[derive(Clone, Eq, PartialEq)]
-pub(crate) struct Qwen4CacheScope {
+pub(crate) struct NativeCacheScope {
     pub conversation: ConversationId,
     pub project: ProjectId,
 }
 
-pub(super) struct Resident {
+impl NativeCacheScope {
+    pub(crate) fn for_conversation(conversation: &crate::Conversation) -> Self {
+        Self {
+            conversation: conversation.id.clone(),
+            project: conversation.project_id.clone(),
+        }
+    }
+}
+
+pub(in crate::models) struct Resident {
     pub worker: Qwen4Worker,
-    pub scope: Qwen4CacheScope,
+    pub scope: NativeCacheScope,
     pub key: ModelKey,
     pub worker_sha256: String,
     pub context: u32,
@@ -30,7 +39,7 @@ pub(super) struct Resident {
 impl Resident {
     pub(super) fn matches(
         &mut self,
-        scope: &Qwen4CacheScope,
+        scope: &NativeCacheScope,
         key: &ModelKey,
         worker_sha256: &str,
         context: u32,
@@ -53,7 +62,7 @@ impl Resident {
 pub(super) struct WorkerInput<'a> {
     pub executable: &'a PinnedQwen4Worker,
     pub key: &'a ModelKey,
-    pub cache: Option<&'a Qwen4CacheScope>,
+    pub cache: Option<&'a NativeCacheScope>,
     pub mode: Qwen4WorkerMode,
     pub files: [RegisteredModelFile; 4],
 }
@@ -84,16 +93,17 @@ impl AppCore {
             .map_err(|_| Qwen4WorkerError::WorkerFailed)?
             .take();
         self.qwen4.require_confirmed_retirement()?;
-        let reuse = cache.is_some_and(|(scope, context)| {
-            prior.as_mut().is_some_and(|prior| {
+        let reuse = match (cache, prior.as_mut()) {
+            (Some((scope, context)), Some(NativeResident::Qwen4(prior))) => {
                 prior.matches(scope, key, executable.sha256(), context, &files)
-            })
-        });
+            }
+            _ => false,
+        };
         let mut worker = match (reuse, prior) {
-            (true, Some(prior)) => prior.worker,
+            (true, Some(NativeResident::Qwen4(prior))) => prior.worker,
             (_, prior) => {
-                if let Some(mut prior) = prior {
-                    self.qwen4.retire(&mut prior.worker)?;
+                if let Some(prior) = prior {
+                    self.qwen4.retire_native(prior)?;
                 }
                 self.model_runtime.unload_model()?;
                 self.ollama_shutdown.stop_for_model_change()?;
@@ -119,7 +129,7 @@ impl AppCore {
             if !cancel.is_cancelled()
                 && !cancellation.is_some_and(|flag| flag.load(Ordering::Acquire))
             {
-                *idle = Some(Resident {
+                *idle = Some(NativeResident::Qwen4(Resident {
                     worker,
                     scope: scope.clone(),
                     key: key.clone(),
@@ -127,12 +137,12 @@ impl AppCore {
                     context,
                     files,
                     cancellation: cancel.clone(),
-                });
+                }));
                 let result = complete_worker_request(result, cancel, cancellation);
                 if matches!(result, Err(Qwen4WorkerError::Cancelled))
-                    && let Some(mut cached) = idle.take()
+                    && let Some(cached) = idle.take()
                 {
-                    self.qwen4.retire(&mut cached.worker)?;
+                    self.qwen4.retire_native(cached)?;
                 }
                 return result.map_err(Into::into);
             }

@@ -229,7 +229,14 @@ fn prepare_provider_prompt(
 ) -> Result<(PreparedChatPrompt, Option<crate::ChatPromptContinuation>), AppCoreError> {
     #[cfg(unix)]
     if binding.provider() == model_runtime::InferenceProviderKind::GlimmerWorker {
-        return Ok((PreparedChatPrompt::Glimmer15(request), None));
+        return Ok((
+            PreparedChatPrompt::Glimmer15(crate::GlimmerPrompt::new(
+                request,
+                scope.activity,
+                Some(request_scope.1),
+            )),
+            None,
+        ));
     }
     match binding.adapter() {
         ModelAdapterKind::GlimmerAtem => Ok((
@@ -1174,11 +1181,14 @@ impl AppCore {
                 let images = self.read_generation_images(scope.1)?;
                 let started = Instant::now();
                 let tokens = self.glimmer_count(
-                    profile.binding(),
-                    (profile.context_tokens(), output_tokens),
-                    prompt,
+                    prompt.pass(
+                        scope.0,
+                        profile.binding(),
+                        (profile.context_tokens(), output_tokens),
+                    ),
+                    &prompt.request,
                     &images,
-                    &model_runtime::DownloadCancellation::new(),
+                    cancellation,
                 )?;
                 Ok((
                     tokens,

@@ -14,6 +14,8 @@ use super::{
 };
 
 mod continuation;
+#[cfg(unix)]
+mod glimmer;
 mod history;
 mod presentation;
 mod prompt;
@@ -24,6 +26,8 @@ mod scheduling;
 mod support;
 
 pub use continuation::ChatPromptContinuation;
+#[cfg(unix)]
+pub use glimmer::GlimmerPrompt;
 pub(crate) use presentation::ResolvedRichInputPresentationPolicy;
 pub use presentation::{RichInputIdentity, RichInputPresentationPolicy};
 pub(crate) use prompt::ChatPromptScope;

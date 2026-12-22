@@ -3,7 +3,7 @@
 mod web;
 
 #[cfg(unix)]
-pub use chat_generation::Qwen4Prompt;
+pub use chat_generation::{GlimmerPrompt, Qwen4Prompt};
 
 pub use web::{
     AuthorizedSearchRequest, AuthorizedWebRequest, PreparedSearchToolResult, PreparedWebToolResult,

@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -45,11 +46,20 @@ impl Decoder {
             emit(GenerationEvent::OutputStarted);
         }
         if let Some(usage) = chunk.get("usage").filter(|value| value.is_object()) {
-            self.metrics = Some(GenerationMetrics {
-                prompt_tokens: usage["prompt_tokens"].as_u64(),
-                generated_tokens: usage["completion_tokens"].as_u64(),
-                ..GenerationMetrics::default()
-            });
+            let metrics = self.metrics.get_or_insert_with(GenerationMetrics::default);
+            metrics.prompt_tokens = usage["prompt_tokens"].as_u64().or(metrics.prompt_tokens);
+            metrics.generated_tokens = usage["completion_tokens"]
+                .as_u64()
+                .or(metrics.generated_tokens);
+        }
+        if let Some(timings) = chunk.get("timings").filter(|value| value.is_object()) {
+            let metrics = self.metrics.get_or_insert_with(GenerationMetrics::default);
+            metrics.cached_prompt_tokens =
+                timings["cache_n"].as_u64().or(metrics.cached_prompt_tokens);
+            metrics.prompt_evaluation_ns =
+                milliseconds_as_ns(&timings["prompt_ms"]).or(metrics.prompt_evaluation_ns);
+            metrics.generation_ns =
+                milliseconds_as_ns(&timings["predicted_ms"]).or(metrics.generation_ns);
         }
         if let (Some(proposed), Some(accepted)) = (
             chunk["timings"]["draft_n"].as_u64(),
@@ -160,10 +170,46 @@ impl Decoder {
     }
 }
 
+fn milliseconds_as_ns(value: &Value) -> Option<u64> {
+    let duration = Duration::try_from_secs_f64(value.as_f64()? / 1_000.0).ok()?;
+    duration.as_nanos().try_into().ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn merges_prefill_and_decode_timings_with_separate_usage() -> Result<(), Failure> {
+        let mut decoder = Decoder::default();
+        for chunk in [
+            json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],
+                   "timings":{"cache_n":52,"prompt_ms":125.5,"predicted_ms":82.25}}),
+            json!({"choices":[],"usage":{"prompt_tokens":60,"completion_tokens":5}}),
+            json!({"choices":[],"timings":{"predicted_ms":-1}}),
+        ] {
+            decoder.push(&chunk, |_| {})?;
+        }
+        let mut reported = None;
+        decoder.finish(&BTreeSet::new(), |event| {
+            if let GenerationEvent::Metrics { metrics } = event {
+                reported = Some(metrics);
+            }
+        })?;
+        assert_eq!(
+            reported,
+            Some(GenerationMetrics {
+                prompt_tokens: Some(60),
+                cached_prompt_tokens: Some(52),
+                generated_tokens: Some(5),
+                prompt_evaluation_ns: Some(125_500_000),
+                generation_ns: Some(82_250_000),
+                ..GenerationMetrics::default()
+            })
+        );
+        Ok(())
+    }
 
     #[test]
     fn assembles_tool_arguments_and_reports_native_draft_usage() -> Result<(), Failure> {

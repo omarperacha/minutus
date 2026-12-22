@@ -3,6 +3,8 @@
 use model_runtime::{GenerationBinding, PromptContent, PromptMessage, PromptToolDefinition};
 
 use super::{AppCore, AppCoreError};
+#[cfg(unix)]
+use crate::models::{GlimmerPass, NativeCacheScope, NativeChatRequest};
 use crate::{ChatActivityLease, Conversation, SkillPrompt};
 
 const INSTRUCTION_TOKENS: u64 = 5_000;
@@ -90,16 +92,20 @@ impl AppCore {
         #[cfg(unix)]
         match binding.provider() {
             model_runtime::InferenceProviderKind::GlimmerWorker => {
-                let cancel = request
-                    .1
-                    .map(ChatActivityLease::worker_cancellation)
-                    .unwrap_or_default();
+                let cache = NativeCacheScope::for_conversation(request.2);
                 return match self.glimmer_count(
-                    binding,
-                    (context, 2),
+                    GlimmerPass {
+                        request: NativeChatRequest {
+                            id: request.0,
+                            activity: request.1,
+                            cache: Some(&cache),
+                        },
+                        binding,
+                        limits: (context, 2),
+                    },
                     &skill_count_prompt(text),
                     &[],
-                    &cancel,
+                    None,
                 ) {
                     Err(AppCoreError::ContextAdmission(
                         agent_core::ContextAdmissionError::ContextLimitExceeded { .. },
@@ -125,16 +131,13 @@ impl AppCore {
         use model_runtime::qwen4::{Qwen4Chat, Qwen4Effort, Qwen4WorkerError};
 
         let model = self.qwen4_model_for_binding(binding, context)?;
-        let cache = crate::models::Qwen4CacheScope {
-            conversation: conversation.id.clone(),
-            project: conversation.project_id.clone(),
-        };
+        let cache = NativeCacheScope::for_conversation(conversation);
         let chat = Qwen4Chat::new(&skill_count_prompt(text), Qwen4Effort::Off, &[])?;
         // Count the framed text without prefill or retiring the conversation worker.
         // The full provider prompt is admitted separately before any prefill.
         match self.count_qwen4_chat(
             model.key(),
-            crate::models::Qwen4Request {
+            NativeChatRequest {
                 id,
                 activity,
                 cache: Some(&cache),

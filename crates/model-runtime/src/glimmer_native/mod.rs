@@ -2,19 +2,18 @@
 
 mod chat;
 mod stream;
+#[cfg(all(test, target_os = "macos", target_arch = "aarch64"))]
+mod tests;
 
 pub use chat::GlimmerChat;
 
-use std::{
-    fs::File,
-    time::{Duration, Instant},
-};
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
 use crate::{
     DownloadCancellation, GenerationEvent,
-    qwen4::{PinnedQwen4Worker, Qwen4Worker, Qwen4WorkerError as Failure},
+    qwen4::{PinnedQwen4Worker, Qwen4Worker, Qwen4WorkerError as Failure, RegisteredModelFile},
 };
 
 /// Catalogue identity of the admitted Glimmer release.
@@ -63,6 +62,7 @@ pub struct GlimmerDraftUsage {
 pub struct GlimmerWorker {
     process: Qwen4Worker,
     context: u32,
+    last_images: Option<Vec<[u8; 32]>>,
 }
 
 impl GlimmerWorker {
@@ -72,7 +72,7 @@ impl GlimmerWorker {
     /// Rejects worker, startup or descriptor protocol failures.
     pub fn start(
         pinned: &PinnedQwen4Worker,
-        files: &[&File],
+        files: &[RegisteredModelFile],
         context: u32,
         cancel: &DownloadCancellation,
     ) -> Result<Self, Failure> {
@@ -83,6 +83,10 @@ impl GlimmerWorker {
             return Err(Failure::Cancelled);
         }
         pinned.verify()?;
+        let descriptors = files
+            .iter()
+            .map(RegisteredModelFile::checked)
+            .collect::<Result<Vec<_>, _>>()?;
         let draft = files.len() == 3;
         let mut command = pinned.command();
         command.arg("--context").arg(context.to_string());
@@ -91,11 +95,15 @@ impl GlimmerWorker {
         }
         let mut process = Qwen4Worker::spawn_command(command, context, false)?;
         let ready = process
-            .send_descriptors(b"GLM1", files)
+            .send_descriptors(b"GLM1", &descriptors)
             .and_then(|()| frame(&mut process, cancel, Duration::from_mins(6)));
         match ready {
-            Ok(message) if message == json!({"ready": context, "draft": draft}) => {
-                Ok(Self { process, context })
+            Ok(message) if message == json!({"ready": context, "draft": draft, "protocol": 2}) => {
+                Ok(Self {
+                    process,
+                    context,
+                    last_images: None,
+                })
             }
             result => {
                 process.retire()?;
@@ -108,10 +116,13 @@ impl GlimmerWorker {
         &mut self,
         operation: &str,
         chat: &GlimmerChat,
+        reuse_prefix: bool,
         cancel: &DownloadCancellation,
     ) -> Result<u64, Failure> {
-        let bytes = serde_json::to_vec(&json!({"op": operation, "chat": chat.request}))
-            .map_err(|_| Failure::InvalidAdmission)?;
+        let bytes = serde_json::to_vec(
+            &json!({"op": operation, "chat": chat.request, "reuse_prefix": reuse_prefix}),
+        )
+        .map_err(|_| Failure::InvalidAdmission)?;
         if bytes.len() > MAX_REQUEST {
             return Err(Failure::InvalidAdmission);
         }
@@ -148,7 +159,7 @@ impl GlimmerWorker {
         chat: &GlimmerChat,
         cancel: &DownloadCancellation,
     ) -> Result<u64, Failure> {
-        self.request("count", chat, cancel)
+        self.request("count", chat, false, cancel)
     }
 
     /// Streams one admitted prompt through the private channel.
@@ -158,16 +169,25 @@ impl GlimmerWorker {
     pub fn generate(
         &mut self,
         chat: &GlimmerChat,
+        allow_reuse: bool,
         cancel: &DownloadCancellation,
         mut emit: impl FnMut(GenerationEvent),
     ) -> Result<GlimmerDraftUsage, Failure> {
-        self.request("chat", chat, cancel)?;
+        // Native image-span IDs are opaque. Permit a warm prefix only when the complete
+        // ordered set of managed image byte digests matches the previous generation.
+        let previous_images = self.last_images.take();
+        let reuse = allow_reuse && previous_images.as_ref() == Some(&chat.images);
+        self.request("chat", chat, reuse, cancel)?;
         let mut decoder = stream::Decoder::default();
         let mut response_timeout = PREFILL_TIMEOUT;
         loop {
             let response = frame(&mut self.process, cancel, response_timeout)?;
             if response["end"] == true {
-                return decoder.finish(&chat.tools, emit);
+                let result = decoder.finish(&chat.tools, emit)?;
+                if allow_reuse {
+                    self.last_images = Some(chat.images.clone());
+                }
+                return Ok(result);
             }
             decoder.push(
                 response.get("chunk").ok_or(Failure::InvalidResponse)?,
@@ -175,6 +195,14 @@ impl GlimmerWorker {
             )?;
             response_timeout = STREAM_IDLE_TIMEOUT;
         }
+    }
+
+    /// Whether the process still owns its native slot.
+    #[must_use]
+    pub fn is_running(&mut self) -> bool {
+        // Construction already completed Glimmer's handshake. The transport's
+        // Qwen4-specific readiness flag is only set by the Qwen4 handshake.
+        self.process.is_alive()
     }
 
     /// Stops the owned inference child before changing the loaded profile.

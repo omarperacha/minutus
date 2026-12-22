@@ -4,6 +4,8 @@ use std::{ffi::OsStr, process::ExitCode};
 #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
 mod acquisition;
 #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+mod cache;
+#[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
 mod switches;
 
 pub(crate) fn dispatch() -> Option<ExitCode> {
@@ -11,9 +13,11 @@ pub(crate) fn dispatch() -> Option<ExitCode> {
     let switching = argument.as_deref() == Some(OsStr::new("--qualify-glimmer-switches"));
     let soaking = argument.as_deref() == Some(OsStr::new("--qualify-glimmer-soak"));
     let acquiring = argument.as_deref() == Some(OsStr::new("--qualify-glimmer-acquisition"));
+    let caching = argument.as_deref() == Some(OsStr::new("--qualify-glimmer-cache"));
     if !switching
         && !soaking
         && !acquiring
+        && !caching
         && argument.as_deref() != Some(OsStr::new("--qualify-glimmer-staging"))
     {
         return None;
@@ -24,7 +28,7 @@ pub(crate) fn dispatch() -> Option<ExitCode> {
     } else if acquiring {
         acquisition::execute()
     } else {
-        live::execute()
+        live::execute(caching)
     } {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -57,7 +61,7 @@ mod live {
     const NOW: &str = "2026-12-20T01:12:00Z";
     const DATE: &str = "2026-12-20";
 
-    pub(super) fn execute() -> Result<(), Box<dyn Error>> {
+    pub(super) fn execute(caching: bool) -> Result<(), Box<dyn Error>> {
         // A sandboxed process starts in its container Data directory. Do not
         // read a live project or share the normal application database.
         let fixtures = std::env::current_dir()?
@@ -99,10 +103,44 @@ mod live {
             )?;
         }
         let project = core.create_project("Glimmer Staging fixture", NOW)?;
-        let (answer, binding) = reply(
+        if caching {
+            let result = super::cache::exercise(&core, &project.id, &selection, model.key());
+            let shutdown = core.shutdown();
+            result?;
+            return Ok(shutdown?);
+        }
+        let result = run_profile_smoke(
             &core,
             &project.id,
             &selection,
+            model,
+            &fixtures,
+            state.path(),
+        );
+        let shutdown = core.shutdown();
+        result?;
+        Ok(shutdown?)
+    }
+
+    fn run_profile_smoke(
+        core: &AppCore,
+        project: &ProjectId,
+        selection: &ModelSelection,
+        model: &model_runtime::ModelManifest,
+        fixtures: &Path,
+        state: &Path,
+    ) -> Result<(), Box<dyn Error>> {
+        let draft = model
+            .companions()
+            .iter()
+            .find(|item| item.kind() == model_runtime::CompanionKind::DraftModel)
+            .ok_or("missing matching draft")?
+            .artifact();
+        check_unavailable_draft(core, model, draft, fixtures)?;
+        let (answer, binding) = reply(
+            core,
+            project,
+            selection,
             "glm002-target",
             "Reply with exactly this word: cedar",
             Vec::new(),
@@ -110,12 +148,6 @@ mod live {
         if answer.trim() != "cedar" || !binding.provider_version().ends_with(":target-only") {
             return Err("target-only control failed".into());
         }
-        let draft = model
-            .companions()
-            .iter()
-            .find(|item| item.kind() == model_runtime::CompanionKind::DraftModel)
-            .ok_or("missing matching draft")?
-            .artifact();
         core.register_catalogue_module(
             model.key(),
             draft.key().id(),
@@ -123,9 +155,9 @@ mod live {
             |_, _| {},
         )?;
         let (answer, binding) = reply(
-            &core,
-            &project.id,
-            &selection,
+            core,
+            project,
+            selection,
             "glm002-auto",
             "Reply with exactly this word: cedar",
             Vec::new(),
@@ -135,9 +167,9 @@ mod live {
         }
         let asset = core.import_image(&fs::read(fixtures.join("status.png"))?, NOW)?;
         let (answer, _) = reply(
-            &core,
-            &project.id,
-            &selection,
+            core,
+            project,
+            selection,
             "glm002-vision",
             "Read the status and reason shown in this screenshot.",
             vec![asset.id],
@@ -149,12 +181,43 @@ mod live {
         {
             return Err("vision fixture failed".into());
         }
-        let answer = tool_round_trip(&core, &binding)?;
+        let answer = tool_round_trip(core, &binding)?;
         println!(
             "{}",
-            json!({"case":"glm002-tool-replay","answer":answer,"draftEvidence":draft_events(state.path())?})
+            json!({"case":"glm002-tool-replay","answer":answer,"draftEvidence":draft_events(state)?})
         );
-        core.shutdown()?;
+        Ok(())
+    }
+
+    fn check_unavailable_draft(
+        core: &AppCore,
+        model: &model_runtime::ModelManifest,
+        draft: &model_runtime::ModelArtifact,
+        fixtures: &Path,
+    ) -> Result<(), Box<dyn Error>> {
+        let id = draft.key().id();
+        let wrong_file = fixtures.join(model.artifact().file_name());
+        let cancellation = model_runtime::DownloadCancellation::new();
+        cancellation.cancel();
+        if !matches!(
+            core.register_catalogue_module(model.key(), id, &wrong_file, |_, _| {}),
+            Err(app_core::AppCoreError::ExternalModel(
+                model_runtime::ExternalModelError::Mismatch(_)
+            ))
+        ) || !matches!(
+            core.download_catalogue_module(model.key(), id, &cancellation, |_| {}),
+            Err(app_core::AppCoreError::ModelDownload(
+                model_runtime::DownloadError::Cancelled
+            ))
+        ) || !core.catalogue_model_installed(model.key())?
+            || core.catalogue_companion_installed_by_id(model.key(), id)?
+        {
+            return Err("invalid or cancelled optional draft changed target eligibility".into());
+        }
+        println!(
+            "{}",
+            json!({"case":"invalid-or-cancelled-draft", "outcome":"passed"})
+        );
         Ok(())
     }
 
@@ -241,7 +304,7 @@ mod live {
         let mut calls = Vec::new();
         core.start_generation_with_assets(
             "glm002-tool",
-            PreparedChatPrompt::Glimmer15(prompt.clone()),
+            PreparedChatPrompt::Glimmer15(app_core::GlimmerPrompt::isolated(prompt.clone())),
             32768,
             384,
             binding,
@@ -278,7 +341,7 @@ mod live {
         let mut answer = String::new();
         core.start_generation_with_assets(
             "glm002-tool-replay",
-            PreparedChatPrompt::Glimmer15(prompt),
+            PreparedChatPrompt::Glimmer15(app_core::GlimmerPrompt::isolated(prompt)),
             32768,
             384,
             binding,

@@ -98,7 +98,7 @@ fn exclusive_residency_and_generation_specific_cancellation_are_enforced()
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 fn app_with_resident_worker(
     root: &std::path::Path,
-) -> Result<(AppCore, Qwen4CacheScope, ModelKey), Box<dyn Error>> {
+) -> Result<(AppCore, NativeCacheScope, ModelKey), Box<dyn Error>> {
     use model_runtime::qwen4::open_registered_file;
     use sha2::{Digest, Sha256};
     use std::{
@@ -163,14 +163,14 @@ fn app_with_resident_worker(
     let date = "2026-12-14T00:00:00Z";
     let project = app.create_project("Qwen4 fixture", date)?;
     let conversation = app.create_project_conversation(&project.id, date)?;
-    let scope = Qwen4CacheScope {
+    let scope = NativeCacheScope {
         conversation: conversation.id,
         project: conversation.project_id,
     };
     *app.qwen4
         .resident
         .lock()
-        .map_err(|_| "resident lock poisoned")? = Some(Resident {
+        .map_err(|_| "resident lock poisoned")? = Some(NativeResident::Qwen4(Resident {
         worker,
         files,
         cancellation,
@@ -178,7 +178,7 @@ fn app_with_resident_worker(
         worker_sha256: executable.sha256().into(),
         context: 32768,
         scope: scope.clone(),
-    });
+    }));
     Ok((app, scope, key))
 }
 
@@ -270,7 +270,7 @@ fn deleting_a_conversation_during_admission_evicts_its_worker_and_rejects_the_pa
     drop(native_starting);
     let result = app.with_active_qwen4_worker(
         &key,
-        Qwen4Request {
+        NativeChatRequest {
             id: "stale-pass",
             activity: None,
             cache: Some(&deleted),
@@ -303,7 +303,7 @@ fn native_passes_reuse_the_desktop_lease_and_observe_stop_between_workers()
     let execute = |activity| {
         app.with_active_qwen4_worker(
             &key,
-            Qwen4Request::isolated("request", activity),
+            NativeChatRequest::isolated("request", activity),
             None,
             Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
             |worker, cancel| worker.generate(&tokens, 1, cancel, |_| {}),
