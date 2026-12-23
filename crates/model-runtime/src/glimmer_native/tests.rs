@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     error::Error,
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -7,10 +8,83 @@ use std::{
 use sha2::{Digest, Sha256};
 
 use crate::{
-    PromptRenderRequest, ReasoningStrength, external_file_stamp, qwen4::open_registered_file,
+    PromptContent, PromptMessage, PromptRenderRequest, PromptToolCall, ReasoningStrength,
+    external_file_stamp, qwen4::open_registered_file,
 };
 
 use super::*;
+
+#[test]
+fn glimmer_binds_tool_result_images_in_a_mixed_tool_batch() -> Result<(), Box<dyn Error>> {
+    let mut request = PromptRenderRequest {
+        messages: vec![
+            PromptMessage::User {
+                content: vec![PromptContent::Image],
+            },
+            PromptMessage::Assistant {
+                reasoning: None,
+                content: Vec::new(),
+                tool_calls: [
+                    ("inspect", "filesystem.inspect_image"),
+                    ("read", "filesystem.read_text"),
+                ]
+                .into_iter()
+                .map(|(id, name)| PromptToolCall {
+                    call_id: id.to_owned(),
+                    name: name.to_owned(),
+                    arguments: BTreeMap::new(),
+                })
+                .collect(),
+            },
+            PromptMessage::Tool {
+                call_id: "inspect".to_owned(),
+                content: vec![
+                    PromptContent::Json(json!({"format":"png"})),
+                    PromptContent::Image,
+                ],
+            },
+            PromptMessage::Tool {
+                call_id: "read".to_owned(),
+                content: vec![PromptContent::Text("Month,Net".to_owned())],
+            },
+        ],
+        tools: Vec::new(),
+        historical_tool_names: Vec::new(),
+        current_date: "2026-12-20".into(),
+        reasoning_strength: ReasoningStrength::Low,
+        add_generation_prompt: true,
+    };
+    let images = [b"user".to_vec(), b"tool".to_vec()];
+    let chat = GlimmerChat::new(&request, &images, 128)?;
+    let messages = &chat.request["messages"];
+    assert_eq!(
+        messages[0]["content"][0]["image_url"]["url"],
+        "data:image/png;base64,dXNlcg=="
+    );
+    assert_eq!(messages[2]["role"], "tool");
+    assert_eq!(messages[2]["tool_call_id"], "inspect");
+    assert_eq!(messages[2]["content"][0]["text"], r#"{"format":"png"}"#);
+    assert_eq!(
+        messages[2]["content"][1]["image_url"]["url"],
+        "data:image/png;base64,dG9vbA=="
+    );
+    assert_eq!(messages[3]["tool_call_id"], "read");
+    assert_eq!(messages[3]["content"][0]["text"], "Month,Net");
+    let tool_digest: [u8; 32] = Sha256::digest(&images[1]).into();
+    assert_eq!(chat.images[1], tool_digest);
+    assert_eq!(
+        GlimmerChat::new(&request, &images[..1], 128).err(),
+        Some(GlimmerPromptError::ImageBinding)
+    );
+    request.messages[0] = PromptMessage::System {
+        content: vec![PromptContent::Image],
+    };
+    assert_eq!(
+        GlimmerChat::new(&request, &images, 128).err(),
+        Some(GlimmerPromptError::ImageRole)
+    );
+    Ok(())
+}
 
 #[test]
 fn glimmer_handshake_leaves_transport_available_for_residency() -> Result<(), Box<dyn Error>> {

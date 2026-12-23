@@ -99,6 +99,8 @@ pub(crate) fn generation_error(error: AppCoreError) -> IpcError {
         AppCoreError::ModelPrompt(_) | AppCoreError::UnsupportedConversationContent => {
             IpcError::invalid_request("The conversation cannot be rendered safely")
         }
+        #[cfg(unix)]
+        AppCoreError::GlimmerPrompt(error) => IpcError::invalid_request(error.to_string()),
         other => {
             let mut error = app_core_error(other);
             error.retryable = true;
@@ -380,6 +382,21 @@ pub(crate) fn current_timestamp() -> Result<String, IpcError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn glimmer_prompt_rejection_does_not_retry_the_same_input() {
+        use model_runtime::glimmer_native::GlimmerPromptError;
+
+        let mapped = generation_error(GlimmerPromptError::ImageLimit.into());
+        assert_eq!(mapped.code, IpcErrorCode::InvalidRequest);
+        assert!(
+            mapped
+                .message
+                .contains("Reduce the number or size of images")
+        );
+        assert!(!mapped.retryable);
+    }
 
     #[test]
     fn missing_multimodal_runtime_has_an_actionable_generation_error() {

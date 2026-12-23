@@ -1,18 +1,42 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{
-    PromptContent, PromptMessage, PromptRenderRequest, ReasoningStrength,
-    qwen4::Qwen4WorkerError as Failure,
-};
+use crate::{PromptContent, PromptMessage, PromptRenderRequest, ReasoningStrength};
+
+/// A Glimmer prompt that the host can reject before contacting the worker.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum GlimmerPromptError {
+    /// The requested output limit is invalid.
+    OutputLimit,
+    /// The prompt exceeds Glimmer's image count or byte limit.
+    ImageLimit,
+    /// An image appears outside a user message or a tool result.
+    ImageRole,
+    /// The managed images do not match their placeholders.
+    ImageBinding,
+}
+
+impl fmt::Display for GlimmerPromptError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::OutputLimit => "The requested output exceeds Glimmer’s limits",
+            Self::ImageLimit => "The conversation exceeds Glimmer’s image limits. Reduce the number or size of images",
+            Self::ImageRole => "Glimmer can read images in user messages and tool results",
+            Self::ImageBinding => "Glimmer could not match the conversation’s images to its messages",
+        })
+    }
+}
+
+impl std::error::Error for GlimmerPromptError {}
 
 /// Typed Glimmer request built only from host-selected messages and local image bytes.
 pub struct GlimmerChat {
     pub(super) request: Value,
-    pub(super) tools: BTreeSet<String>,
+    pub(super) tools: BTreeMap<String, BTreeSet<String>>,
     pub(super) limit: u32,
     pub(super) images: Vec<[u8; 32]>,
 }
@@ -21,17 +45,17 @@ impl GlimmerChat {
     /// Renders a typed prompt and binds its exact managed images.
     ///
     /// # Errors
-    /// Rejects an invalid output limit, missing, extra or oversized image input.
+    /// Rejects invalid output limits, image roles, image bindings and oversized image input.
     pub fn new(
         prompt: &PromptRenderRequest,
         images: &[Vec<u8>],
         limit: u32,
-    ) -> Result<Self, Failure> {
-        if !(1..=super::OUTPUT_TOKENS).contains(&limit)
-            || images.len() > 4
-            || images.iter().map(Vec::len).sum::<usize>() > 25 * 1024 * 1024
-        {
-            return Err(Failure::InvalidAdmission);
+    ) -> Result<Self, GlimmerPromptError> {
+        if !(1..=super::OUTPUT_TOKENS).contains(&limit) {
+            return Err(GlimmerPromptError::OutputLimit);
+        }
+        if images.len() > 4 || images.iter().map(Vec::len).sum::<usize>() > 25 * 1024 * 1024 {
+            return Err(GlimmerPromptError::ImageLimit);
         }
         let mut remaining = images.iter();
         let mut messages = Vec::with_capacity(prompt.messages.len());
@@ -47,11 +71,11 @@ impl GlimmerChat {
                 parts.push(match part {
                     PromptContent::Text(text) => json!({"type":"text","text":text}),
                     PromptContent::Json(value) => json!({"type":"text","text":value.to_string()}),
-                    PromptContent::Image if role == "user" => {
-                        let image = remaining.next().ok_or(Failure::InvalidAdmission)?;
+                    PromptContent::Image if matches!(role, "user" | "tool") => {
+                        let image = remaining.next().ok_or(GlimmerPromptError::ImageBinding)?;
                         json!({"type":"image_url","image_url":{"url":format!("data:image/png;base64,{}", STANDARD.encode(image))}})
                     }
-                    PromptContent::Image => return Err(Failure::InvalidAdmission),
+                    PromptContent::Image => return Err(GlimmerPromptError::ImageRole),
                 });
             }
             let mut native = json!({"role": role, "content": parts});
@@ -77,7 +101,7 @@ impl GlimmerChat {
             messages.push(native);
         }
         if remaining.next().is_some() {
-            return Err(Failure::InvalidAdmission);
+            return Err(GlimmerPromptError::ImageBinding);
         }
         let tools = prompt
             .tools
@@ -99,7 +123,16 @@ impl GlimmerChat {
                 "temperature":1.0,"top_p":0.95,"top_k":64,
                 "chat_template_kwargs":{"reasoning_effort":effort,"current_date":prompt.current_date},
             }),
-            tools: prompt.tools.iter().map(|tool| tool.name.clone()).collect(),
+            tools: prompt
+                .tools
+                .iter()
+                .map(|tool| {
+                    (
+                        tool.name.clone(),
+                        nullable_digest_arguments(&tool.parameters),
+                    )
+                })
+                .collect(),
             limit,
             images: images
                 .iter()
@@ -107,4 +140,21 @@ impl GlimmerChat {
                 .collect(),
         })
     }
+}
+
+fn nullable_digest_arguments(parameters: &Value) -> BTreeSet<String> {
+    let Some(properties) = parameters["properties"].as_object() else {
+        return BTreeSet::new();
+    };
+    properties
+        .iter()
+        .filter(|(_, schema)| {
+            let types = schema["type"].as_array().map(Vec::as_slice);
+            matches!(types, Some([first, second])
+                if matches!((first.as_str(), second.as_str()),
+                    (Some("string"), Some("null")) | (Some("null"), Some("string"))))
+                && schema["pattern"] == "^[0-9a-f]{64}$"
+        })
+        .map(|(name, _)| name.clone())
+        .collect()
 }

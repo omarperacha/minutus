@@ -56,6 +56,9 @@ pub enum AppCoreError {
     /// The pinned Qwen4 transport failed safely.
     #[cfg(unix)]
     Qwen4Worker(model_runtime::qwen4::Qwen4WorkerError),
+    /// The host could not project a prompt into Glimmer's native format.
+    #[cfg(unix)]
+    GlimmerPrompt(model_runtime::glimmer_native::GlimmerPromptError),
     /// Another thread failed while holding the storage lock.
     StorageUnavailable,
     /// The requested project does not exist.
@@ -151,6 +154,8 @@ impl fmt::Display for AppCoreError {
             Self::Inference(error) => error.fmt(formatter),
             #[cfg(unix)]
             Self::Qwen4Worker(error) => error.fmt(formatter),
+            #[cfg(unix)]
+            Self::GlimmerPrompt(error) => error.fmt(formatter),
             Self::StorageUnavailable => formatter.write_str("application storage is unavailable"),
             Self::ProjectNotFound => formatter.write_str("project was not found"),
             Self::InvalidProjectName => formatter.write_str("the project name is invalid"),
@@ -208,6 +213,8 @@ impl Error for AppCoreError {
             Self::Inference(error) => Some(error),
             #[cfg(unix)]
             Self::Qwen4Worker(error) => Some(error),
+            #[cfg(unix)]
+            Self::GlimmerPrompt(error) => Some(error),
             Self::ModelPrompt(error) => Some(error),
             Self::AgentSystemInstructions(error) => Some(error),
             Self::WorkingContext(error) => Some(error),
@@ -330,6 +337,13 @@ impl From<InferenceError> for AppCoreError {
 impl From<model_runtime::qwen4::Qwen4WorkerError> for AppCoreError {
     fn from(error: model_runtime::qwen4::Qwen4WorkerError) -> Self {
         Self::Qwen4Worker(error)
+    }
+}
+
+#[cfg(unix)]
+impl From<model_runtime::glimmer_native::GlimmerPromptError> for AppCoreError {
+    fn from(error: model_runtime::glimmer_native::GlimmerPromptError) -> Self {
+        Self::GlimmerPrompt(error)
     }
 }
 

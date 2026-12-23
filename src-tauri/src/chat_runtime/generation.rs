@@ -1690,6 +1690,8 @@ fn prompt_preparation_failure_subtype(
         AppCoreError::VisionProjectorNotInstalled => "vision_projector_not_installed",
         AppCoreError::InvalidInferenceLimits => "invalid_inference_limits",
         AppCoreError::UnsupportedConversationContent => "unsupported_conversation_content",
+        #[cfg(unix)]
+        AppCoreError::GlimmerPrompt(_) => "glimmer_prompt",
         AppCoreError::AgentSystemInstructions(_) => "agent_system_instructions",
         AppCoreError::Inference(InferenceError::Cancelled) => "cancelled",
         AppCoreError::Inference(_) => "model_load",

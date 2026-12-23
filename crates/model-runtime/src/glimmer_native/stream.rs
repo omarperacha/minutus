@@ -117,7 +117,7 @@ impl Decoder {
 
     pub(super) fn finish(
         self,
-        tools: &BTreeSet<String>,
+        tools: &BTreeMap<String, BTreeSet<String>>,
         mut emit: impl FnMut(GenerationEvent),
     ) -> Result<GlimmerDraftUsage, Failure> {
         let reason = match (self.finish.as_deref(), self.calls.is_empty()) {
@@ -133,8 +133,8 @@ impl Decoder {
             .calls
             .into_values()
             .map(|call| {
-                if !tools.contains(&call.name)
-                    || call.id.is_empty()
+                let nullable_digests = tools.get(&call.name).ok_or(Failure::InvalidResponse)?;
+                if call.id.is_empty()
                     || call.id.len() > 128
                     || !call
                         .id
@@ -144,12 +144,22 @@ impl Decoder {
                 {
                     return Err(Failure::InvalidResponse);
                 }
+                let mut arguments: BTreeMap<String, Value> =
+                    serde_json::from_str(&call.arguments).map_err(|_| Failure::InvalidResponse)?;
+                // ATEM's native parser reads nullable strings as raw text. A digest schema
+                // excludes the literal string "null", so this wire value is unambiguous.
+                for name in nullable_digests {
+                    if let Some(value) = arguments.get_mut(name)
+                        && value.as_str() == Some("null")
+                    {
+                        *value = Value::Null;
+                    }
+                }
                 Ok(ParsedToolCall {
                     call_id: call.id,
                     recipient: call.name.clone(),
                     name: call.name,
-                    arguments: serde_json::from_str(&call.arguments)
-                        .map_err(|_| Failure::InvalidResponse)?,
+                    arguments,
                 })
             })
             .collect::<Result<Vec<_>, Failure>>()?;
@@ -192,7 +202,7 @@ mod tests {
             decoder.push(&chunk, |_| {})?;
         }
         let mut reported = None;
-        decoder.finish(&BTreeSet::new(), |event| {
+        decoder.finish(&BTreeMap::new(), |event| {
             if let GenerationEvent::Metrics { metrics } = event {
                 reported = Some(metrics);
             }
@@ -226,9 +236,12 @@ mod tests {
         ] {
             decoder.push(&chunk, |event| events.push(event))?;
         }
-        let usage = decoder.finish(&BTreeSet::from(["lookup_fixture".into()]), |event| {
-            events.push(event);
-        })?;
+        let usage = decoder.finish(
+            &BTreeMap::from([("lookup_fixture".into(), BTreeSet::new())]),
+            |event| {
+                events.push(event);
+            },
+        )?;
         assert_eq!(
             usage,
             GlimmerDraftUsage {
@@ -260,11 +273,76 @@ mod tests {
         )?;
         let mut events = Vec::new();
         assert_eq!(
-            decoder.finish(&BTreeSet::from(["lookup_fixture".into()]), |event| events
-                .push(event)),
+            decoder.finish(
+                &BTreeMap::from([("lookup_fixture".into(), BTreeSet::new())]),
+                |event| events.push(event)
+            ),
             Err(Failure::InvalidResponse)
         );
         assert!(events.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn decodes_a_nullable_digest_without_changing_text_or_valid_digests()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{PromptRenderRequest, PromptToolDefinition, ReasoningStrength};
+
+        let request = PromptRenderRequest {
+            messages: Vec::new(),
+            historical_tool_names: Vec::new(),
+            tools: vec![PromptToolDefinition {
+                name: "filesystem.write_delimited_table".into(),
+                description: String::new(),
+                parameters: json!({
+                    "type":"object",
+                    "properties":{
+                        "expectedSha256":{"type":["string","null"],"pattern":"^[0-9a-f]{64}$"},
+                        "requiredDigest":{"type":"string","pattern":"^[0-9a-f]{64}$"},
+                        "label":{"type":["string","null"]},
+                        "rows":{"type":"array"}
+                    }
+                }),
+            }],
+            reasoning_strength: ReasoningStrength::Low,
+            current_date: "2026-12-20".into(),
+            add_generation_prompt: true,
+        };
+        let chat = super::super::GlimmerChat::new(&request, &[], 128)?;
+        let digest = "a".repeat(64);
+        let mut decoder = Decoder::default();
+        for (index, expected) in ["null", digest.as_str(), "NULL"].into_iter().enumerate() {
+            let arguments = json!({
+                "expectedSha256": expected,
+                "requiredDigest": "null",
+                "label": "null",
+                "rows": [["null", null]]
+            });
+            decoder.push(
+                &json!({"choices":[{"index":0,"delta":{"tool_calls":[{
+                    "index":index,"id":format!("call_{index}"),
+                    "function":{"name":"filesystem.write_delimited_table","arguments":arguments.to_string()}
+                }]}}]}),
+                |_| {},
+            )?;
+        }
+        decoder.push(
+            &json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+            |_| {},
+        )?;
+        let mut calls = Vec::new();
+        decoder.finish(&chat.tools, |event| {
+            if let GenerationEvent::ToolCall { call } = event {
+                calls.push(call.arguments);
+            }
+        })?;
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0]["expectedSha256"], Value::Null);
+        assert_eq!(calls[0]["requiredDigest"], "null");
+        assert_eq!(calls[0]["label"], "null");
+        assert_eq!(calls[0]["rows"], json!([["null", null]]));
+        assert_eq!(calls[1]["expectedSha256"], digest);
+        assert_eq!(calls[2]["expectedSha256"], "NULL");
         Ok(())
     }
 }
