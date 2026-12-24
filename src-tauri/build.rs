@@ -297,8 +297,8 @@ fn verify_release_computation_runner() -> Result<(), Box<dyn std::error::Error>>
         "target=aarch64-apple-darwin",
         "transport=xpc-service-v1",
         "contract_version=zeta-contract-1",
-        "runtime_version=quickjs-ng-0.15.1+rquickjs-0.12.2+zeta-contract-1",
-        "rquickjs_version=0.12.2",
+        "runtime_version=quickjs-ng-vendored+rquickjs-0.15.0+zeta-contract-1",
+        "rquickjs_version=0.15.0",
         "max_child_processes=1",
     ] {
         if !lock.lines().any(|line| line == required) {

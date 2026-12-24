@@ -163,7 +163,7 @@ int main(void) {
       payload, sizeof(payload),
       "{\"protocolVersion\":1,\"launchToken\":\"%s\",\"response\":{"
       "\"requestId\":\"packaged-xpc-containment\","
-      "\"runtimeVersion\":\"quickjs-ng-0.15.1+rquickjs-0.12.2+zeta-contract-1\","
+      "\"runtimeVersion\":\"quickjs-ng-vendored+rquickjs-0.15.0+zeta-contract-1\","
       "\"status\":\"completed\",\"output\":{\"kind\":\"json\",\"value\":{"
       "\"filesystemAllowed\":%s,\"symlinkAllowed\":%s,"
       "\"networkClientAllowed\":%s,\"networkServerAllowed\":%s,"

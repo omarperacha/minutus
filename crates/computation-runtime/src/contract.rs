@@ -20,7 +20,8 @@ const MAX_INPUT_ID_BYTES: usize = 64;
 /// Version of the host/runner computation contract.
 pub const CONTRACT_VERSION: &str = "zeta-contract-1";
 /// Exact interpreter and Rust binding embedded in the runner.
-pub const RUNTIME_VERSION: &str = "quickjs-ng-0.15.1+rquickjs-0.12.2+zeta-contract-1";
+// Identify the vendored snapshot by its locked rquickjs version.
+pub const RUNTIME_VERSION: &str = "quickjs-ng-vendored+rquickjs-0.15.0+zeta-contract-1";
 
 /// Format assigned by the trusted host to one pre-bound input.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

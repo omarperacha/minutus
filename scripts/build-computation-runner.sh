@@ -27,8 +27,8 @@ for required in \
   'target=aarch64-apple-darwin' \
   'transport=xpc-service-v1' \
   'contract_version=zeta-contract-1' \
-  'runtime_version=quickjs-ng-0.15.1+rquickjs-0.12.2+zeta-contract-1' \
-  'rquickjs_version=0.12.2' \
+  'runtime_version=quickjs-ng-vendored+rquickjs-0.15.0+zeta-contract-1' \
+  'rquickjs_version=0.15.0' \
   'max_child_processes=1'; do
   if ! grep -Fqx "$required" "$RUNTIME_LOCK"; then
     echo "The computation runtime lock is missing a reviewed policy value." >&2
