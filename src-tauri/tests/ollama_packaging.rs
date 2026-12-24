@@ -99,8 +99,8 @@ fn computation_runtime_and_policy_are_exactly_pinned() -> Result<(), Box<dyn Err
         "contract_version=zeta-contract-1",
         "runtime_version=quickjs-ng-vendored+rquickjs-0.15.0+zeta-contract-1",
         "rquickjs_version=0.15.0",
-        "rquickjs_checksum=4e04e4eedfb060b503b5f0a2644abb890b0b3620d3fb674f9455f230014964e4",
-        "rquickjs_sys_checksum=a13ac243b86a74120814ef7e9e30ad5a2c1199b7b9963b1cf7c84e4cdc1cad99",
+        "rquickjs_checksum=7a4dcc7db1e888829a16605ecec1c3a9a77aced8f768f2edd8206aabfeeef5eb",
+        "rquickjs_sys_checksum=a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940",
         "runner_identifier=com.flowzed.zeta.computation-runner",
         "broker_identifier=com.flowzed.zeta.computation-broker",
         "service_identifier=com.flowzed.zeta.computation-service",
@@ -148,10 +148,10 @@ fn computation_runtime_and_policy_are_exactly_pinned() -> Result<(), Box<dyn Err
     }
     let cargo_lock = fs::read_to_string(repository.join("Cargo.lock"))?;
     assert!(cargo_lock.contains(
-        "name = \"rquickjs\"\nversion = \"0.12.2\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"4e04e4eedfb060b503b5f0a2644abb890b0b3620d3fb674f9455f230014964e4\""
+        "name = \"rquickjs\"\nversion = \"0.15.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"7a4dcc7db1e888829a16605ecec1c3a9a77aced8f768f2edd8206aabfeeef5eb\""
     ));
     assert!(cargo_lock.contains(
-        "name = \"rquickjs-sys\"\nversion = \"0.12.2\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"a13ac243b86a74120814ef7e9e30ad5a2c1199b7b9963b1cf7c84e4cdc1cad99\""
+        "name = \"rquickjs-sys\"\nversion = \"0.15.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940\""
     ));
     Ok(())
 }
