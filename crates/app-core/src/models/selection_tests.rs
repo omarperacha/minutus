@@ -166,6 +166,7 @@ fn installed_inkling_fixture(
     let mut catalogue: Value = serde_json::from_str(include_str!(
         "../../../model-runtime/catalogue/inkling.json"
     ))?;
+    catalogue["models"][0]["integrationStatus"] = "providerReady".into();
     let modules = [
         ("/models/0/artifact", b"GGUF target".as_slice()),
         ("/models/0/companions/0", b"GGUF projector".as_slice()),

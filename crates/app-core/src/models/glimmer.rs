@@ -1,12 +1,13 @@
-//! Glimmer worker composition, verified files, and residency.
+//! Sealed descriptor worker composition, verified files, and residency.
 use std::{
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
 
 use model_runtime::{
-    DownloadCancellation, GenerationBinding, GenerationEvent, ModelArtifact, ModelManifest,
-    glimmer_native::{self, GlimmerChat, GlimmerWorker},
+    DownloadCancellation, GenerationBinding, GenerationEvent, ModelAdapterKind, ModelArtifact,
+    ModelManifest,
+    glimmer_native::{self, DescriptorChatProfile, GlimmerChat, GlimmerWorker},
     qwen4::{PinnedQwen4Worker, Qwen4WorkerError, RegisteredModelFile, open_registered_file},
 };
 
@@ -27,10 +28,26 @@ impl GlimmerService {
         draft: Option<&ModelArtifact>,
     ) -> Result<GenerationBinding, AppCoreError> {
         if !(4096..=glimmer_native::CONTEXT_TOKENS).contains(&context)
-            || model.key().id() != glimmer_native::MODEL_ID
             || model.backend_compatibility_version() != glimmer_native::REVISION
         {
             return Err(AppCoreError::InvalidInferenceLimits);
+        }
+        if model.is_inkling() && model.is_integrated() {
+            let projector = model
+                .multimodal_profile()
+                .and_then(|profile| profile.projector_artifact_id())
+                .and_then(|id| model.companion(id))
+                .filter(|companion| companion.required_for_setup())
+                .ok_or(AppCoreError::VisionProjectorNotInstalled)?;
+            return Ok(GenerationBinding::inkling_native(
+                model,
+                projector.artifact(),
+                self.worker.sha256(),
+                context,
+            ));
+        }
+        if model.key().id() != glimmer_native::MODEL_ID {
+            return Err(AppCoreError::UnsupportedConversationContent);
         }
         Ok(GenerationBinding::glimmer_native(
             model,
@@ -79,6 +96,15 @@ pub(crate) struct GlimmerPass<'a> {
     pub binding: &'a GenerationBinding,
 }
 
+impl GlimmerPass<'_> {
+    fn profile(self) -> DescriptorChatProfile {
+        match self.binding.adapter() {
+            ModelAdapterKind::InklingNative => DescriptorChatProfile::Inkling,
+            _ => DescriptorChatProfile::Glimmer,
+        }
+    }
+}
+
 impl AppCore {
     /// Enables the signed Glimmer worker and its separate catalogue release.
     ///
@@ -97,7 +123,7 @@ impl AppCore {
         Ok(self)
     }
 
-    /// Adds the internal Inkling setup profile to a sealed descriptor worker.
+    /// Adds the internal Inkling chat profile to a sealed descriptor worker.
     ///
     /// # Errors
     /// Rejects a missing worker or invalid catalogue release.
@@ -124,7 +150,9 @@ impl AppCore {
         model: &'a ModelManifest,
         native: &GlimmerService,
     ) -> Option<&'a ModelArtifact> {
-        if native.memory_bytes < glimmer_native::DRAFT_MEMORY_BYTES {
+        if model.key().id() != glimmer_native::MODEL_ID
+            || native.memory_bytes < glimmer_native::DRAFT_MEMORY_BYTES
+        {
             return None;
         }
         let companion = model
@@ -252,19 +280,21 @@ impl AppCore {
         &self,
         native: &GlimmerService,
         files: &[RegisteredModelFile],
-        context: u32,
+        pass: GlimmerPass<'_>,
         cancel: &DownloadCancellation,
     ) -> Result<(GlimmerWorker, bool), AppCoreError> {
         self.model_runtime.unload_model()?;
         self.ollama_shutdown.stop_for_model_change()?;
         let draft = files.len() == 3;
-        let started = match GlimmerWorker::start(&native.worker, files, context, cancel) {
+        let context = pass.limits.0;
+        let profile = pass.profile();
+        let started = match GlimmerWorker::start(&native.worker, files, context, cancel, profile) {
             Err(Qwen4WorkerError::WorkerFailed | Qwen4WorkerError::InvalidResponse)
                 if draft && !cancel.is_cancelled() =>
             {
                 // The failed child has already been reaped. Both paths share
                 // the exact target vocabulary, template and projector.
-                GlimmerWorker::start(&native.worker, &files[..2], context, cancel)
+                GlimmerWorker::start(&native.worker, &files[..2], context, cancel, profile)
                     .map(|worker| (worker, false))
             }
             result => result.map(|worker| (worker, draft)),
@@ -331,7 +361,7 @@ impl AppCore {
         if let Some(resident) = prior {
             self.qwen4.retire_native(resident)?;
         }
-        let (worker, draft_enabled) = self.start_glimmer_worker(native, &files, context, cancel)?;
+        let (worker, draft_enabled) = self.start_glimmer_worker(native, &files, pass, cancel)?;
         Ok((worker, draft_enabled, files))
     }
 
@@ -439,7 +469,7 @@ impl AppCore {
         cancellation: Option<&AtomicBool>,
     ) -> Result<u64, AppCoreError> {
         let (context, output) = pass.limits;
-        let chat = GlimmerChat::new(prompt, images, output)?;
+        let chat = GlimmerChat::new(pass.profile(), prompt, images, output)?;
         let result = self.run_glimmer(
             pass,
             GlimmerOperation::Count,
@@ -468,9 +498,11 @@ impl AppCore {
         images: &[Vec<u8>],
         mut emit: impl FnMut(GenerationEvent),
     ) -> Result<(), AppCoreError> {
-        let chat = GlimmerChat::new(prompt, images, pass.limits.1)?;
+        let profile = pass.profile();
+        let chat = GlimmerChat::new(profile, prompt, images, pass.limits.1)?;
         let result = self.run_glimmer(pass, GlimmerOperation::Generate, None, |worker, cancel| {
-            worker.generate(&chat, pass.request.cache.is_some(), cancel, &mut emit)
+            let reuse = profile == DescriptorChatProfile::Glimmer && pass.request.cache.is_some();
+            worker.generate(&chat, reuse, cancel, &mut emit)
         });
         if matches!(
             result,
@@ -479,11 +511,13 @@ impl AppCore {
             emit(GenerationEvent::Cancelled);
         }
         let (usage, enabled) = result?;
-        let _ = self.record_diagnostic(audit_log::DiagnosticEvent::GlimmerDraftCompleted {
-            enabled,
-            proposed: usage.proposed,
-            accepted: usage.accepted,
-        });
+        if profile == DescriptorChatProfile::Glimmer {
+            let _ = self.record_diagnostic(audit_log::DiagnosticEvent::GlimmerDraftCompleted {
+                enabled,
+                proposed: usage.proposed,
+                accepted: usage.accepted,
+            });
+        }
         Ok(())
     }
 }

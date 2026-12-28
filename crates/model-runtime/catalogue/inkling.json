@@ -37,10 +37,10 @@
       },
       "recommendedMemoryBytes": 34359738368,
       "defaults": {
-        "contextTokens": 4096,
-        "outputTokens": 512
+        "contextTokens": 32768,
+        "outputTokens": 2048
       },
-      "integrationStatus": "providerReady",
+      "integrationStatus": "integrated",
       "capabilities": {
         "features": [
           "textInput",
@@ -48,7 +48,7 @@
           "structuredToolCalls",
           "separateReasoningOutput"
         ],
-        "contextLimitTokens": 4096
+        "contextLimitTokens": 32768
       },
       "backend": {
         "kind": "llamaCpp",

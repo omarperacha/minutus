@@ -230,7 +230,7 @@ fn prepare_provider_prompt(
     #[cfg(unix)]
     if binding.provider() == model_runtime::InferenceProviderKind::GlimmerWorker {
         return Ok((
-            PreparedChatPrompt::Glimmer15(crate::GlimmerPrompt::new(
+            PreparedChatPrompt::DescriptorWorker(crate::GlimmerPrompt::new(
                 request,
                 scope.activity,
                 Some(request_scope.1),
@@ -246,6 +246,7 @@ fn prepare_provider_prompt(
             },
             None,
         )),
+        ModelAdapterKind::InklingNative => Err(AppCoreError::UnsupportedConversationContent),
         ModelAdapterKind::QwenNative | ModelAdapterKind::Qwen4Native => {
             let (generation_id, conversation) = request_scope;
             // Bind replay to the host request and conversation as well as the
@@ -875,7 +876,7 @@ impl AppCore {
             return Err(AppCoreError::InvalidInferenceLimits);
         }
         #[cfg(unix)]
-        if model.key().id() == model_runtime::glimmer_native::MODEL_ID {
+        if model.key().id() == model_runtime::glimmer_native::MODEL_ID || model.is_inkling() {
             let output = product_output_tokens(model);
             if maximum_output_tokens > output {
                 return Err(AppCoreError::InvalidInferenceLimits);
@@ -1177,7 +1178,7 @@ impl AppCore {
         let image_count = scope.1.len();
         match prompt {
             #[cfg(unix)]
-            PreparedChatPrompt::Glimmer15(prompt) => {
+            PreparedChatPrompt::DescriptorWorker(prompt) => {
                 let images = self.read_generation_images(scope.1)?;
                 let started = Instant::now();
                 let tokens = self.glimmer_count(

@@ -55,7 +55,7 @@ fn glimmer_binds_tool_result_images_in_a_mixed_tool_batch() -> Result<(), Box<dy
         add_generation_prompt: true,
     };
     let images = [b"user".to_vec(), b"tool".to_vec()];
-    let chat = GlimmerChat::new(&request, &images, 128)?;
+    let chat = GlimmerChat::new(DescriptorChatProfile::Glimmer, &request, &images, 128)?;
     let messages = &chat.request["messages"];
     assert_eq!(
         messages[0]["content"][0]["image_url"]["url"],
@@ -73,15 +73,44 @@ fn glimmer_binds_tool_result_images_in_a_mixed_tool_batch() -> Result<(), Box<dy
     let tool_digest: [u8; 32] = Sha256::digest(&images[1]).into();
     assert_eq!(chat.images[1], tool_digest);
     assert_eq!(
-        GlimmerChat::new(&request, &images[..1], 128).err(),
+        GlimmerChat::new(DescriptorChatProfile::Glimmer, &request, &images[..1], 128).err(),
         Some(GlimmerPromptError::ImageBinding)
     );
     request.messages[0] = PromptMessage::System {
         content: vec![PromptContent::Image],
     };
     assert_eq!(
-        GlimmerChat::new(&request, &images, 128).err(),
+        GlimmerChat::new(DescriptorChatProfile::Glimmer, &request, &images, 128).err(),
         Some(GlimmerPromptError::ImageRole)
+    );
+    Ok(())
+}
+
+#[test]
+fn inkling_keeps_the_message_separator_out_of_the_stop_list() -> Result<(), GlimmerPromptError> {
+    let request = PromptRenderRequest {
+        messages: vec![],
+        tools: vec![],
+        historical_tool_names: vec![],
+        current_date: "2026-12-28".into(),
+        reasoning_strength: ReasoningStrength::Disabled,
+        add_generation_prompt: true,
+    };
+    let inkling = GlimmerChat::new(DescriptorChatProfile::Inkling, &request, &[], 128)?;
+    let glimmer = GlimmerChat::new(DescriptorChatProfile::Glimmer, &request, &[], 128)?;
+    assert_eq!(
+        inkling.request["stop"],
+        json!(["<|content_model_end_sampling|>"])
+    );
+    assert_eq!(
+        inkling.request["chat_template_kwargs"]["reasoning_effort"],
+        "none"
+    );
+    assert_eq!(inkling.request["top_k"], 50);
+    assert!(glimmer.request.get("stop").is_none());
+    assert_eq!(
+        glimmer.request["chat_template_kwargs"]["reasoning_effort"],
+        "low"
     );
     Ok(())
 }
@@ -107,7 +136,7 @@ fn lost_glimmer_worker_cannot_supply_an_admission() -> Result<(), Box<dyn Error>
         reasoning_strength: ReasoningStrength::Low,
         add_generation_prompt: true,
     };
-    let chat = GlimmerChat::new(&request, &[], 128)?;
+    let chat = GlimmerChat::new(DescriptorChatProfile::Glimmer, &request, &[], 128)?;
     assert_eq!(
         worker.count(&chat, &DownloadCancellation::new()),
         Err(Failure::WorkerFailed)
@@ -147,6 +176,12 @@ fn start_fixture(after_ready: &str) -> Result<(tempfile::TempDir, GlimmerWorker)
         open_registered_file(&weights, bytes, &modified, &identity)?,
     ];
     let pinned = PinnedQwen4Worker::new(executable, format!("{:x}", Sha256::digest(script)))?;
-    let worker = GlimmerWorker::start(&pinned, &files, 4096, &DownloadCancellation::new())?;
+    let worker = GlimmerWorker::start(
+        &pinned,
+        &files,
+        4096,
+        &DownloadCancellation::new(),
+        DescriptorChatProfile::Glimmer,
+    )?;
     Ok((directory, worker))
 }

@@ -8,7 +8,7 @@ use crate::{
     qwen4::Qwen4WorkerError as Failure,
 };
 
-use super::GlimmerDraftUsage;
+use super::{DescriptorChatProfile, GlimmerDraftUsage};
 
 const MAX_OUTPUT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_TOOL_CALLS: u64 = 32;
@@ -22,6 +22,7 @@ struct Call {
 
 #[derive(Default)]
 pub(super) struct Decoder {
+    profile: DescriptorChatProfile,
     started: bool,
     content: String,
     bytes: usize,
@@ -32,6 +33,13 @@ pub(super) struct Decoder {
 }
 
 impl Decoder {
+    pub(super) fn new(profile: DescriptorChatProfile) -> Self {
+        Self {
+            profile,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn push(
         &mut self,
         chunk: &Value,
@@ -79,6 +87,9 @@ impl Decoder {
             _ => return Err(Failure::InvalidResponse),
         };
         let delta = &choice["delta"];
+        if self.profile == DescriptorChatProfile::Inkling {
+            validate_inkling_delta(choice, delta)?;
+        }
         if let Some(reasoning) = delta["reasoning_content"]
             .as_str()
             .filter(|text| !text.is_empty())
@@ -115,11 +126,15 @@ impl Decoder {
         Ok(())
     }
 
-    pub(super) fn finish(
+    pub(super) fn finish_with_limit(
         self,
         tools: &BTreeMap<String, BTreeSet<String>>,
+        limit: u32,
         mut emit: impl FnMut(GenerationEvent),
     ) -> Result<GlimmerDraftUsage, Failure> {
+        if self.profile == DescriptorChatProfile::Inkling {
+            self.validate_inkling_finish(limit)?;
+        }
         let reason = match (self.finish.as_deref(), self.calls.is_empty()) {
             (Some("stop" | "tool_calls"), _) => GenerationCompletion::Stop,
             (Some("length"), true) => GenerationCompletion::Length,
@@ -178,6 +193,52 @@ impl Decoder {
         emit(GenerationEvent::Completed { reason });
         Ok(self.draft)
     }
+
+    fn validate_inkling_finish(&self, limit: u32) -> Result<(), Failure> {
+        let metrics = self.metrics.as_ref().ok_or(Failure::InvalidResponse)?;
+        if !matches!(
+            (self.finish.as_deref(), self.calls.is_empty()),
+            (Some("stop" | "length"), true) | (Some("tool_calls"), false)
+        ) || metrics
+            .generated_tokens
+            .is_none_or(|tokens| tokens > u64::from(limit))
+            || metrics.cached_prompt_tokens != Some(0)
+            || self.draft != GlimmerDraftUsage::default()
+            || !self.calls.keys().copied().eq(0..self.calls.len() as u64)
+        {
+            return Err(Failure::InvalidResponse);
+        }
+        Ok(())
+    }
+}
+
+fn validate_inkling_delta(choice: &Value, delta: &Value) -> Result<(), Failure> {
+    fn invalid_text(value: &Value) -> bool {
+        !value.is_null() && !value.is_string()
+    }
+
+    if !delta.is_object()
+        || invalid_text(&choice["finish_reason"])
+        || invalid_text(&delta["content"])
+        || invalid_text(&delta["reasoning_content"])
+        || (delta.get("role").is_some() && delta["role"] != "assistant")
+    {
+        return Err(Failure::InvalidResponse);
+    }
+    if let Some(calls) = delta.get("tool_calls") {
+        for call in calls.as_array().ok_or(Failure::InvalidResponse)? {
+            let function = &call["function"];
+            if !function.is_object()
+                || invalid_text(&call["id"])
+                || (call.get("type").is_some() && call["type"] != "function")
+                || invalid_text(&function["name"])
+                || invalid_text(&function["arguments"])
+            {
+                return Err(Failure::InvalidResponse);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn milliseconds_as_ns(value: &Value) -> Option<u64> {
@@ -191,6 +252,87 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn inkling_rejects_malformed_or_unbounded_batches_before_dispatch() -> Result<(), Failure> {
+        let tools = BTreeMap::from([("lookup_fixture".into(), BTreeSet::new())]);
+        for (index, name, arguments, reason, count, cache) in [
+            (0, "lookup_fixture", "{", "tool_calls", 10, 0),
+            (0, "unknown", "{}", "tool_calls", 10, 0),
+            (1, "lookup_fixture", "{}", "tool_calls", 10, 0),
+            (0, "lookup_fixture", "{}", "stop", 10, 0),
+            (0, "lookup_fixture", "{}", "length", 10, 0),
+            (0, "lookup_fixture", "{}", "tool_calls", 33, 0),
+            (0, "lookup_fixture", "{}", "tool_calls", 10, 1),
+        ] {
+            let mut decoder = Decoder::new(DescriptorChatProfile::Inkling);
+            decoder.push(
+                &json!({"choices":[{"index":0,"delta":{"tool_calls":[{
+                    "index":index,"id":"call_fixture","type":"function",
+                    "function":{"name":name,"arguments":arguments}
+                }]}}]}),
+                |_| {},
+            )?;
+            decoder.push(
+                &json!({"choices":[{"index":0,"delta":{},"finish_reason":reason}]}),
+                |_| {},
+            )?;
+            decoder.push(
+                &json!({"choices":[],"usage":{"completion_tokens":count},
+                "timings":{"cache_n":cache}}),
+                |_| {},
+            )?;
+            let mut events = Vec::new();
+            assert_eq!(
+                decoder.finish_with_limit(&tools, 32, |event| events.push(event)),
+                Err(Failure::InvalidResponse)
+            );
+            assert!(events.is_empty());
+        }
+        let mut decoder = Decoder::new(DescriptorChatProfile::Inkling);
+        assert_eq!(
+            decoder.push(
+                &json!({"choices":[{"index":0,"delta":{"tool_calls":{}}}]}),
+                |_| {}
+            ),
+            Err(Failure::InvalidResponse)
+        );
+        let oversized = "x".repeat(MAX_OUTPUT_BYTES);
+        assert_eq!(
+            decoder.push(
+                &json!({"choices":[{"index":0,"delta":{"content":oversized}}]}),
+                |_| {}
+            ),
+            Err(Failure::InvalidResponse)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn inkling_keeps_reasoning_separate_and_accepts_native_length_stop() -> Result<(), Failure> {
+        let mut decoder = Decoder::new(DescriptorChatProfile::Inkling);
+        let mut events = Vec::new();
+        for chunk in [
+            json!({"choices":[{"index":0,"delta":{"reasoning_content":"Private"}}]}),
+            json!({"choices":[{"index":0,"delta":{"content":"Answer"}}]}),
+            json!({"choices":[{"index":0,"delta":{},"finish_reason":"length"}]}),
+            json!({"choices":[],"usage":{"completion_tokens":8},"timings":{"cache_n":0}}),
+        ] {
+            decoder.push(&chunk, |event| events.push(event))?;
+        }
+        decoder.finish_with_limit(&BTreeMap::new(), 8, |event| events.push(event))?;
+        assert!(events.iter().any(|event| matches!(event,
+            GenerationEvent::ReasoningDelta { text } if text == "Private")));
+        assert!(events.iter().any(|event| matches!(event,
+            GenerationEvent::FinalContentDelta { text } if text == "Answer")));
+        assert!(matches!(
+            events.last(),
+            Some(GenerationEvent::Completed {
+                reason: GenerationCompletion::Length
+            })
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn merges_prefill_and_decode_timings_with_separate_usage() -> Result<(), Failure> {
         let mut decoder = Decoder::default();
         for chunk in [
@@ -202,7 +344,7 @@ mod tests {
             decoder.push(&chunk, |_| {})?;
         }
         let mut reported = None;
-        decoder.finish(&BTreeMap::new(), |event| {
+        decoder.finish_with_limit(&BTreeMap::new(), 128, |event| {
             if let GenerationEvent::Metrics { metrics } = event {
                 reported = Some(metrics);
             }
@@ -236,8 +378,9 @@ mod tests {
         ] {
             decoder.push(&chunk, |event| events.push(event))?;
         }
-        let usage = decoder.finish(
+        let usage = decoder.finish_with_limit(
             &BTreeMap::from([("lookup_fixture".into(), BTreeSet::new())]),
+            128,
             |event| {
                 events.push(event);
             },
@@ -273,8 +416,9 @@ mod tests {
         )?;
         let mut events = Vec::new();
         assert_eq!(
-            decoder.finish(
+            decoder.finish_with_limit(
                 &BTreeMap::from([("lookup_fixture".into(), BTreeSet::new())]),
+                128,
                 |event| events.push(event)
             ),
             Err(Failure::InvalidResponse)
@@ -308,7 +452,8 @@ mod tests {
             current_date: "2026-12-20".into(),
             add_generation_prompt: true,
         };
-        let chat = super::super::GlimmerChat::new(&request, &[], 128)?;
+        let chat =
+            super::super::GlimmerChat::new(DescriptorChatProfile::Glimmer, &request, &[], 128)?;
         let digest = "a".repeat(64);
         let mut decoder = Decoder::default();
         for (index, expected) in ["null", digest.as_str(), "NULL"].into_iter().enumerate() {
@@ -331,7 +476,7 @@ mod tests {
             |_| {},
         )?;
         let mut calls = Vec::new();
-        decoder.finish(&chat.tools, |event| {
+        decoder.finish_with_limit(&chat.tools, chat.limit, |event| {
             if let GenerationEvent::ToolCall { call } = event {
                 calls.push(call.arguments);
             }

@@ -221,7 +221,7 @@ fn inkling_staging_requires_exact_weights_and_projector_and_keeps_recommendation
     assert!(!release.supports_platform(ModelPlatform::Other));
     assert_eq!(
         release.integration_status(),
-        ModelIntegrationStatus::ProviderReady
+        ModelIntegrationStatus::Integrated
     );
     #[cfg(unix)]
     assert_eq!(

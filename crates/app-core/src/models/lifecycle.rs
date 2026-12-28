@@ -316,6 +316,15 @@ impl AppCore {
     /// Whether the host has an adapter and provider for the catalogue release.
     #[must_use]
     pub fn catalogue_chat_supported(&self, model: &model_runtime::ModelManifest) -> bool {
+        if model.is_inkling() {
+            #[cfg(unix)]
+            return model.is_integrated()
+                && self
+                    .glimmer_binding(model, model.defaults().context_tokens())
+                    .is_ok();
+            #[cfg(not(unix))]
+            return false;
+        }
         #[cfg(unix)]
         if model.multipart().is_some() {
             return self.qwen4_chat_supported(model);
@@ -543,7 +552,8 @@ impl AppCore {
         }
         let result = if self.qwen4_chat_supported(model) {
             self.check_qwen4_startup(model.key(), request_id, activity)
-        } else if model.key().id() == model_runtime::glimmer_native::MODEL_ID {
+        } else if model.key().id() == model_runtime::glimmer_native::MODEL_ID || model.is_inkling()
+        {
             self.check_glimmer_startup(model, activity)
         } else {
             self.ensure_selected_chat_model_loaded_for_assets(executable, selection, false)

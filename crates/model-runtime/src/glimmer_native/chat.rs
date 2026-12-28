@@ -7,6 +7,12 @@ use sha2::{Digest, Sha256};
 
 use crate::{PromptContent, PromptMessage, PromptRenderRequest, ReasoningStrength};
 
+use super::DescriptorChatProfile;
+
+// The pinned Jinja template ends an assistant sample with this marker.
+// <|end_message|> also separates reasoning and tool messages inside a sample.
+const INKLING_END_SAMPLE: &str = "<|content_model_end_sampling|>";
+
 /// A Glimmer prompt that the host can reject before contacting the worker.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GlimmerPromptError {
@@ -23,10 +29,10 @@ pub enum GlimmerPromptError {
 impl fmt::Display for GlimmerPromptError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::OutputLimit => "The requested output exceeds Glimmer’s limits",
-            Self::ImageLimit => "The conversation exceeds Glimmer’s image limits. Reduce the number or size of images",
-            Self::ImageRole => "Glimmer can read images in user messages and tool results",
-            Self::ImageBinding => "Glimmer could not match the conversation’s images to its messages",
+            Self::OutputLimit => "The requested output exceeds the local model’s limits",
+            Self::ImageLimit => "The conversation exceeds the local model’s image limits. Reduce the number or size of images",
+            Self::ImageRole => "Images can appear in user messages and tool results",
+            Self::ImageBinding => "The local model could not match the conversation’s images to its messages",
         })
     }
 }
@@ -35,6 +41,7 @@ impl std::error::Error for GlimmerPromptError {}
 
 /// Typed Glimmer request built only from host-selected messages and local image bytes.
 pub struct GlimmerChat {
+    pub(super) profile: DescriptorChatProfile,
     pub(super) request: Value,
     pub(super) tools: BTreeMap<String, BTreeSet<String>>,
     pub(super) limit: u32,
@@ -47,6 +54,7 @@ impl GlimmerChat {
     /// # Errors
     /// Rejects invalid output limits, image roles, image bindings and oversized image input.
     pub fn new(
+        profile: DescriptorChatProfile,
         prompt: &PromptRenderRequest,
         images: &[Vec<u8>],
         limit: u32,
@@ -54,7 +62,13 @@ impl GlimmerChat {
         if !(1..=super::OUTPUT_TOKENS).contains(&limit) {
             return Err(GlimmerPromptError::OutputLimit);
         }
-        if images.len() > 4 || images.iter().map(Vec::len).sum::<usize>() > 25 * 1024 * 1024 {
+        let max_images = match profile {
+            DescriptorChatProfile::Glimmer => 4,
+            DescriptorChatProfile::Inkling => 1,
+        };
+        if images.len() > max_images
+            || images.iter().map(Vec::len).sum::<usize>() > 25 * 1024 * 1024
+        {
             return Err(GlimmerPromptError::ImageLimit);
         }
         let mut remaining = images.iter();
@@ -112,24 +126,26 @@ impl GlimmerChat {
                 }})
             })
             .collect::<Vec<_>>();
-        let effort = match prompt.reasoning_strength {
-            ReasoningStrength::Disabled | ReasoningStrength::Low => "low",
-            ReasoningStrength::Medium => "medium",
-            ReasoningStrength::High => "high",
-        };
+        let mut request = json!({
+            "messages":messages,"tools":tools,"max_tokens":limit,
+            "temperature":1.0,
+        });
+        profile.apply_chat_policy(prompt, &mut request);
         Ok(Self {
-            request: json!({
-                "messages":messages,"tools":tools,"max_tokens":limit,
-                "temperature":1.0,"top_p":0.95,"top_k":64,
-                "chat_template_kwargs":{"reasoning_effort":effort,"current_date":prompt.current_date},
-            }),
+            profile,
+            request,
             tools: prompt
                 .tools
                 .iter()
                 .map(|tool| {
                     (
                         tool.name.clone(),
-                        nullable_digest_arguments(&tool.parameters),
+                        match profile {
+                            DescriptorChatProfile::Glimmer => {
+                                nullable_digest_arguments(&tool.parameters)
+                            }
+                            DescriptorChatProfile::Inkling => BTreeSet::new(),
+                        },
                     )
                 })
                 .collect(),
@@ -139,6 +155,36 @@ impl GlimmerChat {
                 .map(|image| Sha256::digest(image).into())
                 .collect(),
         })
+    }
+}
+
+impl DescriptorChatProfile {
+    fn apply_chat_policy(self, prompt: &PromptRenderRequest, request: &mut Value) {
+        let effort = match self {
+            Self::Glimmer => {
+                request["top_p"] = json!(0.95);
+                request["top_k"] = json!(64);
+                match prompt.reasoning_strength {
+                    ReasoningStrength::Disabled | ReasoningStrength::Low => "low",
+                    ReasoningStrength::Medium => "medium",
+                    ReasoningStrength::High => "high",
+                }
+            }
+            Self::Inkling => {
+                request["top_p"] = json!(1.0);
+                request["top_k"] = json!(50);
+                request["min_p"] = json!(0.0);
+                request["stop"] = json!([INKLING_END_SAMPLE]);
+                match prompt.reasoning_strength {
+                    ReasoningStrength::Disabled => "none",
+                    ReasoningStrength::Low | ReasoningStrength::Medium => "low",
+                    ReasoningStrength::High => "high",
+                }
+            }
+        };
+        request["chat_template_kwargs"] = json!({
+            "reasoning_effort":effort,"current_date":prompt.current_date,
+        });
     }
 }
 
