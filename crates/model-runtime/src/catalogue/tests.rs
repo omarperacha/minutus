@@ -201,3 +201,42 @@ fn unsafe_urls_paths_checksums_sizes_and_limits_fail_closed() -> Result<(), Box<
     }
     Ok(())
 }
+
+#[test]
+fn inkling_staging_requires_exact_weights_and_projector_and_keeps_recommendations()
+-> Result<(), Box<dyn Error>> {
+    let mut catalogue = bundled_catalogue()?;
+    catalogue.add_glimmer_release()?;
+    let existing = catalogue.models().to_vec();
+    assert!(!existing.iter().any(ModelManifest::is_inkling));
+    catalogue.add_inkling_release()?;
+    assert_eq!(&catalogue.models()[..existing.len()], existing);
+    let release = catalogue.models().last().ok_or("missing Inkling")?;
+    let [projector] = release.companions() else {
+        return Err("Inkling requires exactly one companion".into());
+    };
+    assert!(release.is_inkling());
+    assert!(release.uses_required_module_download());
+    assert!(!release.is_recommended(ModelPlatform::AppleSilicon));
+    assert!(!release.supports_platform(ModelPlatform::Other));
+    assert_eq!(
+        release.integration_status(),
+        ModelIntegrationStatus::ProviderReady
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        release.backend_compatibility_version(),
+        crate::glimmer_native::REVISION
+    );
+    assert_eq!(projector.kind(), CompanionKind::VisionProjector);
+    assert!(projector.required_for_setup());
+    assert_eq!(
+        release
+            .required_artifacts()
+            .map(ModelArtifact::installed_bytes)
+            .sum::<u64>(),
+        18_269_746_752
+    );
+    assert!(catalogue.add_inkling_release().is_err());
+    Ok(())
+}

@@ -171,3 +171,15 @@ An older build rejects that profile rather than silently downgrading it. Use
 the separate Staging identity for feature qualification when retaining a release
 profile for the previous build. Building alone does not migrate application data;
 the migration runs when that application profile is opened.
+
+## Inkling model setup in signed Staging
+
+The Apple Silicon Staging bundle exposes Inkling 2 Mini in model settings as
+a development file-setup profile. Setup verifies the pinned IQ4_NL weights
+and BF16 projector independently and can mix imported files and downloads.
+Imports remain in place under read-only bookmarks. The signed setup probe
+checks native startup through the existing sealed Glimmer worker with two
+read-only descriptors over protocol 2. The probe starts without a draft and
+retains no prefix state or chat selection. The setup profile stays out of
+chat selection and defaults until chat admission is qualified. Public
+acquisition requires its own review.

@@ -143,7 +143,8 @@ fn catalogue_snapshot(core: &AppCore) -> Result<Vec<CatalogueModel>, IpcError> {
                 chat_selectable,
                 multipart: model.multipart().is_some(),
                 required_module_download: model.uses_required_module_download(),
-                setup_only: core.multipart_setup_supported(model) && !chat_selectable,
+                setup_only: (core.multipart_setup_supported(model) || model.is_inkling())
+                    && !chat_selectable,
                 modules: core
                     .catalogue_modules(model.key())
                     .map_err(app_core_error)?,

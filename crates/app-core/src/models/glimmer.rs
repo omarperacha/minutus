@@ -97,6 +97,18 @@ impl AppCore {
         Ok(self)
     }
 
+    /// Adds the internal Inkling setup profile to a sealed descriptor worker.
+    ///
+    /// # Errors
+    /// Rejects a missing worker or invalid catalogue release.
+    pub fn with_inkling_staging_profile(mut self) -> Result<Self, AppCoreError> {
+        if self.glimmer.is_none() {
+            return Err(Qwen4WorkerError::Unavailable.into());
+        }
+        self.model_catalogue.add_inkling_release()?;
+        Ok(self)
+    }
+
     pub(crate) fn glimmer_binding(
         &self,
         model: &ModelManifest,

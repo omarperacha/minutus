@@ -336,7 +336,7 @@ impl AppCore {
                     && model.key().version() == selection.model_version
             })
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
-        if model.multipart().is_some() {
+        if model.multipart().is_some() || model.is_inkling() {
             if !self.catalogue_chat_supported(model) {
                 return Err(AppCoreError::UnsupportedConversationContent);
             }
@@ -636,7 +636,7 @@ impl AppCore {
         let companion = model
             .companion(artifact_id)
             .ok_or(AppCoreError::InvalidCompanionSelection)?;
-        if model.multipart().is_some() || model.key().id() == "meta-models/muse-glimmer-1.5-30b" {
+        if model.uses_required_module_download() {
             return Ok(self.catalogue_modules(key)?.iter().any(|module| {
                 module.artifact_id == artifact_id
                     && module.registration_state == ipc_types::ModelRegistrationState::Available

@@ -2,7 +2,6 @@
 
 use super::availability::{external_state, require_available};
 use crate::{AppCore, AppCoreError};
-use app_storage::ExternalModelRegistration;
 use model_runtime::{ExternalModelError, ModelKey, ModelManifest};
 use std::path::{Path, PathBuf};
 
@@ -26,7 +25,7 @@ impl AppCore {
             .model_catalogue
             .model(key)
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
-        if self.multipart_setup_supported(model) {
+        if self.multipart_setup_supported(model) || (model.is_inkling() && model.is_manageable()) {
             return Ok(true);
         }
         self.external_import_supported(key)
@@ -166,32 +165,5 @@ impl AppCore {
             self.with_storage(|store| store.save_external_model(&registration))?;
         }
         Ok(files)
-    }
-
-    pub(super) fn remove_multipart_downloads(
-        &self,
-        model: &ModelManifest,
-        registration: Option<&ExternalModelRegistration>,
-    ) -> Result<(), AppCoreError> {
-        for artifact in model.artifacts() {
-            let shared = self.model_catalogue.models().iter().any(|other| {
-                other.key() != model.key()
-                    && other
-                        .artifacts()
-                        .any(|file| file.sha256() == artifact.sha256())
-            });
-            let externally_selected = registration.is_some_and(|record| {
-                record.files.iter().any(|file| {
-                    file.access_bookmark.is_some()
-                        && self
-                            .model_downloads
-                            .owns_artifact_path(artifact, Path::new(&file.path))
-                })
-            });
-            if !shared && !externally_selected {
-                self.model_downloads.remove_artifact(artifact)?;
-            }
-        }
-        Ok(())
     }
 }

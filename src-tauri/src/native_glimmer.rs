@@ -15,7 +15,23 @@ pub(crate) fn configure(core: AppCore, application: &Path) -> Result<AppCore, Ap
     let Some(worker) = package_worker(application) else {
         return Ok(core);
     };
-    core.with_glimmer_worker(worker, NSProcessInfo::processInfo().physicalMemory())
+    let core = core.with_glimmer_worker(worker, NSProcessInfo::processInfo().physicalMemory())?;
+    if admits_inkling_staging() {
+        return core.with_inkling_staging_profile();
+    }
+    Ok(core)
+}
+
+pub(super) fn admits_inkling_staging() -> bool {
+    let requirement = r#"identifier "com.omarperacha.zeta.staging"
+        and entitlement["com.apple.security.app-sandbox"] exists"#;
+    requirement
+        .parse::<SecRequirement>()
+        .ok()
+        .is_some_and(|requirement| {
+            SecCode::for_self(Flags::NONE)
+                .is_ok_and(|code| code.check_validity(Flags::NONE, &requirement).is_ok())
+        })
 }
 
 pub(crate) fn qualify_release() -> Result<(), Box<dyn std::error::Error>> {
