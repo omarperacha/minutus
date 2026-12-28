@@ -80,6 +80,12 @@ does not encounter them. Any future Linux support requires a fresh dependency
 policy review. The remaining `proc-macro-error` exception concerns build tooling,
 not GTK runtime access.
 
+The advisory check explicitly covers unmaintained transitive dependencies.
+Cargo-deny 0.22.3 defaults to checking direct workspace dependencies for
+maintenance advisories. Checking the full graph keeps the existing narrow
+`paste`, `proc-macro-error` and Unicode exceptions active and reviewable.
+[Cargo-deny advisory configuration](https://embarkstudios.github.io/cargo-deny/checks/advisories/cfg.html#unmaintained).
+
 The lockfile includes `ctutils` 0.4.5 and Tokio 1.53.3 for RUSTSEC-2026-0385 and
 RUSTSEC-2026-0386. These advisories are not ignored.
 
@@ -120,6 +126,13 @@ Its `bip32` 0.6.0 and `k256` 0.14.0 versions are unchanged. The dependency
 policy continues to deny yanked versions. [Serde release](https://github.com/serde-rs/serde/releases/tag/v1.0.230) ·
 [RustCrypto advisory and fix](https://rustsec.org/advisories/RUSTSEC-2026-0662.html).
 
+## GTK lockfile yank, 28 December 2026
+
+Tauri's GTK dependency resolves `field-offset` in the cross-platform lockfile.
+Crates.io yanked 0.3.6 and 0.3.7. GTK's `^0.3` requirement accepts the
+unyanked 0.3.8 release, which retains `memoffset` and drops its `rustc_version`
+build dependency. The dependency policy still denies yanked versions.
+[Crates.io registry record](https://index.crates.io/fi/el/field-offset).
 
 ## Public EVM verification arithmetic, 30 October 2026
 

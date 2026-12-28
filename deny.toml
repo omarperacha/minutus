@@ -1,5 +1,7 @@
 [advisories]
 yanked = "deny"
+# Review maintenance advisories in transitive dependencies as well as direct ones.
+unmaintained = "all"
 # Existing maintenance exceptions and the separately bounded simulation timing
 # applicability exception. The policy wrapper enforces exact graphs and expiry.
 ignore = [
