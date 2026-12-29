@@ -188,5 +188,8 @@ Staging records `execution_native_pass_failed` in the app profile's
 `dev-diagnostics/zeta-execution-telemetry.jsonl`, with the pass number, a
 fixed native failure code and whether output started. A matching
 `execution_round_attempt_finished` gives the failure category and retryability.
+On an unavailable tool call, `execution_inkling_tool_unavailable` records the
+bounded attempted identifier and the tools advertised for that pass. It omits
+arguments and drops malformed identifiers.
 The current profile allocates 32,768 context tokens provisionally. Supported context and memory
 tiers remain subject to qualification.

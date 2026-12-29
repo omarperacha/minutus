@@ -181,7 +181,8 @@ impl GlimmerWorker {
         self.request("count", chat, false, cancel)
     }
 
-    /// Streams one admitted prompt through the private channel.
+    /// Streams one admitted prompt and reports an unavailable Inkling tool
+    /// through a separate bounded diagnostic callback.
     ///
     /// # Errors
     /// Rejects malformed, unapproved or incomplete output and propagates cancellation.
@@ -191,6 +192,7 @@ impl GlimmerWorker {
         allow_reuse: bool,
         cancel: &DownloadCancellation,
         mut emit: impl FnMut(GenerationEvent),
+        rejected_tool: impl FnMut(Option<&str>),
     ) -> Result<GlimmerDraftUsage, Failure> {
         // Native image-span IDs are opaque. Permit a warm prefix only when the complete
         // ordered set of managed image byte digests matches the previous generation.
@@ -203,7 +205,7 @@ impl GlimmerWorker {
         loop {
             let response = frame(&mut self.process, cancel, response_timeout)?;
             if response["end"] == true {
-                let result = decoder.finish_with_limit(&chat.tools, chat.limit, emit)?;
+                let result = decoder.finish(&chat.tools, chat.limit, emit, rejected_tool)?;
                 if allow_reuse {
                     self.last_images = Some(chat.images.clone());
                 }

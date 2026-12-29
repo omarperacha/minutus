@@ -144,11 +144,22 @@ impl Decoder {
         Ok(())
     }
 
-    pub(super) fn finish_with_limit(
+    #[cfg(test)]
+    fn finish_with_limit(
+        self,
+        tools: &BTreeMap<String, BTreeSet<String>>,
+        limit: u32,
+        emit: impl FnMut(GenerationEvent),
+    ) -> Result<GlimmerDraftUsage, Failure> {
+        self.finish(tools, limit, emit, |_| {})
+    }
+
+    pub(super) fn finish(
         self,
         tools: &BTreeMap<String, BTreeSet<String>>,
         limit: u32,
         mut emit: impl FnMut(GenerationEvent),
+        mut rejected_tool: impl FnMut(Option<&str>),
     ) -> Result<GlimmerDraftUsage, Failure> {
         if self.profile == DescriptorChatProfile::Inkling {
             self.validate_inkling_finish(limit)?;
@@ -166,9 +177,12 @@ impl Decoder {
             .calls
             .into_values()
             .map(|call| {
-                let nullable_digests = tools
-                    .get(&call.name)
-                    .ok_or_else(|| response_failure(self.profile, InklingFailure::UnknownTool))?;
+                let Some(nullable_digests) = tools.get(&call.name) else {
+                    if self.profile == DescriptorChatProfile::Inkling {
+                        rejected_tool(diagnostic_tool_identifier(&call.name));
+                    }
+                    return Err(response_failure(self.profile, InklingFailure::UnknownTool));
+                };
                 if call.id.is_empty()
                     || call.id.len() > 128
                     || !call
@@ -258,6 +272,21 @@ impl Decoder {
     }
 }
 
+fn diagnostic_tool_identifier(name: &str) -> Option<&str> {
+    (name.len() <= 96
+        && name.contains('.')
+        && name.split('.').all(|segment| {
+            segment
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_lowercase)
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+        }))
+    .then_some(name)
+}
+
 fn response_failure(profile: DescriptorChatProfile, reason: InklingFailure) -> Failure {
     match profile {
         DescriptorChatProfile::Inkling => Failure::InklingResponse(reason),
@@ -306,6 +335,40 @@ fn milliseconds_as_ns(value: &Value) -> Option<u64> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn inkling_reports_only_bounded_unknown_identifiers_without_dispatch() -> Result<(), Failure> {
+        for (name, expected) in [
+            ("filesystem.unavailable", Some("filesystem.unavailable")),
+            ("filesystem./private/notes", None),
+            ("model output", None),
+        ] {
+            let mut decoder = Decoder::new(DescriptorChatProfile::Inkling, 0);
+            for chunk in [
+                json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_fixture",
+                    "function":{"name":name,"arguments":"{}"}}]}}]}),
+                json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}),
+                json!({"choices":[],"usage":{"completion_tokens":8},"timings":{"cache_n":0}}),
+            ] {
+                decoder.push(&chunk, |_| {})?;
+            }
+            let mut rejected = Vec::new();
+            let mut emitted = Vec::new();
+            let result = decoder.finish(
+                &BTreeMap::new(),
+                8,
+                |event| emitted.push(event),
+                |tool| rejected.push(tool.map(str::to_owned)),
+            );
+            assert_eq!(
+                result,
+                Err(Failure::InklingResponse(InklingFailure::UnknownTool))
+            );
+            assert_eq!(rejected, [expected.map(str::to_owned)]);
+            assert!(emitted.is_empty());
+        }
+        Ok(())
+    }
 
     #[test]
     fn inkling_rejects_malformed_or_unbounded_batches_before_dispatch() -> Result<(), Failure> {

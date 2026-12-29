@@ -510,7 +510,17 @@ impl AppCore {
                             .glimmer
                             .as_ref()
                             .is_some_and(|native| native.inkling_prefix_reuse)));
-            worker.generate(&chat, reuse, cancel, &mut emit)
+            worker.generate(&chat, reuse, cancel, &mut emit, |identifier| {
+                #[cfg(debug_assertions)]
+                self.record_development_tool_trace(&serde_json::json!({
+                    "event": "execution_inkling_tool_unavailable",
+                    "requestId": pass.request.id,
+                    "attemptedTool": identifier,
+                    "availableTools": prompt.tools.iter().map(|tool| tool.name.as_str()).collect::<Vec<_>>(),
+                }));
+                #[cfg(not(debug_assertions))]
+                let _ = identifier;
+            })
         });
         if matches!(
             result,
