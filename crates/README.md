@@ -278,15 +278,15 @@ rendered prefix or a usable checkpoint is unavailable. Unscoped requests
 retire their worker after use.
 
 Inkling 2 Mini uses the same transport in signed Apple Silicon release and
-Staging bundles. Its separate binding identifies the exact target, BF16 projector, worker, context
-and adapter. The worker admits exactly two descriptors for this profile and
-counts the same embedded GGUF template and image positions used for
-generation. Signed Staging allows reuse within the same conversation and
-verified binding. The ordered image digests must match the previous pass,
-and the engine checks their rendered positions as part of the shared prefix.
-Release builds continue to use full prefill. The native stream must report cache usage within the
-current admission and zero draft use, a recognised terminal reason and usage
-within the admitted output limit before the host accepts tool calls. Setup
+Staging bundles. Its separate binding identifies the exact target, BF16
+projector, worker, context and adapter. The worker admits exactly two
+descriptors for this profile and uses the same embedded GGUF template and
+image positions for count and generation. Both signed builds allow reuse
+within the same conversation and verified binding. The ordered image digests
+must match the previous pass, and the engine checks their rendered positions
+as part of the shared prefix. The native stream must report cache usage within
+the current admission, zero draft use, a recognised terminal reason, and
+generation within the admitted output limit before the host accepts tool calls. Setup
 requires verified local files. In-app downloads are disabled while acquisition
 review is open. The 32K context allocation remains provisional.
 

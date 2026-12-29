@@ -9,7 +9,6 @@ use security_framework::os::macos::code_signing::{Flags, SecCode, SecRequirement
 const APP_REQUIREMENT: &str = r#"(identifier "com.omarperacha.zeta"
     or identifier "com.omarperacha.zeta.staging")
     and entitlement["com.apple.security.app-sandbox"] exists"#;
-const STAGING_REQUIREMENT: &str = r#"identifier "com.omarperacha.zeta.staging""#;
 const RUNTIME_LOCK: &[u8] = include_bytes!("../glimmer-runtime/runtime.lock.json");
 
 pub(crate) fn configure(core: AppCore, application: &Path) -> Result<AppCore, AppCoreError> {
@@ -17,17 +16,7 @@ pub(crate) fn configure(core: AppCore, application: &Path) -> Result<AppCore, Ap
         return Ok(core);
     };
     core.with_glimmer_worker(worker, NSProcessInfo::processInfo().physicalMemory())?
-        .with_inkling_profile(staging_identity())
-}
-
-fn staging_identity() -> bool {
-    STAGING_REQUIREMENT
-        .parse::<SecRequirement>()
-        .ok()
-        .is_some_and(|requirement| {
-            SecCode::for_self(Flags::NONE)
-                .is_ok_and(|code| code.check_validity(Flags::NONE, &requirement).is_ok())
-        })
+        .with_inkling_profile()
 }
 
 pub(crate) fn qualify_release() -> Result<(), Box<dyn std::error::Error>> {

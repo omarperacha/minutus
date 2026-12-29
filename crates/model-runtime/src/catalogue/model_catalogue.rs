@@ -64,7 +64,7 @@ impl ModelCatalogue {
         self.append_release(include_str!("../../catalogue/glimmer.json"))
     }
 
-    /// Adds the separately gated Inkling Staging release.
+    /// Adds the separately gated Inkling release.
     ///
     /// # Errors
     /// Rejects an invalid or duplicate release.

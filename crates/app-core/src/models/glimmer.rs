@@ -18,7 +18,6 @@ use super::qwen4::{NativeCacheScope, NativeChatRequest, NativeResident};
 pub(crate) struct GlimmerService {
     worker: PinnedQwen4Worker,
     memory_bytes: u64,
-    inkling_prefix_reuse: bool,
 }
 
 impl GlimmerService {
@@ -120,20 +119,17 @@ impl AppCore {
         self.glimmer = Some(GlimmerService {
             worker,
             memory_bytes,
-            inkling_prefix_reuse: false,
         });
         Ok(self)
     }
 
-    /// Adds the Inkling chat profile to a sealed descriptor worker. The host
-    /// enables Inkling prefix reuse only for its verified Staging identity.
+    /// Adds the Inkling chat profile to a sealed descriptor worker.
     ///
     /// # Errors
     /// Rejects a missing worker or invalid catalogue release.
-    pub fn with_inkling_profile(mut self, prefix_reuse: bool) -> Result<Self, AppCoreError> {
-        let native = self.glimmer.as_mut().ok_or(Qwen4WorkerError::Unavailable)?;
+    pub fn with_inkling_profile(mut self) -> Result<Self, AppCoreError> {
+        self.glimmer.as_ref().ok_or(Qwen4WorkerError::Unavailable)?;
         self.model_catalogue.add_inkling_release()?;
-        native.inkling_prefix_reuse = prefix_reuse;
         Ok(self)
     }
 
@@ -503,12 +499,7 @@ impl AppCore {
         let profile = pass.profile();
         let chat = GlimmerChat::new(profile, prompt, images, pass.limits.1)?;
         let result = self.run_glimmer(pass, GlimmerOperation::Generate, None, |worker, cancel| {
-            let reuse = pass.request.cache.is_some()
-                && (profile == DescriptorChatProfile::Glimmer
-                    || self
-                        .glimmer
-                        .as_ref()
-                        .is_some_and(|native| native.inkling_prefix_reuse));
+            let reuse = pass.request.cache.is_some();
             worker.generate(&chat, reuse, cancel, &mut emit, |identifier| {
                 #[cfg(debug_assertions)]
                 self.record_development_tool_trace(&serde_json::json!({

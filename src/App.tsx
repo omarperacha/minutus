@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { modelAvailabilityLabel } from "./components/models/availability";
+import { settingsCatalogueOrder } from "./components/models/catalogueOrder";
 import { ChatWorkspace } from "./components/ChatWorkspace";
 import { LaunchSplash } from "./components/LaunchSplash";
 import type { ActiveChatResponse } from "./components/chat/generationActivity";
@@ -487,7 +488,7 @@ export function App() {
             </header>
             <div className="model-management-subheading"><p className="eyebrow">Local models</p><h2>Available models</h2></div>
             <div className="model-management-list">
-              {orderedModels.map((candidate) => {
+              {settingsCatalogueOrder(orderedModels).map((candidate) => {
                 const isDefault = modelPreferences.defaultModel?.modelId === candidate.id
                   && modelPreferences.defaultModel?.modelVersion === candidate.version;
                 return (

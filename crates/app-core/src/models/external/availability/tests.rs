@@ -572,7 +572,7 @@ fn inkling_allows_local_setup_and_rejects_all_download_paths() -> Result<(), Box
     let worker = PinnedQwen4Worker::new(directory.path().join("unused-worker"), "0".repeat(64))?;
     let app = AppCore::initialize(directory.path())?
         .with_glimmer_worker(worker, 32 * 1024 * 1024 * 1024)?
-        .with_inkling_profile(false)?;
+        .with_inkling_profile()?;
     let model = app
         .model_catalogue()
         .models()
