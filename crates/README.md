@@ -281,9 +281,10 @@ Inkling 2 Mini uses the same transport in signed Apple Silicon release and
 Staging bundles. Its separate binding identifies the exact target, BF16 projector, worker, context
 and adapter. The worker admits exactly two descriptors for this profile and
 counts the same embedded GGUF template and image positions used for
-generation. Signed Staging allows text-only passes to reuse the live prefix
-within the same conversation and verified binding. Release builds and image
-passes use full prefill. The native stream must report cache usage within the
+generation. Signed Staging allows reuse within the same conversation and
+verified binding. The ordered image digests must match the previous pass,
+and the engine checks their rendered positions as part of the shared prefix.
+Release builds continue to use full prefill. The native stream must report cache usage within the
 current admission and zero draft use, a recognised terminal reason and usage
 within the admitted output limit before the host accepts tool calls. Setup
 requires verified local files. In-app downloads are disabled while acquisition

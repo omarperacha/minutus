@@ -182,8 +182,10 @@ downloads are disabled for Inkling while the acquisition review is open.
 
 After setup, choose Inkling in the composer. Admission and generation use
 the sealed descriptor worker with two read-only descriptors over protocol 2.
-Inkling uses target-only generation. Signed Staging can reuse the live text
-prefix within one conversation. Release and image passes use full prefill.
+Inkling uses target-only generation. Signed Staging can reuse the live prefix
+within one conversation, including repeated images whose ordered digests match.
+An added, removed or replaced image forces full prefill. Release builds also
+use full prefill.
 Staging records `execution_native_pass_failed` in the app profile's
 `dev-diagnostics/zeta-execution-telemetry.jsonl`, with the pass number, a
 fixed native failure code and whether output started. A matching

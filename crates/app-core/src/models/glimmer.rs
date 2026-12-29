@@ -126,7 +126,7 @@ impl AppCore {
     }
 
     /// Adds the Inkling chat profile to a sealed descriptor worker. The host
-    /// enables text prefix reuse only for its verified Staging identity.
+    /// enables Inkling prefix reuse only for its verified Staging identity.
     ///
     /// # Errors
     /// Rejects a missing worker or invalid catalogue release.
@@ -505,11 +505,10 @@ impl AppCore {
         let result = self.run_glimmer(pass, GlimmerOperation::Generate, None, |worker, cancel| {
             let reuse = pass.request.cache.is_some()
                 && (profile == DescriptorChatProfile::Glimmer
-                    || (images.is_empty()
-                        && self
-                            .glimmer
-                            .as_ref()
-                            .is_some_and(|native| native.inkling_prefix_reuse)));
+                    || self
+                        .glimmer
+                        .as_ref()
+                        .is_some_and(|native| native.inkling_prefix_reuse));
             worker.generate(&chat, reuse, cancel, &mut emit, |identifier| {
                 #[cfg(debug_assertions)]
                 self.record_development_tool_trace(&serde_json::json!({
