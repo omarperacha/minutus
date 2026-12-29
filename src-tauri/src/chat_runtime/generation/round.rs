@@ -3,6 +3,8 @@
 #[cfg(debug_assertions)]
 use super::state::longest_common_rendered_prefix;
 use super::stream_display::RoundStreamDisplay;
+#[cfg(all(debug_assertions, unix))]
+use super::telemetry::trace_native_pass_failure;
 use super::*;
 
 #[allow(clippy::too_many_arguments)]
@@ -381,6 +383,17 @@ pub(super) fn execute_chat_generation_round(
                     GenerationFailureCategory::PromptPreparation,
                 )
             })?;
+    }
+    #[cfg(all(debug_assertions, unix))]
+    if let Err(AppCoreError::Qwen4Worker(failure)) = &result {
+        trace_native_pass_failure(
+            core,
+            request_id,
+            conversation,
+            round,
+            *failure,
+            provider_responded,
+        );
     }
     let stream_failure = resolved_stream_failure(&result, stream_failure);
     if provider_responded && (stream_failure.is_some() || result.is_err()) {

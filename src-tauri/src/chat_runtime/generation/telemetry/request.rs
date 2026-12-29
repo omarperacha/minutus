@@ -129,12 +129,21 @@ impl RequestExecutionTelemetry {
             self.attempted_rounds = self.attempted_rounds.saturating_add(1);
             let failed = matches!(terminal, ChatTerminal::Error { .. });
             self.failed_rounds = self.failed_rounds.saturating_add(usize::from(failed));
+            let (category, ipc_code, retryable) = match terminal {
+                ChatTerminal::Error { error, category } => {
+                    (Some(category), Some(&error.code), Some(error.retryable))
+                }
+                _ => (None, None, None),
+            };
             core.record_development_tool_trace(&serde_json::json!({
                 "event": "execution_round_attempt_finished",
                 "requestId": request_id.0,
                 "conversationId": conversation.id.0,
                 "round": round,
                 "durationMs": duration_ms,
+                "failureCategory": category,
+                "failureCode": ipc_code,
+                "retryable": retryable,
                 "outcome": if failed { "failed" } else { "cancelled" }
             }));
         }

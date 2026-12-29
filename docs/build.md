@@ -182,6 +182,11 @@ downloads are disabled for Inkling while the acquisition review is open.
 
 After setup, choose Inkling in the composer. Admission and generation use
 the sealed descriptor worker with two read-only descriptors over protocol 2.
-Inkling uses full prefill and target-only generation. The current profile
-allocates 32,768 context tokens provisionally. Supported context and memory
+Inkling uses target-only generation. Signed Staging can reuse the live text
+prefix within one conversation. Release and image passes use full prefill.
+Staging records `execution_native_pass_failed` in the app profile's
+`dev-diagnostics/zeta-execution-telemetry.jsonl`, with the pass number, a
+fixed native failure code and whether output started. A matching
+`execution_round_attempt_finished` gives the failure category and retryability.
+The current profile allocates 32,768 context tokens provisionally. Supported context and memory
 tiers remain subject to qualification.

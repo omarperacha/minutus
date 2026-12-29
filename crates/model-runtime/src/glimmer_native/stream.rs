@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::{
     GenerationCompletion, GenerationEvent, GenerationMetrics, ParsedToolCall,
-    qwen4::Qwen4WorkerError as Failure,
+    qwen4::{InklingResponseFailure as InklingFailure, Qwen4WorkerError as Failure},
 };
 
 use super::{DescriptorChatProfile, GlimmerDraftUsage};
@@ -23,6 +23,7 @@ struct Call {
 #[derive(Default)]
 pub(super) struct Decoder {
     profile: DescriptorChatProfile,
+    cached_prefix_limit: u64,
     started: bool,
     content: String,
     bytes: usize,
@@ -33,9 +34,10 @@ pub(super) struct Decoder {
 }
 
 impl Decoder {
-    pub(super) fn new(profile: DescriptorChatProfile) -> Self {
+    pub(super) fn new(profile: DescriptorChatProfile, cached_prefix_limit: u64) -> Self {
         Self {
             profile,
+            cached_prefix_limit,
             ..Self::default()
         }
     }
@@ -46,8 +48,17 @@ impl Decoder {
         mut emit: impl FnMut(GenerationEvent),
     ) -> Result<(), Failure> {
         self.bytes = self.bytes.saturating_add(chunk.to_string().len());
-        if self.bytes > MAX_OUTPUT_BYTES || chunk.get("error").is_some() {
-            return Err(Failure::InvalidResponse);
+        if self.bytes > MAX_OUTPUT_BYTES {
+            return Err(response_failure(
+                self.profile,
+                InklingFailure::OutputTooLarge,
+            ));
+        }
+        if chunk.get("error").is_some() {
+            return Err(response_failure(
+                self.profile,
+                InklingFailure::WorkerErrorFrame,
+            ));
         }
         if !self.started {
             self.started = true;
@@ -73,18 +84,23 @@ impl Decoder {
             chunk["timings"]["draft_n"].as_u64(),
             chunk["timings"]["draft_n_accepted"].as_u64(),
         ) {
-            if accepted > proposed {
-                return Err(Failure::InvalidResponse);
+            if accepted > proposed
+                || (self.profile == DescriptorChatProfile::Inkling && proposed != 0)
+            {
+                return Err(response_failure(
+                    self.profile,
+                    InklingFailure::UnexpectedDraftUsage,
+                ));
             }
             self.draft = GlimmerDraftUsage { proposed, accepted };
         }
         let choices = chunk["choices"]
             .as_array()
-            .ok_or(Failure::InvalidResponse)?;
+            .ok_or_else(|| response_failure(self.profile, InklingFailure::InvalidDelta))?;
         let choice = match choices.as_slice() {
             [] => return Ok(()),
             [choice] if choice["index"] == 0 && self.finish.is_none() => choice,
-            _ => return Err(Failure::InvalidResponse),
+            _ => return Err(response_failure(self.profile, InklingFailure::InvalidDelta)),
         };
         let delta = &choice["delta"];
         if self.profile == DescriptorChatProfile::Inkling {
@@ -109,7 +125,9 @@ impl Decoder {
                 let index = call["index"]
                     .as_u64()
                     .filter(|index| *index < MAX_TOOL_CALLS)
-                    .ok_or(Failure::InvalidResponse)?;
+                    .ok_or_else(|| {
+                        response_failure(self.profile, InklingFailure::InvalidToolSequence)
+                    })?;
                 let entry = self.calls.entry(index).or_default();
                 entry.id.push_str(call["id"].as_str().unwrap_or_default());
                 entry
@@ -148,7 +166,9 @@ impl Decoder {
             .calls
             .into_values()
             .map(|call| {
-                let nullable_digests = tools.get(&call.name).ok_or(Failure::InvalidResponse)?;
+                let nullable_digests = tools
+                    .get(&call.name)
+                    .ok_or_else(|| response_failure(self.profile, InklingFailure::UnknownTool))?;
                 if call.id.is_empty()
                     || call.id.len() > 128
                     || !call
@@ -157,10 +177,15 @@ impl Decoder {
                         .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
                     || !seen.insert(call.id.clone())
                 {
-                    return Err(Failure::InvalidResponse);
+                    return Err(response_failure(
+                        self.profile,
+                        InklingFailure::InvalidToolId,
+                    ));
                 }
-                let mut arguments: BTreeMap<String, Value> =
-                    serde_json::from_str(&call.arguments).map_err(|_| Failure::InvalidResponse)?;
+                let mut arguments: BTreeMap<String, Value> = serde_json::from_str(&call.arguments)
+                    .map_err(|_| {
+                        response_failure(self.profile, InklingFailure::InvalidToolArguments)
+                    })?;
                 // ATEM's native parser reads nullable strings as raw text. A digest schema
                 // excludes the literal string "null", so this wire value is unambiguous.
                 for name in nullable_digests {
@@ -195,20 +220,48 @@ impl Decoder {
     }
 
     fn validate_inkling_finish(&self, limit: u32) -> Result<(), Failure> {
-        let metrics = self.metrics.as_ref().ok_or(Failure::InvalidResponse)?;
         if !matches!(
             (self.finish.as_deref(), self.calls.is_empty()),
             (Some("stop" | "length"), true) | (Some("tool_calls"), false)
-        ) || metrics
+        ) {
+            return Err(Failure::InklingResponse(
+                InklingFailure::InvalidFinishReason,
+            ));
+        }
+        let metrics = self
+            .metrics
+            .as_ref()
+            .ok_or(Failure::InklingResponse(InklingFailure::InvalidUsage))?;
+        if metrics
             .generated_tokens
             .is_none_or(|tokens| tokens > u64::from(limit))
-            || metrics.cached_prompt_tokens != Some(0)
-            || self.draft != GlimmerDraftUsage::default()
-            || !self.calls.keys().copied().eq(0..self.calls.len() as u64)
         {
-            return Err(Failure::InvalidResponse);
+            return Err(Failure::InklingResponse(InklingFailure::InvalidUsage));
+        }
+        if metrics
+            .cached_prompt_tokens
+            .is_none_or(|tokens| tokens > self.cached_prefix_limit)
+        {
+            return Err(Failure::InklingResponse(InklingFailure::InvalidCacheUsage));
+        }
+        if self.draft != GlimmerDraftUsage::default() {
+            return Err(Failure::InklingResponse(
+                InklingFailure::UnexpectedDraftUsage,
+            ));
+        }
+        if !self.calls.keys().copied().eq(0..self.calls.len() as u64) {
+            return Err(Failure::InklingResponse(
+                InklingFailure::InvalidToolSequence,
+            ));
         }
         Ok(())
+    }
+}
+
+fn response_failure(profile: DescriptorChatProfile, reason: InklingFailure) -> Failure {
+    match profile {
+        DescriptorChatProfile::Inkling => Failure::InklingResponse(reason),
+        DescriptorChatProfile::Glimmer => Failure::InvalidResponse,
     }
 }
 
@@ -223,10 +276,13 @@ fn validate_inkling_delta(choice: &Value, delta: &Value) -> Result<(), Failure> 
         || invalid_text(&delta["reasoning_content"])
         || (delta.get("role").is_some() && delta["role"] != "assistant")
     {
-        return Err(Failure::InvalidResponse);
+        return Err(Failure::InklingResponse(InklingFailure::InvalidDelta));
     }
     if let Some(calls) = delta.get("tool_calls") {
-        for call in calls.as_array().ok_or(Failure::InvalidResponse)? {
+        for call in calls
+            .as_array()
+            .ok_or(Failure::InklingResponse(InklingFailure::InvalidDelta))?
+        {
             let function = &call["function"];
             if !function.is_object()
                 || invalid_text(&call["id"])
@@ -234,7 +290,7 @@ fn validate_inkling_delta(choice: &Value, delta: &Value) -> Result<(), Failure> 
                 || invalid_text(&function["name"])
                 || invalid_text(&function["arguments"])
             {
-                return Err(Failure::InvalidResponse);
+                return Err(Failure::InklingResponse(InklingFailure::InvalidDelta));
             }
         }
     }
@@ -254,16 +310,72 @@ mod tests {
     #[test]
     fn inkling_rejects_malformed_or_unbounded_batches_before_dispatch() -> Result<(), Failure> {
         let tools = BTreeMap::from([("lookup_fixture".into(), BTreeSet::new())]);
-        for (index, name, arguments, reason, count, cache) in [
-            (0, "lookup_fixture", "{", "tool_calls", 10, 0),
-            (0, "unknown", "{}", "tool_calls", 10, 0),
-            (1, "lookup_fixture", "{}", "tool_calls", 10, 0),
-            (0, "lookup_fixture", "{}", "stop", 10, 0),
-            (0, "lookup_fixture", "{}", "length", 10, 0),
-            (0, "lookup_fixture", "{}", "tool_calls", 33, 0),
-            (0, "lookup_fixture", "{}", "tool_calls", 10, 1),
+        for (index, name, arguments, reason, count, cache, failure) in [
+            (
+                0,
+                "lookup_fixture",
+                "{",
+                "tool_calls",
+                10,
+                0,
+                InklingFailure::InvalidToolArguments,
+            ),
+            (
+                0,
+                "unknown",
+                "{}",
+                "tool_calls",
+                10,
+                0,
+                InklingFailure::UnknownTool,
+            ),
+            (
+                1,
+                "lookup_fixture",
+                "{}",
+                "tool_calls",
+                10,
+                0,
+                InklingFailure::InvalidToolSequence,
+            ),
+            (
+                0,
+                "lookup_fixture",
+                "{}",
+                "stop",
+                10,
+                0,
+                InklingFailure::InvalidFinishReason,
+            ),
+            (
+                0,
+                "lookup_fixture",
+                "{}",
+                "length",
+                10,
+                0,
+                InklingFailure::InvalidFinishReason,
+            ),
+            (
+                0,
+                "lookup_fixture",
+                "{}",
+                "tool_calls",
+                33,
+                0,
+                InklingFailure::InvalidUsage,
+            ),
+            (
+                0,
+                "lookup_fixture",
+                "{}",
+                "tool_calls",
+                10,
+                1,
+                InklingFailure::InvalidCacheUsage,
+            ),
         ] {
-            let mut decoder = Decoder::new(DescriptorChatProfile::Inkling);
+            let mut decoder = Decoder::new(DescriptorChatProfile::Inkling, 0);
             decoder.push(
                 &json!({"choices":[{"index":0,"delta":{"tool_calls":[{
                     "index":index,"id":"call_fixture","type":"function",
@@ -283,17 +395,22 @@ mod tests {
             let mut events = Vec::new();
             assert_eq!(
                 decoder.finish_with_limit(&tools, 32, |event| events.push(event)),
-                Err(Failure::InvalidResponse)
+                Err(Failure::InklingResponse(failure))
             );
             assert!(events.is_empty());
         }
-        let mut decoder = Decoder::new(DescriptorChatProfile::Inkling);
+        Ok(())
+    }
+
+    #[test]
+    fn inkling_rejects_malformed_or_oversized_stream_chunks() {
+        let mut decoder = Decoder::new(DescriptorChatProfile::Inkling, 0);
         assert_eq!(
             decoder.push(
                 &json!({"choices":[{"index":0,"delta":{"tool_calls":{}}}]}),
                 |_| {}
             ),
-            Err(Failure::InvalidResponse)
+            Err(Failure::InklingResponse(InklingFailure::InvalidDelta))
         );
         let oversized = "x".repeat(MAX_OUTPUT_BYTES);
         assert_eq!(
@@ -301,14 +418,39 @@ mod tests {
                 &json!({"choices":[{"index":0,"delta":{"content":oversized}}]}),
                 |_| {}
             ),
-            Err(Failure::InvalidResponse)
+            Err(Failure::InklingResponse(InklingFailure::OutputTooLarge))
         );
+    }
+
+    #[test]
+    fn inkling_accepts_cache_only_within_the_admitted_warm_prefix() -> Result<(), Failure> {
+        for (cache_limit, cached, expected) in [
+            (800, 800, Ok(())),
+            (800, 801, Err(InklingFailure::InvalidCacheUsage)),
+            (0, 0, Ok(())),
+        ] {
+            let mut decoder = Decoder::new(DescriptorChatProfile::Inkling, cache_limit);
+            decoder.push(
+                &json!({"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}),
+                |_| {},
+            )?;
+            decoder.push(
+                &json!({"choices":[],"usage":{"completion_tokens":1},"timings":{"cache_n":cached}}),
+                |_| {},
+            )?;
+            assert_eq!(
+                decoder
+                    .finish_with_limit(&BTreeMap::new(), 8, |_| {})
+                    .map(|_| ()),
+                expected.map_err(Failure::InklingResponse)
+            );
+        }
         Ok(())
     }
 
     #[test]
     fn inkling_keeps_reasoning_separate_and_accepts_native_length_stop() -> Result<(), Failure> {
-        let mut decoder = Decoder::new(DescriptorChatProfile::Inkling);
+        let mut decoder = Decoder::new(DescriptorChatProfile::Inkling, 0);
         let mut events = Vec::new();
         for chunk in [
             json!({"choices":[{"index":0,"delta":{"reasoning_content":"Private"}}]}),

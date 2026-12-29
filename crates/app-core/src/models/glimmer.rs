@@ -18,6 +18,7 @@ use super::qwen4::{NativeCacheScope, NativeChatRequest, NativeResident};
 pub(crate) struct GlimmerService {
     worker: PinnedQwen4Worker,
     memory_bytes: u64,
+    inkling_prefix_reuse: bool,
 }
 
 impl GlimmerService {
@@ -119,19 +120,20 @@ impl AppCore {
         self.glimmer = Some(GlimmerService {
             worker,
             memory_bytes,
+            inkling_prefix_reuse: false,
         });
         Ok(self)
     }
 
-    /// Adds the Inkling chat profile to a sealed descriptor worker.
+    /// Adds the Inkling chat profile to a sealed descriptor worker. The host
+    /// enables text prefix reuse only for its verified Staging identity.
     ///
     /// # Errors
     /// Rejects a missing worker or invalid catalogue release.
-    pub fn with_inkling_profile(mut self) -> Result<Self, AppCoreError> {
-        if self.glimmer.is_none() {
-            return Err(Qwen4WorkerError::Unavailable.into());
-        }
+    pub fn with_inkling_profile(mut self, prefix_reuse: bool) -> Result<Self, AppCoreError> {
+        let native = self.glimmer.as_mut().ok_or(Qwen4WorkerError::Unavailable)?;
         self.model_catalogue.add_inkling_release()?;
+        native.inkling_prefix_reuse = prefix_reuse;
         Ok(self)
     }
 
@@ -501,7 +503,13 @@ impl AppCore {
         let profile = pass.profile();
         let chat = GlimmerChat::new(profile, prompt, images, pass.limits.1)?;
         let result = self.run_glimmer(pass, GlimmerOperation::Generate, None, |worker, cancel| {
-            let reuse = profile == DescriptorChatProfile::Glimmer && pass.request.cache.is_some();
+            let reuse = pass.request.cache.is_some()
+                && (profile == DescriptorChatProfile::Glimmer
+                    || (images.is_empty()
+                        && self
+                            .glimmer
+                            .as_ref()
+                            .is_some_and(|native| native.inkling_prefix_reuse)));
             worker.generate(&chat, reuse, cancel, &mut emit)
         });
         if matches!(

@@ -38,7 +38,7 @@ pub enum DescriptorChatProfile {
     /// The existing Glimmer 1.5 renderer and ATEM parser.
     #[default]
     Glimmer,
-    /// The staging-only Inkling 2 Mini renderer and parser.
+    /// The Inkling 2 Mini renderer and parser.
     Inkling,
 }
 
@@ -194,11 +194,11 @@ impl GlimmerWorker {
     ) -> Result<GlimmerDraftUsage, Failure> {
         // Native image-span IDs are opaque. Permit a warm prefix only when the complete
         // ordered set of managed image byte digests matches the previous generation.
-        let allow_reuse = allow_reuse && self.profile == DescriptorChatProfile::Glimmer;
         let previous_images = self.last_images.take();
         let reuse = allow_reuse && previous_images.as_ref() == Some(&chat.images);
-        self.request("chat", chat, reuse, cancel)?;
-        let mut decoder = stream::Decoder::new(self.profile);
+        let occupied = self.request("chat", chat, reuse, cancel)?;
+        let cached_prefix_limit = if reuse { occupied } else { 0 };
+        let mut decoder = stream::Decoder::new(self.profile, cached_prefix_limit);
         let mut response_timeout = PREFILL_TIMEOUT;
         loop {
             let response = frame(&mut self.process, cancel, response_timeout)?;
