@@ -690,7 +690,7 @@ impl AppCore {
             .model(key)
             .filter(|model| model.is_manageable())
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
-        if !model.download_supported() || model.uses_required_module_download() {
+        if model.uses_required_module_download() {
             return Err(model_runtime::ExternalModelError::Unsupported.into());
         }
         if self.external_registration(model)?.is_some() {

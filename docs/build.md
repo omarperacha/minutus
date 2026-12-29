@@ -174,18 +174,21 @@ the migration runs when that application profile is opened.
 
 ## Inkling 2 Mini on Apple Silicon
 
-Signed Apple Silicon release and Staging bundles expose Inkling 2 Mini for
-local import. In model setup, choose **Import local files** and select the
-pinned IQ4_NL weights and matching BF16 image projector. Minutus verifies each
-file and retains a read-only bookmark to its original location. In-app
-downloads are disabled for Inkling while the acquisition review is open.
+Signed Apple Silicon release and Staging bundles expose Inkling 2 Mini.
+Model setup downloads the pinned IQ4_NL weights and matching BF16 image
+projector from ggml-org on Hugging Face. You can also import either file.
+Minutus verifies each file and bookmarks imported files in their original
+locations. Model setup links the licence and publisher Acceptable Use Policy
+and credits Thinking Machines Lab and ggml-org.
 
 After setup, choose Inkling in the composer. Admission and generation use
 the sealed descriptor worker with two read-only descriptors over protocol 2.
 Inkling uses target-only generation. Signed Apple Silicon release and Staging
 can reuse the live prefix within one conversation, including repeated images
 whose ordered digests match. An added, removed or replaced image forces full
-prefill.
+prefill. Inkling presents one image per pass. A new attachment takes
+precedence over older images, and a text follow-up can use the latest eligible
+image in the chat.
 Staging records `execution_native_pass_failed` in the app profile's
 `dev-diagnostics/zeta-execution-telemetry.jsonl`, with the pass number, a
 fixed native failure code and whether output started. A matching

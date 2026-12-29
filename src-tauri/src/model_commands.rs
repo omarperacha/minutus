@@ -118,7 +118,7 @@ fn catalogue_snapshot(core: &AppCore) -> Result<Vec<CatalogueModel>, IpcError> {
                 capabilities: capability_labels(model),
                 context_limit_tokens: model.capabilities().context_limit_tokens(),
                 max_images,
-                download_supported: model.download_supported(),
+                download_supported: true,
                 download_bytes: if model.is_mlx() {
                     bundle_download_bytes
                 } else {

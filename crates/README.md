@@ -287,8 +287,10 @@ must match the previous pass, and the engine checks their rendered positions
 as part of the shared prefix. The native stream must report cache usage within
 the current admission, zero draft use, a recognised terminal reason, and
 generation within the admitted output limit before the host accepts tool calls. Setup
-requires verified local files. In-app downloads are disabled while acquisition
-review is open. The 32K context allocation remains provisional.
+verifies the upstream downloads or matching local imports. Inkling presents
+one image per pass, prioritising an attachment in the latest user message.
+Text-only follow-ups can retain the newest eligible image. The 32K context
+allocation remains provisional.
 
 ### Speech model boundary
 

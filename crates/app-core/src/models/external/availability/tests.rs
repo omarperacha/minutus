@@ -562,43 +562,6 @@ fn multipart_download_cancellation_keeps_verified_members_for_retry() -> Result<
     Ok(())
 }
 
-#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-#[test]
-fn inkling_allows_local_setup_and_rejects_all_download_paths() -> Result<(), Box<dyn Error>> {
-    use crate::AppCoreError;
-    use model_runtime::qwen4::PinnedQwen4Worker;
-
-    let directory = tempfile::tempdir()?;
-    let worker = PinnedQwen4Worker::new(directory.path().join("unused-worker"), "0".repeat(64))?;
-    let app = AppCore::initialize(directory.path())?
-        .with_glimmer_worker(worker, 32 * 1024 * 1024 * 1024)?
-        .with_inkling_profile()?;
-    let model = app
-        .model_catalogue()
-        .models()
-        .iter()
-        .find(|model| model.is_inkling())
-        .ok_or("missing Inkling")?;
-    let key = model.key();
-    assert!(app.catalogue_chat_supported(model));
-    assert!(app.catalogue_module_setup_supported(key)?);
-    let before = app.catalogue_modules(key)?;
-    let cancel = DownloadCancellation::new();
-    for result in [
-        app.download_catalogue_module(key, model.artifact().key().id(), &cancel, |_| {}),
-        app.download_required_modules(key, &cancel, |_, _, _, _| {}),
-        app.install_catalogue_model(key, &[], &cancel, |_| {}, "2026-12-28T00:00:00Z")
-            .map(|_| ()),
-    ] {
-        assert!(matches!(
-            result,
-            Err(AppCoreError::ExternalModel(ExternalModelError::Unsupported))
-        ));
-    }
-    assert_eq!(app.catalogue_modules(key)?, before);
-    Ok(())
-}
-
 #[cfg(unix)]
 #[test]
 fn glimmer_setup_keeps_imported_weights_and_downloads_only_the_required_projector()

@@ -56,13 +56,13 @@ pub(crate) fn qualify_release() -> Result<(), Box<dyn std::error::Error>> {
         .find(|model| model.is_inkling())
         .ok_or("Inkling is missing from the catalogue")?;
     if !inkling.is_integrated()
-        || inkling.download_supported()
+        || !inkling.uses_required_module_download()
         || inkling.required_artifacts().count() != 2
         || inkling.companions().len() != 1
         || inkling.companions()[0].kind() != CompanionKind::VisionProjector
         || !inkling.companions()[0].required_for_setup()
     {
-        return Err("Inkling setup differs from the local import profile".into());
+        return Err("Inkling setup differs from the required-module profile".into());
     }
     let worker = executable.with_file_name("minutus-glimmer-worker");
     let protocol = serde_json::from_slice::<serde_json::Value>(RUNTIME_LOCK)?["protocol"]

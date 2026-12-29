@@ -533,12 +533,6 @@ impl ModelManifest {
             || self.key().id() == "meta-models/muse-glimmer-1.5-30b"
     }
 
-    /// Whether Minutus can download the files for this release.
-    #[must_use]
-    pub fn download_supported(&self) -> bool {
-        !self.is_inkling()
-    }
-
     /// Whether this is the Inkling descriptor-worker profile.
     #[must_use]
     pub fn is_inkling(&self) -> bool {

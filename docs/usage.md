@@ -36,11 +36,12 @@ See the [pinned model files](https://huggingface.co/meta-models/Muse-Glimmer-1.5
 [licence](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/blob/916bf4e6737f6e99751310a7d4c569f21da516aa/LICENSE)
 and [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/blob/916bf4e6737f6e99751310a7d4c569f21da516aa/USAGE_POLICY.md).
 
-On signed Apple Silicon builds, set up Inkling 2 Mini with **Import local
-files**. Select `Inkling-2-Mini-IQ4_NL.gguf` and
-`mmproj-Inkling-2-Mini-BF16.gguf` for their respective modules. The required
-files total 17.02 GiB. After both files are verified, choose Inkling in the
-composer. The 32K context allocation is provisional.
+On signed Apple Silicon builds, choose **Download** for Inkling 2 Mini or
+import `Inkling-2-Mini-IQ4_NL.gguf` and `mmproj-Inkling-2-Mini-BF16.gguf`.
+The required files total 17.02 GiB. After both files are verified, choose
+Inkling in the composer. A new attachment becomes the image Inkling sees.
+A text follow-up can refer to the latest eligible image. The 32K context
+allocation is provisional.
 
 Muse Glimmer 1.0 has been retired. Existing chats stay readable. A chat using
 1.0 moves to 1.5 when the replacement is ready and shows an in-chat notice.

@@ -39,6 +39,8 @@ mod budget_tests;
 mod continuity_tests;
 #[cfg(test)]
 mod final_answer_tests;
+#[cfg(all(test, unix))]
+mod inkling_image_tests;
 #[cfg(test)]
 mod tests;
 
@@ -413,8 +415,21 @@ impl AppCore {
             working.message_range(),
             focused_call_ids.as_ref(),
         );
-        let presentation =
-            presentation.request_projection_for_candidates(self, message_asset_ids(&history))?;
+        let candidates = message_asset_ids(&history);
+        let mut presentation =
+            presentation.request_projection_for_candidates(self, candidates.iter().cloned())?;
+        let inkling = self
+            .conversation_model(&conversation.id)?
+            .is_some_and(|selection| {
+                self.model_catalogue.models().iter().any(|model| {
+                    model.key().id() == selection.model_id
+                        && model.key().version() == selection.model_version
+                        && model.is_inkling()
+                })
+            });
+        if inkling {
+            presentation.limit_inkling_images(conversation, &candidates);
+        }
         let mut asset_ids = Vec::new();
         for message in &history {
             let _ = prompt_message(message, &mut asset_ids, &presentation, None)?;
@@ -762,6 +777,7 @@ impl AppCore {
         scope: ChatPromptScope<'_>,
         continuation: Option<&crate::ChatPromptContinuation>,
     ) -> Result<PreparedChatGeneration, AppCoreError> {
+        let binding = profile.binding();
         let semantic = working_context::semantic::semantic_summary(
             self,
             generation_id,
@@ -774,14 +790,14 @@ impl AppCore {
         let (budget, default_final_response, reasoning_strength) = scope.prompt_budget(
             ledger.as_ref(),
             execution_profile,
-            (profile.binding().adapter(), profile.context_tokens()),
+            (binding.adapter(), profile.context_tokens()),
             maximum_output_tokens,
         );
         let rich_evidence = working_context::rich_evidence::prompt_checkpoint(
             self,
             conversation,
             working,
-            profile.binding(),
+            binding,
             execution_profile.work,
             presentation.retains_presentations(),
         )?;
@@ -792,20 +808,17 @@ impl AppCore {
             working.message_range(),
             focused_call_ids.as_ref(),
             compact_completed_exchanges,
-            uses_native_history(profile.binding().adapter()),
+            uses_native_history(binding.adapter()),
         );
-        let presentation = presentation.resolve_for_candidates(
-            self,
-            &profile.binding().identity_sha256(),
-            message_asset_ids(&history),
-        )?;
+        let presentation =
+            self.resolve_working_presentation(conversation, &history, presentation, binding)?;
         let projection = ledger.as_ref().map(ExecutionLedger::model_projection);
         let (request, asset_ids) = Self::build_working_chat_request(
             conversation,
             WorkingPromptAdapterContext {
                 current_date,
                 tools,
-                adapter: profile.binding().adapter(),
+                adapter: binding.adapter(),
                 reasoning_strength,
             },
             WorkingPromptContext {
@@ -822,7 +835,7 @@ impl AppCore {
         let (prompt, prompt_continuation) = prepare_provider_prompt(
             request,
             &asset_ids,
-            profile.binding(),
+            binding,
             continuation,
             (generation_id, conversation),
             scope,
@@ -842,7 +855,7 @@ impl AppCore {
             prompt_continuation,
             prompt,
             asset_ids,
-            binding: profile.binding().clone(),
+            binding: binding.clone(),
             context_tokens: profile.context_tokens(),
             output_tokens: budget.output_tokens,
             admitted_prompt_tokens,
@@ -862,6 +875,25 @@ impl AppCore {
             dialogue_checkpoint_advanced: false,
             narrative_checkpoint: semantic.diagnostic_name(),
         })
+    }
+
+    fn resolve_working_presentation(
+        &self,
+        conversation: &Conversation,
+        history: &[Message],
+        presentation: &RichInputPresentationPolicy,
+        binding: &GenerationBinding,
+    ) -> Result<ResolvedRichInputPresentationPolicy, AppCoreError> {
+        let candidates = message_asset_ids(history);
+        let mut presentation = presentation.resolve_for_candidates(
+            self,
+            &binding.identity_sha256(),
+            candidates.iter().cloned(),
+        )?;
+        if binding.adapter() == ModelAdapterKind::InklingNative {
+            presentation.limit_inkling_images(conversation, &candidates);
+        }
+        Ok(presentation)
     }
 
     fn inference_profile_for_selection(
