@@ -115,9 +115,10 @@ fn catalogue_snapshot(core: &AppCore) -> Result<Vec<CatalogueModel>, IpcError> {
                 provider_available: core
                     .catalogue_provider_available(model.key())
                     .map_err(app_core_error)?,
-                capabilities: capability_labels(model.capabilities()),
+                capabilities: capability_labels(model),
                 context_limit_tokens: model.capabilities().context_limit_tokens(),
                 max_images,
+                download_supported: model.download_supported(),
                 download_bytes: if model.is_mlx() {
                     bundle_download_bytes
                 } else {
@@ -285,7 +286,8 @@ fn validate_selection(selection: &ModelSelection) -> Result<(), IpcError> {
     Ok(())
 }
 
-fn capability_labels(capabilities: &model_runtime::ModelCapabilities) -> Vec<String> {
+fn capability_labels(model: &model_runtime::ModelManifest) -> Vec<String> {
+    let capabilities = model.capabilities();
     let mut labels = vec!["Text chat".to_owned()];
     if capabilities.native_image_input() {
         labels.push("Image understanding".to_owned());
@@ -297,8 +299,13 @@ fn capability_labels(capabilities: &model_runtime::ModelCapabilities) -> Vec<Str
         labels.push("Separate reasoning".to_owned());
     }
     labels.push(format!(
-        "{}K context",
-        capabilities.context_limit_tokens() / 1024
+        "{}K context{}",
+        capabilities.context_limit_tokens() / 1024,
+        if model.is_inkling() {
+            " (provisional)"
+        } else {
+            ""
+        }
     ));
     labels
 }

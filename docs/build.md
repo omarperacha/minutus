@@ -172,15 +172,16 @@ the separate Staging identity for feature qualification when retaining a release
 profile for the previous build. Building alone does not migrate application data;
 the migration runs when that application profile is opened.
 
-## Inkling model qualification in signed Staging
+## Inkling 2 Mini on Apple Silicon
 
-The Apple Silicon Staging bundle exposes Inkling 2 Mini for development
-qualification. Setup verifies the pinned IQ4_NL weights
-and BF16 projector independently and can mix imported files and downloads.
-Imports remain in place under read-only bookmarks. After setup, select Inkling
-in the composer to exercise its pinned GGUF renderer and output parser. Exact
-admission and generation use the sealed descriptor worker with two read-only
-descriptors over protocol 2. Inkling uses full prefill and target-only
-generation. The Staging defaults are a 32,768-token context candidate and
-a per-pass allowance of up to 2,048 generated tokens. Public acquisition
-and supported context and memory tiers have separate review gates.
+Signed Apple Silicon release and Staging bundles expose Inkling 2 Mini for
+local import. In model setup, choose **Import local files** and select the
+pinned IQ4_NL weights and matching BF16 image projector. Minutus verifies each
+file and retains a read-only bookmark to its original location. In-app
+downloads are disabled for Inkling while the acquisition review is open.
+
+After setup, choose Inkling in the composer. Admission and generation use
+the sealed descriptor worker with two read-only descriptors over protocol 2.
+Inkling uses full prefill and target-only generation. The current profile
+allocates 32,768 context tokens provisionally. Supported context and memory
+tiers remain subject to qualification.

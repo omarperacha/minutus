@@ -277,14 +277,16 @@ and RAM caches disabled. The engine can fall back to full prefill when the
 rendered prefix or a usable checkpoint is unavailable. Unscoped requests
 retire their worker after use.
 
-Inkling 2 Mini uses the same transport in signed Apple Silicon Staging. Its
+Inkling 2 Mini uses the same transport in signed Apple Silicon release and
+Staging bundles. Its
 separate binding identifies the exact target, BF16 projector, worker, context
 and adapter. The worker admits exactly two descriptors for this profile and
 counts the same embedded GGUF template and image positions used for
 generation. Inkling uses full prefill on every pass. The native stream must
 report zero cache and draft use, a recognised terminal reason and usage
-within the admitted output limit before the host accepts tool calls. Public
-admission and sustained context and memory qualification are separate gates.
+within the admitted output limit before the host accepts tool calls. Setup
+requires verified local files. In-app downloads are disabled while acquisition
+review is open. The 32K context allocation remains provisional.
 
 ### Speech model boundary
 

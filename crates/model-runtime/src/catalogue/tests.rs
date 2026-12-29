@@ -203,7 +203,7 @@ fn unsafe_urls_paths_checksums_sizes_and_limits_fail_closed() -> Result<(), Box<
 }
 
 #[test]
-fn inkling_staging_requires_exact_weights_and_projector_and_keeps_recommendations()
+fn inkling_requires_local_import_of_exact_weights_and_projector_and_keeps_recommendations()
 -> Result<(), Box<dyn Error>> {
     let mut catalogue = bundled_catalogue()?;
     catalogue.add_glimmer_release()?;
@@ -216,6 +216,8 @@ fn inkling_staging_requires_exact_weights_and_projector_and_keeps_recommendation
         return Err("Inkling requires exactly one companion".into());
     };
     assert!(release.is_inkling());
+    assert!(!release.download_supported());
+    assert!(existing.iter().all(ModelManifest::download_supported));
     assert!(release.uses_required_module_download());
     assert!(!release.is_recommended(ModelPlatform::AppleSilicon));
     assert!(!release.supports_platform(ModelPlatform::Other));

@@ -356,7 +356,7 @@ export function App() {
   }
 
   async function installModel(target: CatalogueModel | undefined = model) {
-    if (!target || target.requiredModuleDownload || !progressListenerReady || downloadState === "downloading") return;
+    if (!target || !target.downloadSupported || target.requiredModuleDownload || !progressListenerReady || downloadState === "downloading") return;
     setSelectedModelKey(`${target.id}@${target.version}`);
     setDownloadState("downloading");
     setDownloadError(null);
@@ -501,14 +501,14 @@ export function App() {
                     <div className="managed-model-body">
                       <p>{candidate.capabilities.join(" · ")}</p>
                       <div className="model-specs">
-                        <span>{formatSize(candidate.bundleDownloadBytes)} {candidate.requiredModuleDownload ? "required download" : "complete bundle"}</span>
+                        <span>{formatSize(candidate.bundleDownloadBytes)} {!candidate.downloadSupported ? "required local files" : candidate.requiredModuleDownload ? "required download" : "complete bundle"}</span>
                         {candidate.multipart ? <span>Tested on Apple Silicon with {formatSize(candidate.recommendedMemoryBytes)} unified memory</span> : null}
                         {candidate.setupOnly ? <span>Development file setup</span> : !candidate.providerAvailable ? <span className="model-runtime-warning">Local runtime needs attention</span> : null}
                       </div>
                     </div>
                     <Suspense fallback={<p className="phase-note">Loading module options…</p>}>
                     <ModelFileActions settings model={candidate} disabled={downloadState === "downloading" || activeChatResponse !== null} onChanged={refreshModels}>
-                      {!candidate.requiredModuleDownload && !candidate.installed && !candidate.externalFiles ? (
+                      {candidate.downloadSupported && !candidate.requiredModuleDownload && !candidate.installed && !candidate.externalFiles ? (
                         <button className="secondary-action" type="button"
                           disabled={downloadState === "downloading"}
                           onClick={() => void installModel(candidate)}>
@@ -619,10 +619,10 @@ export function App() {
               </div>
               <div className="model-details">
                 <div className="model-specs">
-                  <span>{formatSize(model.bundleDownloadBytes)} {model.requiredModuleDownload ? "required download" : "complete bundle"}</span>
-                  <span>{model.multipart
+                  <span>{formatSize(model.bundleDownloadBytes)} {!model.downloadSupported ? "required local files" : model.requiredModuleDownload ? "required download" : "complete bundle"}</span>
+                  {model.id !== "thinkingmachines/inkling-2-mini" ? <span>{model.multipart
                     ? `Tested on Apple Silicon with ${formatSize(model.recommendedMemoryBytes)} unified memory`
-                    : `${formatSize(model.recommendedMemoryBytes)} recommended base memory`}</span>
+                    : `${formatSize(model.recommendedMemoryBytes)} recommended base memory`}</span> : null}
                   {!model.providerAvailable ? <span className="model-runtime-warning">Local runtime needs attention</span> : null}
                 </div>
               </div>
@@ -639,7 +639,7 @@ export function App() {
                       <div className="companion-option" key={companion.artifactId}>
                         <span>
                           <strong>{title}</strong>
-                          <small>{description} · {formatSize(companion.downloadBytes)} download · {model.id === "meta-models/muse-glimmer-1.5-30b"
+                          <small>{description} · {formatSize(companion.downloadBytes)}{model.downloadSupported ? " download" : ""} · {model.id === "meta-models/muse-glimmer-1.5-30b"
                             ? (companion.required ? "Required" : "Optional")
                             : "loaded only when needed"}</small>
                         </span>
@@ -697,7 +697,7 @@ export function App() {
                     </button>
                   ) : null}
                 </div>
-              ) : !model.requiredModuleDownload && !model.externalFiles && !moduleSetupActive ? (
+              ) : model.downloadSupported && !model.requiredModuleDownload && !model.externalFiles && !moduleSetupActive ? (
                 <button
                   className="primary-action"
                   type="button"

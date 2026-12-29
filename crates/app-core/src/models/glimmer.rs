@@ -123,11 +123,11 @@ impl AppCore {
         Ok(self)
     }
 
-    /// Adds the internal Inkling chat profile to a sealed descriptor worker.
+    /// Adds the Inkling chat profile to a sealed descriptor worker.
     ///
     /// # Errors
     /// Rejects a missing worker or invalid catalogue release.
-    pub fn with_inkling_staging_profile(mut self) -> Result<Self, AppCoreError> {
+    pub fn with_inkling_profile(mut self) -> Result<Self, AppCoreError> {
         if self.glimmer.is_none() {
             return Err(Qwen4WorkerError::Unavailable.into());
         }

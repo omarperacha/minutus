@@ -158,6 +158,9 @@ impl AppCore {
     ) -> Result<(), AppCoreError> {
         let _activity = self.foreground_activity.begin_chat()?;
         let model = self.module_model(key)?;
+        if !model.download_supported() {
+            return Err(ExternalModelError::Unsupported.into());
+        }
         let artifact = module_artifact(model, artifact_id)?;
         self.download_module(model, artifact, cancellation, &mut progress)
     }
@@ -176,7 +179,7 @@ impl AppCore {
     ) -> Result<(), AppCoreError> {
         let _activity = self.foreground_activity.begin_chat()?;
         let model = self.module_model(key)?;
-        if !model.uses_required_module_download() {
+        if !model.download_supported() || !model.uses_required_module_download() {
             return Err(ExternalModelError::Unsupported.into());
         }
         let modules = self.catalogue_modules(key)?;
