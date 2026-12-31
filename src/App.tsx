@@ -51,6 +51,7 @@ type ProgressSample = {
 const GIBIBYTE = 1024 ** 3;
 const MEBIBYTE = 1024 ** 2;
 const LAST_PROJECT_KEY = "zeta.lastProjectId";
+const LOCAL_MODEL_GUIDANCE = "Local models can give confident but incorrect answers and make mistakes when using tools. Check important results and review file changes.";
 
 function formatSize(bytes: number): string {
   if (bytes < GIBIBYTE) return `${(bytes / MEBIBYTE).toFixed(0)} MiB`;
@@ -486,7 +487,11 @@ export function App() {
               <h1 id="model-management-title">Minutus settings</h1>
               <p>Manage network endpoints, web search, and the local models available across every project.</p>
             </header>
-            <div className="model-management-subheading"><p className="eyebrow">Local models</p><h2>Available models</h2></div>
+            <div className="model-management-subheading">
+              <p className="eyebrow">Local models</p>
+              <h2>Available models</h2>
+              <p className="local-model-guidance">{LOCAL_MODEL_GUIDANCE}</p>
+            </div>
             <div className="model-management-list">
               {settingsCatalogueOrder(orderedModels).map((candidate) => {
                 const isDefault = modelPreferences.defaultModel?.modelId === candidate.id
@@ -585,11 +590,13 @@ export function App() {
 
           {model ? (
             <div className="model-card">
+              <p className="local-model-guidance" id="onboarding-model-guidance">{LOCAL_MODEL_GUIDANCE}</p>
               <div className="onboarding-model-select">
                 <label htmlFor="onboarding-model-select">Local model{moduleSetupActive || model.externalFiles ? <> <span className="model-module-requirement" data-required="true">Required</span></> : null}</label>
                 <div className="onboarding-model-select-control">
                   <select
                     id="onboarding-model-select"
+                    aria-describedby="onboarding-model-guidance"
                     value={`${model.id}@${model.version}`}
                     disabled={downloadState === "downloading" || moduleOperationBusy}
                     onChange={(event) => {

@@ -24,6 +24,13 @@ body {
   user-select: none;
 }
 
+.local-model-guidance {
+  margin: var(--space-2) 0 0;
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
 button,
 input,
 textarea,
