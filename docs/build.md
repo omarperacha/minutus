@@ -171,3 +171,30 @@ An older build rejects that profile rather than silently downgrading it. Use
 the separate Staging identity for feature qualification when retaining a release
 profile for the previous build. Building alone does not migrate application data;
 the migration runs when that application profile is opened.
+
+## Inkling 2 Mini on Apple Silicon
+
+Signed Apple Silicon release and Staging bundles expose Inkling 2 Mini.
+Model setup downloads the pinned IQ4_NL weights and matching BF16 image
+projector from ggml-org on Hugging Face. You can also import either file.
+Minutus verifies each file and bookmarks imported files in their original
+locations. Model setup links the licence and publisher Acceptable Use Policy
+and credits Thinking Machines Lab and ggml-org.
+
+After setup, choose Inkling in the composer. Admission and generation use
+the sealed descriptor worker with two read-only descriptors over protocol 2.
+Inkling uses target-only generation. Signed Apple Silicon release and Staging
+can reuse the live prefix within one conversation, including repeated images
+whose ordered digests match. An added, removed or replaced image forces full
+prefill. Inkling presents one image per pass. A new attachment takes
+precedence over older images, and a text follow-up can use the latest eligible
+image in the chat.
+Staging records `execution_native_pass_failed` in the app profile's
+`dev-diagnostics/zeta-execution-telemetry.jsonl`, with the pass number, a
+fixed native failure code and whether output started. A matching
+`execution_round_attempt_finished` gives the failure category and retryability.
+On an unavailable tool call, `execution_inkling_tool_unavailable` records the
+bounded attempted identifier and the tools advertised for that pass. It omits
+arguments and drops malformed identifiers.
+The current profile allocates 32,768 context tokens provisionally. Supported context and memory
+tiers remain subject to qualification.

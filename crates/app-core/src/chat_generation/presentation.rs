@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 
 use crate::{
-    AppCore, AppCoreError, AssetId, Conversation, MessagePart, ToolOutcome, ToolResultPart,
+    AppCore, AppCoreError, AssetId, Conversation, MessagePart, MessageRole, ToolOutcome,
+    ToolResultPart,
 };
 
 const MAX_PRESENTED_ASSETS: usize = 64;
@@ -152,6 +153,7 @@ impl RichInputPresentationPolicy {
                 .iter()
                 .map(|(id, _, _)| id.clone());
             return Ok(ResolvedRichInputPresentationPolicy {
+                inkling_image_limit_applied: false,
                 suppressed_asset_ids,
                 requested_asset_ids: self
                     .requested_asset_ids
@@ -192,6 +194,7 @@ impl RichInputPresentationPolicy {
             }
         }
         Ok(ResolvedRichInputPresentationPolicy {
+            inkling_image_limit_applied: false,
             suppressed_asset_ids,
             requested_asset_ids: self.requested_asset_ids.clone(),
         })
@@ -199,6 +202,7 @@ impl RichInputPresentationPolicy {
 }
 
 pub(crate) struct ResolvedRichInputPresentationPolicy {
+    inkling_image_limit_applied: bool,
     suppressed_asset_ids: BTreeSet<String>,
     requested_asset_ids: BTreeSet<String>,
 }
@@ -212,11 +216,53 @@ impl ResolvedRichInputPresentationPolicy {
         extend_requested_focus(&self.requested_asset_ids, conversation, focus);
     }
 
+    pub(super) fn limit_inkling_images(
+        &mut self,
+        conversation: &Conversation,
+        candidates: &[AssetId],
+    ) {
+        // A current attachment wins over retained tool evidence and older
+        // dialogue. A text-only follow-up keeps the newest eligible image
+        // without overriding request-local suppression.
+        let explicit = conversation
+            .messages
+            .iter()
+            .rfind(|message| message.role == MessageRole::User)
+            .and_then(|message| {
+                message.parts.iter().find_map(|part| match part {
+                    MessagePart::Asset { asset_id } if candidates.contains(asset_id) => {
+                        Some(asset_id)
+                    }
+                    _ => None,
+                })
+            });
+        let selected = explicit.or_else(|| {
+            candidates
+                .iter()
+                .rfind(|asset_id| !self.suppresses(asset_id))
+        });
+        if let Some(asset_id) = selected {
+            self.suppressed_asset_ids.remove(&asset_id.0);
+        }
+        for asset_id in candidates
+            .iter()
+            .filter(|asset_id| Some(*asset_id) != selected)
+        {
+            self.inkling_image_limit_applied |=
+                self.suppressed_asset_ids.insert(asset_id.0.clone());
+        }
+    }
+
     pub(super) fn suppresses(&self, asset_id: &AssetId) -> bool {
         self.suppressed_asset_ids.contains(&asset_id.0)
     }
 
     pub(super) fn marker(&self) -> Option<&'static str> {
+        if self.inkling_image_limit_applied {
+            return Some(
+                "<rich_input_presentation trust=\"host\">Inkling can see only one image in this round. Other images remain in the chat history. This does not assert comprehension, evidence, authority, or completion.</rich_input_presentation>",
+            );
+        }
         (!self.suppressed_asset_ids.is_empty()).then_some(
             "<rich_input_presentation trust=\"host\">Some duplicate or previously presented rich-input bytes are omitted from this round. This is a transport fact only: it does not assert comprehension, evidence, authority, or completion. A needed reinspection can be requested through the ordinary image-inspection tool within its reported allowance.</rich_input_presentation>",
         )
@@ -225,6 +271,7 @@ impl ResolvedRichInputPresentationPolicy {
     #[cfg(test)]
     pub(crate) fn exact_for_test(asset_ids: impl IntoIterator<Item = AssetId>) -> Self {
         Self {
+            inkling_image_limit_applied: false,
             suppressed_asset_ids: asset_ids.into_iter().map(|asset_id| asset_id.0).collect(),
             requested_asset_ids: BTreeSet::new(),
         }

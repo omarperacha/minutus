@@ -1621,11 +1621,13 @@ pub(super) fn prepare_chat_generation(
             Some(continuation),
         )
         .map_err(|error| {
-            if matches!(
-                error,
-                AppCoreError::Inference(InferenceError::Cancelled)
-                    | AppCoreError::Ollama(model_runtime::OllamaError::Cancelled)
-            ) {
+            if chat_activity.is_cancelled()
+                || matches!(
+                    error,
+                    AppCoreError::Inference(InferenceError::Cancelled)
+                        | AppCoreError::Ollama(model_runtime::OllamaError::Cancelled)
+                )
+            {
                 ChatTerminal::Cancelled
             } else {
                 trace_prompt_preparation_failure(

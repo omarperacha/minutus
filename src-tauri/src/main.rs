@@ -475,6 +475,7 @@ fn main() -> ExitCode {
         .is_some_and(|argument| {
             argument == OsStr::new("--qwen-efficiency-eval")
                 || argument == OsStr::new("--glimmer-usability-eval")
+                || argument == OsStr::new("--inkling-usability-eval")
         })
     {
         return match chat_runtime::run_efficiency_eval() {

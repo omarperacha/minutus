@@ -33,7 +33,9 @@ bundled licences. Include those entries in the full release SBOM alongside the
 other native runtimes and the locked Rust and JavaScript dependencies.
 The package inspection also records the Glimmer worker hash, engine pin and
 transport version. The source build uses CMake and Ninja for that worker and
-checks the sealed app's Glimmer catalogue before reporting success.
+checks the sealed app's Glimmer and Inkling catalogue profiles before reporting
+success. The Inkling smoke check verifies its required download modules and
+worker protocol without loading model files.
 
 ### Glimmer 1.5 release notes
 

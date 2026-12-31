@@ -204,11 +204,14 @@ fn prepare_summary_prompt(
 ) -> Result<crate::PreparedChatPrompt, AppCoreError> {
     #[cfg(unix)]
     if profile.binding().provider() == model_runtime::InferenceProviderKind::GlimmerWorker {
-        return Ok(crate::PreparedChatPrompt::Glimmer15(
+        return Ok(crate::PreparedChatPrompt::DescriptorWorker(
             crate::GlimmerPrompt::new(prompt, scope.activity, None),
         ));
     }
     Ok(match profile.binding().adapter() {
+        ModelAdapterKind::InklingNative => {
+            return Err(AppCoreError::UnsupportedConversationContent);
+        }
         ModelAdapterKind::GlimmerAtem => crate::PreparedChatPrompt::Local {
             rendered: model_runtime::render_model_prompt(ModelAdapterKind::GlimmerAtem, &prompt)?,
             tools: prompt.tools.clone(),

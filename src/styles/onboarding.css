@@ -62,6 +62,11 @@ h1 {
   text-align: left;
 }
 
+.model-card > .local-model-guidance {
+  max-width: 470px;
+  margin: 0 0 var(--space-5);
+}
+
 .onboarding-model-select {
   display: grid;
   gap: var(--space-3);

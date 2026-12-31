@@ -10,9 +10,9 @@ capabilities and memory recommendations. Larger contexts need more memory.
 
 Choose **Import local files** to expand the module list. Every module is labelled
 **Required** or **Optional**, including after it is ready. Each module has its own
-**Import** and **Download** actions. The file picker names that specific module and
-its full expected filename; choosing a file starts its SHA-256 verification
-immediately. Cancelling the picker leaves all previously verified modules intact.
+**Import** action and offers **Download** when Minutus supports downloads for that
+model. The file picker names the specific module and its full expected filename.
+Choosing a file starts its SHA-256 verification immediately. Cancelling the picker leaves all previously verified modules intact.
 A similarly named file or different quantisation is not enough.
 
 You can mix sources: import the main weights and download just the missing
@@ -35,6 +35,13 @@ limits. It runs offline after its required files have been verified.
 See the [pinned model files](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/tree/916bf4e6737f6e99751310a7d4c569f21da516aa),
 [licence](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/blob/916bf4e6737f6e99751310a7d4c569f21da516aa/LICENSE)
 and [usage policy](https://huggingface.co/meta-models/Muse-Glimmer-1.5-30B-GGUF/blob/916bf4e6737f6e99751310a7d4c569f21da516aa/USAGE_POLICY.md).
+
+On signed Apple Silicon builds, choose **Download** for Inkling 2 Mini or
+import `Inkling-2-Mini-IQ4_NL.gguf` and `mmproj-Inkling-2-Mini-BF16.gguf`.
+The required files total 17.02 GiB. After both files are verified, choose
+Inkling in the composer. A new attachment becomes the image Inkling sees.
+A text follow-up can refer to the latest eligible image. The 32K context
+allocation is provisional.
 
 Muse Glimmer 1.0 has been retired. Existing chats stay readable. A chat using
 1.0 moves to 1.5 when the replacement is ready and shows an in-chat notice.

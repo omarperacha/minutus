@@ -114,7 +114,7 @@ impl AppCore {
     ) -> Result<u32, AppCoreError> {
         let model = self.validated_chat_selection(selection)?;
         #[cfg(unix)]
-        if model.key().id() == model_runtime::glimmer_native::MODEL_ID {
+        if model.key().id() == model_runtime::glimmer_native::MODEL_ID || model.is_inkling() {
             self.glimmer_binding(
                 model,
                 context_tokens.unwrap_or(model.defaults().context_tokens()),
@@ -331,7 +331,7 @@ impl AppCore {
         let images = self.read_generation_images(asset_ids)?;
         match prompt {
             #[cfg(unix)]
-            PreparedChatPrompt::Glimmer15(prompt) => self.glimmer_generate(
+            PreparedChatPrompt::DescriptorWorker(prompt) => self.glimmer_generate(
                 prompt.pass(generation_id, binding, (context_tokens, output_tokens)),
                 &prompt.request,
                 &images,

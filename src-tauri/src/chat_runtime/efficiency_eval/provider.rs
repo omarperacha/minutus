@@ -18,11 +18,10 @@ pub(super) fn initialize(
     application: &Path,
     tokenizer: &Path,
     files: &[OsString],
-    glimmer: bool,
+    packaged: Option<&str>,
 ) -> EvalResult<(AppCore, Option<ModelSelection>)> {
-    if !files.is_empty() {
-        let (core, selection) =
-            initialize_packaged(directory, application, tokenizer, files, glimmer)?;
+    if let Some(id) = packaged {
+        let (core, selection) = initialize_packaged(directory, application, tokenizer, files, id)?;
         return Ok((core, Some(selection)));
     }
     let models = std::env::var_os("ZETA_DEV_OLLAMA_MODELS")
@@ -87,7 +86,7 @@ fn initialize_packaged(
     application: &Path,
     tokenizer: &Path,
     files: &[OsString],
-    glimmer: bool,
+    id: &str,
 ) -> EvalResult<(AppCore, ModelSelection)> {
     let runtime = application
         .parent()
@@ -101,11 +100,6 @@ fn initialize_packaged(
         application,
     )?;
     let core = crate::model_file_access::configure(core, application)?;
-    let id = if glimmer {
-        "meta-models/muse-glimmer-1.5-30b"
-    } else {
-        "qwen/qwen4-35b-a3b"
-    };
     let model = core
         .model_catalogue()
         .models()
@@ -119,7 +113,7 @@ fn initialize_packaged(
                 .companions()
                 .iter()
                 .filter(|item| {
-                    glimmer
+                    id == "meta-models/muse-glimmer-1.5-30b"
                         && files.len() == 3
                         && item.kind() == model_runtime::CompanionKind::DraftModel
                 })

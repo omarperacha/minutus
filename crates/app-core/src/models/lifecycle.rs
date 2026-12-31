@@ -316,6 +316,15 @@ impl AppCore {
     /// Whether the host has an adapter and provider for the catalogue release.
     #[must_use]
     pub fn catalogue_chat_supported(&self, model: &model_runtime::ModelManifest) -> bool {
+        if model.is_inkling() {
+            #[cfg(unix)]
+            return model.is_integrated()
+                && self
+                    .glimmer_binding(model, model.defaults().context_tokens())
+                    .is_ok();
+            #[cfg(not(unix))]
+            return false;
+        }
         #[cfg(unix)]
         if model.multipart().is_some() {
             return self.qwen4_chat_supported(model);
@@ -336,7 +345,7 @@ impl AppCore {
                     && model.key().version() == selection.model_version
             })
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
-        if model.multipart().is_some() {
+        if model.multipart().is_some() || model.is_inkling() {
             if !self.catalogue_chat_supported(model) {
                 return Err(AppCoreError::UnsupportedConversationContent);
             }
@@ -543,7 +552,8 @@ impl AppCore {
         }
         let result = if self.qwen4_chat_supported(model) {
             self.check_qwen4_startup(model.key(), request_id, activity)
-        } else if model.key().id() == model_runtime::glimmer_native::MODEL_ID {
+        } else if model.key().id() == model_runtime::glimmer_native::MODEL_ID || model.is_inkling()
+        {
             self.check_glimmer_startup(model, activity)
         } else {
             self.ensure_selected_chat_model_loaded_for_assets(executable, selection, false)
@@ -636,7 +646,7 @@ impl AppCore {
         let companion = model
             .companion(artifact_id)
             .ok_or(AppCoreError::InvalidCompanionSelection)?;
-        if model.multipart().is_some() || model.key().id() == "meta-models/muse-glimmer-1.5-30b" {
+        if model.uses_required_module_download() {
             return Ok(self.catalogue_modules(key)?.iter().any(|module| {
                 module.artifact_id == artifact_id
                     && module.registration_state == ipc_types::ModelRegistrationState::Available

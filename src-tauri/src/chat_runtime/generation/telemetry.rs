@@ -843,6 +843,26 @@ pub(super) fn trace_plan_tool_results(
 ) {
 }
 
+#[cfg(all(debug_assertions, unix))]
+pub(super) fn trace_native_pass_failure(
+    core: &AppCore,
+    request_id: &RequestId,
+    conversation: &Conversation,
+    round: usize,
+    failure: model_runtime::qwen4::Qwen4WorkerError,
+    output_started: bool,
+) {
+    core.record_development_tool_trace(&serde_json::json!({
+        "event": "execution_native_pass_failed",
+        "requestId": request_id.0,
+        "conversationId": conversation.id.0,
+        "round": round,
+        "outputStarted": output_started,
+        // This enum carries only fixed labels, never provider or user content.
+        "failureKind": format!("{failure:?}"),
+    }));
+}
+
 #[cfg(debug_assertions)]
 pub(super) fn trace_model_stream_rejection(
     core: &AppCore,

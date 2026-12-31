@@ -61,7 +61,19 @@ impl ModelCatalogue {
     /// # Errors
     /// Rejects an invalid or duplicate release.
     pub fn add_glimmer_release(&mut self) -> Result<(), CatalogueError> {
-        let catalogue = Self::parse_json(include_str!("../../catalogue/glimmer.json"))?;
+        self.append_release(include_str!("../../catalogue/glimmer.json"))
+    }
+
+    /// Adds the separately gated Inkling release.
+    ///
+    /// # Errors
+    /// Rejects an invalid or duplicate release.
+    pub fn add_inkling_release(&mut self) -> Result<(), CatalogueError> {
+        self.append_release(include_str!("../../catalogue/inkling.json"))
+    }
+
+    fn append_release(&mut self, json: &str) -> Result<(), CatalogueError> {
+        let catalogue = Self::parse_json(json)?;
         for model in catalogue.models {
             if self.model(model.key()).is_some() {
                 return Err(CatalogueError::DuplicateModel(model.key().clone()));

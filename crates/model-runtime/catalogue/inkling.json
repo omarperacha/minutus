@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 5,
+  "models": [
+    {
+      "id": "thinkingmachines/inkling-2-mini",
+      "version": "0bdc580634ceac4c4d921f452777bf44228de9af",
+      "displayName": "Inkling 2 Mini \u00b7 IQ4_NL",
+      "artifact": {
+        "id": "target-iq4-nl",
+        "fileName": "Inkling-2-Mini-IQ4_NL.gguf",
+        "format": "gguf",
+        "downloadUrl": "https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/resolve/0bdc580634ceac4c4d921f452777bf44228de9af/Inkling-2-Mini-IQ4_NL.gguf?download=true",
+        "downloadBytes": 17627940768,
+        "installedBytes": 17627940768,
+        "sha256": "cbdf3fa9dc50a4124977980f37da4f1fa764b0cfe800d275cd43d26ce2a81af4"
+      },
+      "companions": [
+        {
+          "id": "vision-projector-bf16",
+          "kind": "visionProjector",
+          "required": true,
+          "fileName": "mmproj-Inkling-2-Mini-BF16.gguf",
+          "format": "gguf",
+          "downloadUrl": "https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF/resolve/0bdc580634ceac4c4d921f452777bf44228de9af/mmproj-Inkling-2-Mini-BF16.gguf?download=true",
+          "downloadBytes": 641805984,
+          "installedBytes": 641805984,
+          "sha256": "e914997fe07fb2066bfdce855ec7275c15bc2b624e5423149f1027839593d9cb",
+          "compatibilityVersion": "0bdc580634ceac4c4d921f452777bf44228de9af",
+          "memoryRequirementBytes": 641805984
+        }
+      ],
+      "companionCompatibilityVersion": "0bdc580634ceac4c4d921f452777bf44228de9af",
+      "multimodalProfile": {
+        "projectorArtifactId": "vision-projector-bf16",
+        "imageTokens": 2048,
+        "maxImages": 1
+      },
+      "recommendedMemoryBytes": 34359738368,
+      "defaults": {
+        "contextTokens": 32768,
+        "outputTokens": 2048
+      },
+      "integrationStatus": "integrated",
+      "capabilities": {
+        "features": [
+          "textInput",
+          "imageInput",
+          "structuredToolCalls",
+          "separateReasoningOutput"
+        ],
+        "contextLimitTokens": 32768
+      },
+      "backend": {
+        "kind": "llamaCpp",
+        "compatibilityVersion": "b4db4ebf88c515e9d525c4065748741e0912e829"
+      },
+      "licenseUrl": "https://www.apache.org/licenses/LICENSE-2.0",
+      "usagePolicyUrl": "https://thinkingmachines.ai/model-acceptable-use-policy/"
+    }
+  ]
+}

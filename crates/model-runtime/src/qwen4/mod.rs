@@ -27,7 +27,34 @@ pub const QWEN4_STRICT_SPLIT_SHA256: &str =
 
 use std::{error::Error, fmt};
 
-/// Failures at the local native Qwen4 boundary, without paths or worker text.
+/// Content-free reason for rejecting an Inkling worker response.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InklingResponseFailure {
+    /// The worker sent a structured error frame.
+    WorkerErrorFrame,
+    /// The accumulated output exceeded the byte cap.
+    OutputTooLarge,
+    /// A streamed choice, delta or tool fragment had an invalid shape.
+    InvalidDelta,
+    /// The reported stop reason did not match the emitted calls.
+    InvalidFinishReason,
+    /// Generation usage was missing or exceeded its admitted allowance.
+    InvalidUsage,
+    /// Cached prompt tokens exceeded the allowed prefix length.
+    InvalidCacheUsage,
+    /// A target-only response reported draft use.
+    UnexpectedDraftUsage,
+    /// Tool-call fragment indexes were not contiguous.
+    InvalidToolSequence,
+    /// A call named a tool unavailable for the pass.
+    UnknownTool,
+    /// A tool call had a missing, malformed or repeated ID.
+    InvalidToolId,
+    /// Tool arguments were not a complete JSON object.
+    InvalidToolArguments,
+}
+
+/// Failures at the local native worker boundary, without paths or worker text.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Qwen4WorkerError {
     /// No supported or valid pinned executable is available.
@@ -38,6 +65,8 @@ pub enum Qwen4WorkerError {
     InvalidAdmission,
     /// The peer violated the framing or generation contract.
     InvalidResponse,
+    /// The Inkling response violated a specific output contract.
+    InklingResponse(InklingResponseFailure),
     /// The host cancelled the operation.
     Cancelled,
     /// The peer exceeded a startup, write or response idle deadline.
@@ -53,6 +82,7 @@ impl fmt::Display for Qwen4WorkerError {
             Self::WorkerFailed => "The Qwen4 worker or its private channel failed",
             Self::InvalidAdmission => "The request exceeds native Qwen4 limits",
             Self::InvalidResponse => "The Qwen4 worker returned an invalid response",
+            Self::InklingResponse(_) => "The Inkling worker returned an invalid response",
             Self::Cancelled => "Qwen4 inference was cancelled",
             Self::Deadline => "The Qwen4 worker did not respond before its deadline",
             Self::UnconfirmedRetirement => "The Qwen4 worker's retirement could not be confirmed",

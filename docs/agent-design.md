@@ -293,6 +293,9 @@ Read this reference when changing agent behaviour, tools or orchestration; the
   outside ordinary stage focus. Recovery preserves original pixels and established
   results, not the exhausted round's uncommitted reasoning. Presentation remains
   a transport fact, never evidence of comprehension or stage completion.
+  Inkling's single-image prompt reserves its slot for an attachment in the latest
+  user message. On text-only follow-ups the newest eligible image can fill
+  that slot. Omitted images stay in conversation history.
 
 ## Discovery and request binding
 

@@ -1508,7 +1508,11 @@ contextLimitTokens: number,
  */
 maxImages: number,
 /**
- * Expected download size in bytes.
+ * Whether setup can download files from within Minutus.
+ */
+downloadSupported: boolean,
+/**
+ * Expected weight file size in bytes.
  */
 downloadBytes: number,
 /**

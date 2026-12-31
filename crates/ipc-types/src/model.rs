@@ -128,7 +128,7 @@ pub struct CatalogueModule {
     pub source: Option<ModelModuleSource>,
 }
 
-/// One downloadable model release exposed by the Rust-owned catalogue.
+/// One model release exposed by the Rust-owned catalogue.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, TS)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 #[allow(clippy::struct_excessive_bools)]
@@ -151,7 +151,9 @@ pub struct CatalogueModel {
     pub context_limit_tokens: u32,
     /// Images accepted in one request with the current verified installation.
     pub max_images: u32,
-    /// Expected download size in bytes.
+    /// Whether setup can download files from within Minutus.
+    pub download_supported: bool,
+    /// Expected weight file size in bytes.
     #[ts(type = "number")]
     pub download_bytes: u64,
     /// Expected transferred size of the standard download before any modules are installed.

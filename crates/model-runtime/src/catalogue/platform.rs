@@ -36,7 +36,7 @@ impl ModelManifest {
     /// Whether this distribution can execute on the supplied platform.
     #[must_use]
     pub fn supports_platform(&self, platform: ModelPlatform) -> bool {
-        !self.is_mlx() || platform == ModelPlatform::AppleSilicon
+        !(self.is_mlx() || self.is_inkling()) || platform == ModelPlatform::AppleSilicon
     }
 
     /// Whether this process may expose, install or execute this distribution.

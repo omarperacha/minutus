@@ -32,6 +32,16 @@ const MAX_RESPONSE: usize = 256 * 1024;
 const PREFILL_TIMEOUT: Duration = Duration::from_mins(10);
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_mins(2);
 
+/// Model-specific chat policies on the sealed descriptor worker transport.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum DescriptorChatProfile {
+    /// The existing Glimmer 1.5 renderer and ATEM parser.
+    #[default]
+    Glimmer,
+    /// The Inkling 2 Mini renderer and parser.
+    Inkling,
+}
+
 fn frame(
     process: &mut Qwen4Worker,
     cancel: &DownloadCancellation,
@@ -62,6 +72,7 @@ pub struct GlimmerDraftUsage {
 pub struct GlimmerWorker {
     process: Qwen4Worker,
     context: u32,
+    profile: DescriptorChatProfile,
     last_images: Option<Vec<[u8; 32]>>,
 }
 
@@ -75,8 +86,12 @@ impl GlimmerWorker {
         files: &[RegisteredModelFile],
         context: u32,
         cancel: &DownloadCancellation,
+        profile: DescriptorChatProfile,
     ) -> Result<Self, Failure> {
-        if !(4096..=CONTEXT_TOKENS).contains(&context) || !(2..=3).contains(&files.len()) {
+        if !(4096..=CONTEXT_TOKENS).contains(&context)
+            || !(2..=3).contains(&files.len())
+            || (profile == DescriptorChatProfile::Inkling && files.len() != 2)
+        {
             return Err(Failure::InvalidAdmission);
         }
         if cancel.is_cancelled() {
@@ -102,6 +117,7 @@ impl GlimmerWorker {
                 Ok(Self {
                     process,
                     context,
+                    profile,
                     last_images: None,
                 })
             }
@@ -119,6 +135,9 @@ impl GlimmerWorker {
         reuse_prefix: bool,
         cancel: &DownloadCancellation,
     ) -> Result<u64, Failure> {
+        if self.profile != chat.profile {
+            return Err(Failure::InvalidAdmission);
+        }
         let bytes = serde_json::to_vec(
             &json!({"op": operation, "chat": chat.request, "reuse_prefix": reuse_prefix}),
         )
@@ -162,7 +181,8 @@ impl GlimmerWorker {
         self.request("count", chat, false, cancel)
     }
 
-    /// Streams one admitted prompt through the private channel.
+    /// Streams one admitted prompt and reports an unavailable Inkling tool
+    /// through a separate bounded diagnostic callback.
     ///
     /// # Errors
     /// Rejects malformed, unapproved or incomplete output and propagates cancellation.
@@ -172,18 +192,20 @@ impl GlimmerWorker {
         allow_reuse: bool,
         cancel: &DownloadCancellation,
         mut emit: impl FnMut(GenerationEvent),
+        rejected_tool: impl FnMut(Option<&str>),
     ) -> Result<GlimmerDraftUsage, Failure> {
         // Native image-span IDs are opaque. Permit a warm prefix only when the complete
         // ordered set of managed image byte digests matches the previous generation.
         let previous_images = self.last_images.take();
         let reuse = allow_reuse && previous_images.as_ref() == Some(&chat.images);
-        self.request("chat", chat, reuse, cancel)?;
-        let mut decoder = stream::Decoder::default();
+        let occupied = self.request("chat", chat, reuse, cancel)?;
+        let cached_prefix_limit = if reuse { occupied } else { 0 };
+        let mut decoder = stream::Decoder::new(self.profile, cached_prefix_limit);
         let mut response_timeout = PREFILL_TIMEOUT;
         loop {
             let response = frame(&mut self.process, cancel, response_timeout)?;
             if response["end"] == true {
-                let result = decoder.finish(&chat.tools, emit)?;
+                let result = decoder.finish(&chat.tools, chat.limit, emit, rejected_tool)?;
                 if allow_reuse {
                     self.last_images = Some(chat.images.clone());
                 }

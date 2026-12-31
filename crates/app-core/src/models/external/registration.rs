@@ -164,7 +164,7 @@ impl AppCore {
         }))
     }
 
-    /// Removes the registration, private managed multipart files and legacy runtime aliases.
+    /// Removes a registration and the managed modules or runtime aliases it owns.
     ///
     /// # Errors
     /// Returns runtime or persistence failures. External targets are never deleted.
@@ -174,14 +174,16 @@ impl AppCore {
             .model_catalogue
             .model(key)
             .ok_or(AppCoreError::CatalogueModelNotFound)?;
-        if model.multipart().is_some() {
-            if !self.multipart_setup_supported(model) {
+        if model.multipart().is_some() || model.is_inkling() {
+            if !(self.multipart_setup_supported(model)
+                || (model.is_inkling() && model.is_manageable()))
+            {
                 return Err(ExternalModelError::Unsupported.into());
             }
             #[cfg(unix)]
             let _native = self.qwen4.legacy_admission()?;
             let registration = self.external_registration(model)?;
-            self.remove_multipart_downloads(model, registration.as_ref())?;
+            self.remove_managed_modules(model, registration.as_ref())?;
             if let Some(registration) = registration {
                 self.with_storage(|storage| storage.forget_external_model(&registration.model_id))?;
                 for file in &registration.files {
@@ -208,6 +210,33 @@ impl AppCore {
             for file in &registration.files {
                 self.external_model_access
                     .release(Path::new(&file.path), file.access_bookmark.as_deref());
+            }
+        }
+        Ok(())
+    }
+
+    fn remove_managed_modules(
+        &self,
+        model: &ModelManifest,
+        registration: Option<&ExternalModelRegistration>,
+    ) -> Result<(), AppCoreError> {
+        for artifact in model.artifacts() {
+            let shared = self.model_catalogue.models().iter().any(|other| {
+                other.key() != model.key()
+                    && other
+                        .artifacts()
+                        .any(|file| file.sha256() == artifact.sha256())
+            });
+            let externally_selected = registration.is_some_and(|record| {
+                record.files.iter().any(|file| {
+                    file.access_bookmark.is_some()
+                        && self
+                            .model_downloads
+                            .owns_artifact_path(artifact, Path::new(&file.path))
+                })
+            });
+            if !shared && !externally_selected {
+                self.model_downloads.remove_artifact(artifact)?;
             }
         }
         Ok(())

@@ -13,6 +13,8 @@ use crate::{ModelCapabilities, ModelOutputFailureKind, PromptRenderRequest};
 pub enum ModelAdapterKind {
     /// Muse Glimmer's recipient channels and ATEM tool protocol.
     GlimmerAtem,
+    /// Inkling's GGUF renderer and native structured output parser.
+    InklingNative,
     /// Qwen's native Ollama messages, tools, images and separated thinking.
     QwenNative,
     /// Qwen4's typed reference chat and native token-ID output.
@@ -25,6 +27,7 @@ impl ModelAdapterKind {
     pub const fn diagnostic_name(self) -> &'static str {
         match self {
             Self::GlimmerAtem => "glimmer_atem",
+            Self::InklingNative => "inkling_native",
             Self::QwenNative => "qwen_native",
             Self::Qwen4Native => "qwen4_native",
         }
@@ -158,6 +161,32 @@ impl GenerationBinding {
             draft_sha256.unwrap_or("target-only")
         );
         binding
+    }
+
+    /// Binds Inkling's distinct adapter and its required projector to the sealed worker.
+    #[must_use]
+    pub fn inkling_native(
+        model: &crate::ModelManifest,
+        projector: &crate::ModelArtifact,
+        worker_sha256: &str,
+        context: u32,
+    ) -> Self {
+        Self {
+            model_id: model.key().id().into(),
+            model_version: model.key().version().into(),
+            model_sha256: model.artifact().sha256().into(),
+            adapter: ModelAdapterKind::InklingNative,
+            adapter_version: "inkling-2-mini-native-v1".into(),
+            tokenizer: ModelTokenizerKind::LlamaCpp,
+            tokenizer_version: model.backend_compatibility_version().into(),
+            provider: InferenceProviderKind::GlimmerWorker,
+            provider_version: format!(
+                "{worker_sha256}:{context}:{}:target-only",
+                projector.sha256()
+            ),
+            capabilities: model.capabilities().clone(),
+            runtime_profile: None,
+        }
     }
 
     /// Creates the pinned Qwen/native-Ollama binding.
@@ -512,9 +541,11 @@ pub fn render_model_prompt(
 ) -> Result<String, PromptAdapterError> {
     match adapter {
         ModelAdapterKind::GlimmerAtem => GlimmerAdapter.render(request),
-        ModelAdapterKind::QwenNative | ModelAdapterKind::Qwen4Native => Err(
-            PromptAdapterError::new(PromptAdapterFailureKind::InvalidContent),
-        ),
+        ModelAdapterKind::InklingNative
+        | ModelAdapterKind::QwenNative
+        | ModelAdapterKind::Qwen4Native => Err(PromptAdapterError::new(
+            PromptAdapterFailureKind::InvalidContent,
+        )),
     }
 }
 
@@ -534,9 +565,9 @@ impl ActiveModelDecoder {
     ) -> Result<Self, ModelOutputFailureKind> {
         match adapter {
             ModelAdapterKind::GlimmerAtem => GlimmerAdapter.decoder(generation_id).map(Self),
-            ModelAdapterKind::QwenNative | ModelAdapterKind::Qwen4Native => {
-                Err(ModelOutputFailureKind::InvalidProtocol)
-            }
+            ModelAdapterKind::InklingNative
+            | ModelAdapterKind::QwenNative
+            | ModelAdapterKind::Qwen4Native => Err(ModelOutputFailureKind::InvalidProtocol),
         }
     }
 }

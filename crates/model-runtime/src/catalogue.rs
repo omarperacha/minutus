@@ -528,7 +528,15 @@ impl ModelManifest {
     /// Whether standard setup acquires only missing, independently verified required modules.
     #[must_use]
     pub fn uses_required_module_download(&self) -> bool {
-        self.multipart().is_some() || self.key().id() == "meta-models/muse-glimmer-1.5-30b"
+        self.multipart().is_some()
+            || self.is_inkling()
+            || self.key().id() == "meta-models/muse-glimmer-1.5-30b"
+    }
+
+    /// Whether this is the Inkling descriptor-worker profile.
+    #[must_use]
+    pub fn is_inkling(&self) -> bool {
+        self.key().id() == "thinkingmachines/inkling-2-mini"
     }
 
     /// Iterates over all required weights in loader order.

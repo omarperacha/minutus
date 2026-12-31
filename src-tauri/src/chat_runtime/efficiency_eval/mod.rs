@@ -13,7 +13,7 @@ mod watchdog;
 mod workspace;
 pub(crate) use tool_scope::tool_denial;
 
-use std::{error::Error, fs, path::PathBuf, sync::Arc};
+use std::{error::Error, ffi::OsStr, fs, path::PathBuf, sync::Arc};
 
 use crate::{
     app_state::ChatGenerationControl, evm_approval::EvmApprovalControl,
@@ -22,16 +22,23 @@ use crate::{
 
 type EvalResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
+fn packaged_model(flag: Option<&OsStr>, file_count: usize) -> EvalResult<Option<&'static str>> {
+    match (flag.and_then(OsStr::to_str), file_count) {
+        (Some("--inkling-usability-eval"), 2) => Ok(Some("thinkingmachines/inkling-2-mini")),
+        (Some("--glimmer-usability-eval"), 2 | 3) => Ok(Some("meta-models/muse-glimmer-1.5-30b")),
+        (Some("--qwen-efficiency-eval"), 4) => Ok(Some("qwen/qwen4-35b-a3b")),
+        (Some("--qwen-efficiency-eval"), 0) => Ok(None),
+        _ => Err("the requested evaluator received the wrong number of model files".into()),
+    }
+}
+
 pub(crate) fn run() -> EvalResult<()> {
-    let glimmer = std::env::args_os().nth(1).as_deref()
-        == Some(std::ffi::OsStr::new("--glimmer-usability-eval"));
+    let argument = std::env::args_os().nth(1);
     let args: Vec<_> = std::env::args_os().skip(2).collect();
-    let (suite_path, directory, files) = match args.as_slice() {
-        [suite, run, files @ ..] if glimmer && matches!(files.len(), 2 | 3) => (suite, run, files),
-        [suite, run, files @ ..] if !glimmer && (files.is_empty() || files.len() == 4) => (suite, run, files),
-        _ if glimmer => return Err("usage: --glimmer-usability-eval SUITE_JSON NEW_RUN_DIRECTORY TARGET PROJECTOR [DRAFT]".into()),
-        _ => return Err("usage: --qwen-efficiency-eval SUITE_JSON NEW_RUN_DIRECTORY [SHARD_1 SHARD_2 SHARD_3 PROJECTOR]".into()),
+    let [suite_path, directory, files @ ..] = args.as_slice() else {
+        return Err("pass the suite, a new run directory and the required model files".into());
     };
+    let packaged = packaged_model(argument.as_deref(), files.len())?;
     let suite_path = fs::canonicalize(suite_path)?;
     let suite = trials::Suite::read(&suite_path)?;
     let directory = PathBuf::from(directory);
@@ -44,7 +51,7 @@ pub(crate) fn run() -> EvalResult<()> {
         .ok_or("executable has no parent")?
         .join("zeta-tokenizer");
     let (core, selection) =
-        provider::initialize(&directory, &application, &executable, files, glimmer)?;
+        provider::initialize(&directory, &application, &executable, files, packaged)?;
     let core = Arc::new(core);
     core.create_project("Local model evaluation", &trials::timestamp()?)?;
     fs::copy(&suite_path, directory.join("suite.json"))?;

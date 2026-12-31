@@ -15,7 +15,8 @@ pub(crate) fn configure(core: AppCore, application: &Path) -> Result<AppCore, Ap
     let Some(worker) = package_worker(application) else {
         return Ok(core);
     };
-    core.with_glimmer_worker(worker, NSProcessInfo::processInfo().physicalMemory())
+    core.with_glimmer_worker(worker, NSProcessInfo::processInfo().physicalMemory())?
+        .with_inkling_profile()
 }
 
 pub(crate) fn qualify_release() -> Result<(), Box<dyn std::error::Error>> {
@@ -48,6 +49,21 @@ pub(crate) fn qualify_release() -> Result<(), Box<dyn std::error::Error>> {
     {
         return Err("Glimmer setup differs from the qualified profile".into());
     }
+    catalogue.add_inkling_release()?;
+    let inkling = catalogue
+        .models()
+        .iter()
+        .find(|model| model.is_inkling())
+        .ok_or("Inkling is missing from the catalogue")?;
+    if !inkling.is_integrated()
+        || !inkling.uses_required_module_download()
+        || inkling.required_artifacts().count() != 2
+        || inkling.companions().len() != 1
+        || inkling.companions()[0].kind() != CompanionKind::VisionProjector
+        || !inkling.companions()[0].required_for_setup()
+    {
+        return Err("Inkling setup differs from the required-module profile".into());
+    }
     let worker = executable.with_file_name("minutus-glimmer-worker");
     let protocol = serde_json::from_slice::<serde_json::Value>(RUNTIME_LOCK)?["protocol"]
         .as_u64()
@@ -58,7 +74,9 @@ pub(crate) fn qualify_release() -> Result<(), Box<dyn std::error::Error>> {
     if !output.status.success() || output.stdout != format!("{protocol}\n").as_bytes() {
         return Err("the signed app could not start the expected Glimmer worker protocol".into());
     }
-    println!("Signed Glimmer release admission, worker protocol and catalogue verified.");
+    println!(
+        "Signed Glimmer and Inkling release admission, worker protocol and catalogue verified."
+    );
     Ok(())
 }
 
