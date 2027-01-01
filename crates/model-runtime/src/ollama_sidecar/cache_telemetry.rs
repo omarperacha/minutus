@@ -37,7 +37,15 @@ pub(super) fn capture(
 fn parse_line(line: &str) -> Option<Value> {
     let slot = number_after(line, "id  ")?;
     let task = number_after(line, "| task ");
-    let fields = if line.contains("checking sim =") {
+    let fields = if line.contains("slot ") && line.contains("| prompt processing, n_tokens = ") {
+        let progress = decimal_after(line, "progress = ")?;
+        let tokens = number_after(line, "n_tokens = ")?;
+        if task.is_none() || tokens == 0 || !(0.0 < progress && progress < 1.0) {
+            return None;
+        }
+        json!({"event": "provider_prefill_in_progress", "processedTokens": tokens,
+               "progress": progress})
+    } else if line.contains("checking sim =") {
         let shared = number_after(line, "(")?;
         let previous = number_after(line, "/")?;
         json!({"event": "provider_cache_prefix", "sharedTokens": shared,
@@ -158,6 +166,25 @@ mod tests {
         assert_eq!(timing["evaluationMs"], 136_403.76);
         assert!(!timing.to_string().contains("private prompt"));
         assert!(parse_line("prompt body with private content").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_real_runner_progress_record_identifies_incomplete_prefill()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let event = parsed(
+            "slot update_slots: id  0 | task 3 | prompt processing, n_tokens =    512, progress = 0.10, t =   1.25 s / 409.60 tokens per second",
+        )?;
+        assert_eq!(event["event"], "provider_prefill_in_progress");
+        assert_eq!(event["backendTaskId"], 3);
+        assert_eq!(event["processedTokens"], 512);
+        for record in [
+            "slot update_slots: id  0 | task 3 | prompt processing, n_tokens = 512, progress = 1.00",
+            "slot update_slots: id  0 | task 3 | prompt processing, n_tokens = 0, progress = 0.10",
+            "slot update_slots: id  0 | task -1 | prompt processing, n_tokens = 512, progress = 0.10",
+        ] {
+            assert!(parse_line(record).is_none());
+        }
         Ok(())
     }
 

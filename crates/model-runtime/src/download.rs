@@ -116,6 +116,18 @@ impl DownloadCancellation {
         }
     }
 
+    /// Couples an existing local phase flag to a separate enclosing request.
+    #[must_use]
+    pub fn for_request_and_local(
+        request_cancelled: Arc<AtomicBool>,
+        cancelled: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            cancelled,
+            request_cancelled: Some(request_cancelled),
+        }
+    }
+
     /// Shares the request flag for operations whose stop also cancels the request.
     #[must_use]
     pub fn for_shared_flag(cancelled: Arc<AtomicBool>) -> Self {

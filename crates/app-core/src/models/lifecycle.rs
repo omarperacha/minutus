@@ -920,6 +920,25 @@ impl AppCore {
         operation(service.provider()?)
     }
 
+    /// Retires the owned Ollama process for a cold, debug-only provider probe.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the runtime is external, busy, or cannot be reaped.
+    #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+    pub fn retire_ollama_for_steering_probe(
+        &self,
+        withhold_receipt: bool,
+    ) -> Result<(), AppCoreError> {
+        let _service = self
+            .ollama_service
+            .try_lock()
+            .map_err(|_| AppCoreError::ForegroundActivityBusy)?;
+        self.ollama_shutdown
+            .confirm_retirement_for_steering_probe(withhold_receipt)
+            .inspect_err(|_| self.qwen4.mark_unconfirmed_retirement())
+    }
+
     #[cfg(test)]
     pub(crate) fn stop_managed_ollama_for_test(&self) -> Result<bool, AppCoreError> {
         self.ollama_shutdown.stop_managed()

@@ -53,8 +53,9 @@ pub use ollama::{
     VerifiedOllamaModel, has_pinned_ollama_manifest,
 };
 pub use ollama_sidecar::{
-    OLLAMA_GUARDIAN_ARGUMENT, OllamaSidecar, OllamaSidecarConfig, OllamaSidecarEndpoint,
-    OllamaSidecarError, OllamaSidecarStatus, PINNED_OLLAMA_VERSION, run_ollama_guardian,
+    OLLAMA_GUARDIAN_ARGUMENT, OllamaGuardianRetirement, OllamaSidecar, OllamaSidecarConfig,
+    OllamaSidecarEndpoint, OllamaSidecarError, OllamaSidecarStatus, PINNED_OLLAMA_VERSION,
+    run_ollama_guardian,
 };
 pub use output_failure::ModelOutputFailureKind;
 pub use prompt::{

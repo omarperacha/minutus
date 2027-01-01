@@ -28,6 +28,8 @@ use crate::blocking_client::BlockingClient;
 mod acceleration;
 #[cfg(debug_assertions)]
 mod cache_telemetry;
+#[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+mod retirement_probe;
 
 /// Ollama release qualified for the bundled Qwen provider.
 pub const PINNED_OLLAMA_VERSION: &str = "0.32.14";
@@ -145,6 +147,8 @@ struct SupervisorState {
     graceful_shutdown: bool,
     endpoint: Option<OllamaSidecarEndpoint>,
     last_exit: Option<ExitStatus>,
+    #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+    retirement_unconfirmed: bool,
 }
 
 /// Rust-owned lifecycle supervisor for the bundled Ollama server.
@@ -171,6 +175,10 @@ impl OllamaSidecar {
         config: &OllamaSidecarConfig,
     ) -> Result<OllamaSidecarEndpoint, OllamaSidecarError> {
         let mut state = self.lock_state()?;
+        #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+        if state.retirement_unconfirmed {
+            return Err(OllamaSidecarError::UnconfirmedRetirement);
+        }
         refresh_state(&mut state)?;
         if state.process.is_some() {
             return Err(OllamaSidecarError::AlreadyRunning);
@@ -209,6 +217,10 @@ impl OllamaSidecar {
     /// Returns an error if the lock or process status is unavailable.
     pub fn status(&self) -> Result<OllamaSidecarStatus, OllamaSidecarError> {
         let mut state = self.lock_state()?;
+        #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+        if state.retirement_unconfirmed {
+            return Err(OllamaSidecarError::UnconfirmedRetirement);
+        }
         refresh_state(&mut state)?;
         if state.process.is_some() {
             Ok(OllamaSidecarStatus::Running)
@@ -375,6 +387,15 @@ fn launch_command(
     Ok((command, graceful_shutdown))
 }
 
+/// Certainty of an Ollama guardian's cleanup after it has reaped its direct child.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OllamaGuardianRetirement {
+    /// The OS confirmed that the owned process group is gone.
+    Confirmed,
+    /// The direct child is reaped but group absence could not be established.
+    Unverified,
+}
+
 /// Runs the native-shell guardian mode for one already-validated launch.
 ///
 /// The caller must invoke this only for the exact private guardian argument.
@@ -386,14 +407,16 @@ fn launch_command(
 ///
 /// Returns an error when Ollama cannot be launched, inspected, terminated or
 /// reaped.
-pub fn run_ollama_guardian(executable: &Path) -> Result<(), OllamaSidecarError> {
+pub fn run_ollama_guardian(
+    executable: &Path,
+) -> Result<OllamaGuardianRetirement, OllamaSidecarError> {
     run_ollama_guardian_with_reader(executable, std::io::stdin())
 }
 
 fn run_ollama_guardian_with_reader(
     executable: &Path,
     mut ownership: impl Read + Send + 'static,
-) -> Result<(), OllamaSidecarError> {
+) -> Result<OllamaGuardianRetirement, OllamaSidecarError> {
     let executable = canonical_file(executable)?;
     let ownership_closed = Arc::new(AtomicBool::new(false));
     let reader_signal = Arc::clone(&ownership_closed);
@@ -452,26 +475,24 @@ fn run_ollama_guardian_with_reader(
         None
     };
     loop {
-        if ollama
+        let child_exited = ollama
             .try_wait()
             .map_err(|source| OllamaSidecarError::Io {
                 operation: "inspect guarded Ollama",
                 source,
             })?
-            .is_some()
-        {
-            return Ok(());
-        }
-        if ownership_closed.load(Ordering::Acquire) {
-            terminate_guarded_ollama(&mut ollama)?;
-            return Ok(());
+            .is_some();
+        if child_exited || ownership_closed.load(Ordering::Acquire) {
+            return terminate_guarded_ollama(&mut ollama);
         }
         thread::sleep(HEALTH_RETRY_DELAY);
     }
 }
 
 #[cfg(unix)]
-fn terminate_guarded_ollama(ollama: &mut Child) -> Result<(), OllamaSidecarError> {
+fn terminate_guarded_ollama(
+    ollama: &mut Child,
+) -> Result<OllamaGuardianRetirement, OllamaSidecarError> {
     let raw_pid = i32::try_from(ollama.id()).map_err(|source| OllamaSidecarError::Io {
         operation: "identify guarded Ollama's process group",
         source: std::io::Error::new(std::io::ErrorKind::InvalidData, source),
@@ -481,7 +502,8 @@ fn terminate_guarded_ollama(ollama: &mut Child) -> Result<(), OllamaSidecarError
         source: std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid child process ID"),
     })?;
     signal_ollama_process_group(process_group, Signal::TERM)?;
-    let deadline = Instant::now() + GRACEFUL_SHUTDOWN_TIMEOUT;
+    let mut deadline = Instant::now() + GRACEFUL_SHUTDOWN_TIMEOUT;
+    let mut force_sent = false;
     let mut child_exited = false;
     loop {
         if !child_exited {
@@ -493,22 +515,19 @@ fn terminate_guarded_ollama(ollama: &mut Child) -> Result<(), OllamaSidecarError
                 })?
                 .is_some();
         }
-        if !ollama_process_group_exists(process_group)? {
-            if !child_exited {
-                ollama.wait().map_err(|source| OllamaSidecarError::Io {
-                    operation: "reap guarded Ollama",
-                    source,
-                })?;
-            }
-            return Ok(());
+        if child_exited
+            && let Some(retirement) =
+                ollama_process_group_retirement(test_kill_process_group(process_group))?
+        {
+            return Ok(retirement);
         }
         if Instant::now() >= deadline {
+            if force_sent {
+                return Err(OllamaSidecarError::UnconfirmedRetirement);
+            }
             signal_ollama_process_group(process_group, Signal::KILL)?;
-            ollama.wait().map_err(|source| OllamaSidecarError::Io {
-                operation: "reap hard-terminated Ollama",
-                source,
-            })?;
-            return Ok(());
+            force_sent = true;
+            deadline = Instant::now() + GRACEFUL_SHUTDOWN_TIMEOUT;
         }
         thread::sleep(HEALTH_RETRY_DELAY);
     }
@@ -529,13 +548,15 @@ fn signal_ollama_process_group(
 }
 
 #[cfg(unix)]
-fn ollama_process_group_exists(process_group: Pid) -> Result<bool, OllamaSidecarError> {
-    match test_kill_process_group(process_group) {
-        Ok(()) => Ok(true),
-        // macOS may report EPERM after the owned group has disappeared and the
-        // numeric group ID now resolves only to unsignalable system state. No
-        // process inherited from our child can have different credentials.
-        Err(rustix::io::Errno::SRCH | rustix::io::Errno::PERM) => Ok(false),
+fn ollama_process_group_retirement(
+    status: Result<(), rustix::io::Errno>,
+) -> Result<Option<OllamaGuardianRetirement>, OllamaSidecarError> {
+    match status {
+        Ok(()) => Ok(None),
+        Err(rustix::io::Errno::SRCH) => Ok(Some(OllamaGuardianRetirement::Confirmed)),
+        // macOS can report EPERM even when our child has been reaped. This
+        // ends ordinary cleanup but is insufficient to authorise a successor.
+        Err(rustix::io::Errno::PERM) => Ok(Some(OllamaGuardianRetirement::Unverified)),
         Err(source) => Err(OllamaSidecarError::Io {
             operation: "inspect guarded Ollama's process group",
             source: source.into(),
@@ -544,7 +565,9 @@ fn ollama_process_group_exists(process_group: Pid) -> Result<bool, OllamaSidecar
 }
 
 #[cfg(not(unix))]
-fn terminate_guarded_ollama(ollama: &mut Child) -> Result<(), OllamaSidecarError> {
+fn terminate_guarded_ollama(
+    ollama: &mut Child,
+) -> Result<OllamaGuardianRetirement, OllamaSidecarError> {
     ollama.kill().map_err(|source| OllamaSidecarError::Io {
         operation: "terminate guarded Ollama",
         source,
@@ -553,7 +576,7 @@ fn terminate_guarded_ollama(ollama: &mut Child) -> Result<(), OllamaSidecarError
         operation: "reap guarded Ollama",
         source,
     })?;
-    Ok(())
+    Ok(OllamaGuardianRetirement::Unverified)
 }
 
 fn await_healthy(
@@ -709,6 +732,8 @@ fn terminate(state: &mut SupervisorState) -> Result<(), OllamaSidecarError> {
 /// Failure while launching or supervising the bundled Ollama runtime.
 #[derive(Debug)]
 pub enum OllamaSidecarError {
+    /// The guardian could not confirm that its owned process group was retired.
+    UnconfirmedRetirement,
     /// The pinned executable is missing or is not a regular file.
     InvalidExecutable,
     /// The private model-store path is not a directory.
@@ -739,6 +764,9 @@ pub enum OllamaSidecarError {
 impl fmt::Display for OllamaSidecarError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::UnconfirmedRetirement => {
+                formatter.write_str("the bundled Ollama process group did not confirm retirement")
+            }
             Self::InvalidExecutable => {
                 formatter.write_str("the bundled Ollama executable is invalid")
             }
@@ -878,6 +906,21 @@ mod tests {
             Path::new("/usr/bin/yes"),
             std::io::Cursor::new(Vec::<u8>::new()),
         )?;
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn group_permission_error_cannot_confirm_retirement() -> Result<(), Box<dyn Error>> {
+        assert_eq!(
+            ollama_process_group_retirement(Err(rustix::io::Errno::PERM))?,
+            Some(OllamaGuardianRetirement::Unverified)
+        );
+        assert_eq!(
+            ollama_process_group_retirement(Err(rustix::io::Errno::SRCH))?,
+            Some(OllamaGuardianRetirement::Confirmed)
+        );
+        assert_eq!(ollama_process_group_retirement(Ok(()))?, None);
         Ok(())
     }
 

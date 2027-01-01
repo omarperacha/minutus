@@ -2,6 +2,8 @@
 
 mod web;
 
+#[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+pub use chat_generation::OllamaProbeAdmissionPhase;
 #[cfg(unix)]
 pub use chat_generation::{GlimmerPrompt, Qwen4Prompt};
 

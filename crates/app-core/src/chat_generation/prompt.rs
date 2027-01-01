@@ -52,6 +52,18 @@ pub(crate) struct ChatPromptScope<'a> {
     pub(crate) activity: Option<&'a Arc<ChatActivityLease>>,
     pub(crate) cancellation: Option<&'a AtomicBool>,
     pub(crate) answer_only_recovery: bool,
+    #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+    observe_ollama_admission: Option<&'a dyn Fn(OllamaProbeAdmissionPhase)>,
+}
+
+/// Exact Ollama admission checkpoints exposed to the signed development probe.
+#[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OllamaProbeAdmissionPhase {
+    /// The official render-only HTTP path delivered its first response bytes.
+    RenderResponse,
+    /// The exact tokenizer returned, before cancellation is checked for admission.
+    CountReturned,
 }
 
 impl ChatPromptScope<'_> {
@@ -613,6 +625,47 @@ impl AppCore {
         )
     }
 
+    /// Qualifies an Ollama pass cancelled at an exact admission boundary.
+    ///
+    /// # Errors
+    /// Rejects foreign leases, cancelled admission, or the ordinary preparation failures.
+    #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the probe observes the ordinary scoped admission with fixture inputs"
+    )]
+    pub fn prepare_ollama_admission_for_steering_probe(
+        &self,
+        generation_id: &str,
+        conversation: &Conversation,
+        current_date: &str,
+        orchestration: ToolOrchestrationContext,
+        execution_profile: ExecutionProfileDecision,
+        activity: &Arc<ChatActivityLease>,
+        cancellation: &AtomicBool,
+        observer: &dyn Fn(OllamaProbeAdmissionPhase),
+    ) -> Result<PreparedChatGeneration, AppCoreError> {
+        self.foreground_activity.validate_chat(activity)?;
+        self.prepare_chat_prompt_scoped(
+            generation_id,
+            conversation,
+            current_date,
+            Vec::new(),
+            256,
+            orchestration,
+            execution_profile,
+            &RichInputPresentationPolicy::default(),
+            ChatPromptScope {
+                activity: Some(activity),
+                cancellation: Some(cancellation),
+                observe_ollama_admission: Some(observer),
+                ..ChatPromptScope::default()
+            },
+            Some(32_768),
+            None,
+        )
+    }
+
     fn chat_prompt_profile(
         &self,
         (generation_id, conversation): (&str, &Conversation),
@@ -1103,14 +1156,8 @@ impl AppCore {
         if output_tokens < 2 || output_tokens > profile.output_tokens() {
             return Err(AppCoreError::InvalidInferenceLimits);
         }
-        let (prompt_tokens, rendered_provider_prompt, prompt_preparation_timing) = self
-            .rendered_prompt_admission(
-                prompt,
-                request,
-                output_tokens,
-                profile,
-                scope.cancellation,
-            )?;
+        let (prompt_tokens, rendered_provider_prompt, prompt_preparation_timing) =
+            self.rendered_prompt_admission(prompt, request, output_tokens, profile, scope)?;
         let images = u64::try_from(request.1.len())
             .map_err(|_| ContextAdmissionError::ArithmeticOverflow)?
             .checked_mul(profile.image_tokens().map_or(0_u64, u64::from))
@@ -1194,7 +1241,10 @@ impl AppCore {
             (generation_id, &[]),
             output_tokens,
             profile,
-            cancellation,
+            ChatPromptScope {
+                cancellation,
+                ..ChatPromptScope::default()
+            },
         )
         .map(|(tokens, _, _)| tokens)
     }
@@ -1205,9 +1255,10 @@ impl AppCore {
         scope: (&str, &[AssetId]),
         output_tokens: u32,
         profile: &model_runtime::ActiveInferenceProfile,
-        cancellation: Option<&AtomicBool>,
+        admission: ChatPromptScope<'_>,
     ) -> Result<(u64, String, PromptPreparationTiming), AppCoreError> {
         let image_count = scope.1.len();
+        let cancellation = admission.cancellation;
         match prompt {
             #[cfg(unix)]
             PreparedChatPrompt::DescriptorWorker(prompt) => {
@@ -1255,14 +1306,31 @@ impl AppCore {
                 let render_started = Instant::now();
                 let rendered = self.with_ollama_provider(|provider| {
                     provider
-                        .render_chat_prompt_with_cancellation(&native, || {
-                            cancellation.is_some_and(|flag| flag.load(Ordering::Acquire))
-                        })
+                        .render_chat_prompt_observing_response(
+                            &native,
+                            || cancellation.is_some_and(|flag| flag.load(Ordering::Acquire)),
+                            || {
+                                #[cfg(all(
+                                    debug_assertions,
+                                    target_os = "macos",
+                                    target_arch = "aarch64"
+                                ))]
+                                if let Some(observe) = admission.observe_ollama_admission {
+                                    observe(OllamaProbeAdmissionPhase::RenderResponse);
+                                }
+                            },
+                        )
                         .map_err(AppCoreError::from)
                 })?;
                 let provider_prompt_render_ms = elapsed_millis(render_started);
                 let tokenization_started = Instant::now();
-                let tokens = self.count_model_text_tokens(model, &rendered)?;
+                let tokens =
+                    self.count_ollama_prompt_tokens(model, &rendered, cancellation, || {
+                        #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+                        if let Some(observe) = admission.observe_ollama_admission {
+                            observe(OllamaProbeAdmissionPhase::CountReturned);
+                        }
+                    })?;
                 let exact_tokenization_ms = elapsed_millis(tokenization_started);
                 Ok((
                     tokens,

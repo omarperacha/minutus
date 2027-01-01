@@ -31,6 +31,8 @@ pub use glimmer::GlimmerPrompt;
 pub(crate) use presentation::ResolvedRichInputPresentationPolicy;
 pub use presentation::{RichInputIdentity, RichInputPresentationPolicy};
 pub(crate) use prompt::ChatPromptScope;
+#[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+pub use prompt::OllamaProbeAdmissionPhase;
 #[cfg(unix)]
 pub use qwen4::Qwen4Prompt;
 pub use scheduling::ToolScheduleLimits;

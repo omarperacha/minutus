@@ -364,14 +364,31 @@ impl OllamaProvider {
         request: &OllamaChatRequest,
         is_cancelled: impl Fn() -> bool,
     ) -> Result<String, OllamaError> {
+        self.render_chat_prompt_observing_response(request, is_cancelled, || ())
+    }
+
+    /// Reports first response bytes on the exact render-only transport.
+    ///
+    /// # Errors
+    /// Returns cancellation, deadline, transport or bounded response errors.
+    pub fn render_chat_prompt_observing_response(
+        &self,
+        request: &OllamaChatRequest,
+        is_cancelled: impl Fn() -> bool,
+        on_response: impl FnOnce(),
+    ) -> Result<String, OllamaError> {
         let request = request.render_only();
         let mut bytes = Vec::new();
+        let mut on_response = Some(on_response);
         super::stream::receive(
             self.config,
             self.url(Operation::Chat),
             serde_json::to_vec(&request).map_err(|_| OllamaError::InvalidRequest)?,
             is_cancelled,
             |chunk| {
+                if let Some(observe) = on_response.take() {
+                    observe();
+                }
                 if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
                     return Err(OllamaError::InvalidResponse);
                 }

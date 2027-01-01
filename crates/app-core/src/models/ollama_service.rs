@@ -158,6 +158,23 @@ impl OllamaShutdown {
         Ok(())
     }
 
+    #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn confirm_retirement_for_steering_probe(
+        &self,
+        withhold_receipt: bool,
+    ) -> Result<(), AppCoreError> {
+        let supervisor = self
+            .supervisor
+            .as_ref()
+            .ok_or(AppCoreError::OllamaServiceUnavailable)?;
+        if withhold_receipt {
+            supervisor.withhold_retirement_receipt_for_steering_probe()?;
+        } else {
+            supervisor.confirm_retirement_for_steering_probe()?;
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     pub(crate) fn stop_managed(&self) -> Result<bool, AppCoreError> {
         let Some(supervisor) = self.supervisor.as_ref() else {

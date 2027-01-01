@@ -7,6 +7,8 @@ mod history;
 mod images;
 mod provider;
 mod recording;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod steering;
 mod tool_scope;
 mod trials;
 mod watchdog;
@@ -34,6 +36,10 @@ fn packaged_model(flag: Option<&OsStr>, file_count: usize) -> EvalResult<Option<
 
 pub(crate) fn run() -> EvalResult<()> {
     let argument = std::env::args_os().nth(1);
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    if argument.as_deref() == Some(OsStr::new("--steering-provider-probe")) {
+        return steering::run();
+    }
     let args: Vec<_> = std::env::args_os().skip(2).collect();
     let [suite_path, directory, files @ ..] = args.as_slice() else {
         return Err("pass the suite, a new run directory and the required model files".into());

@@ -92,6 +92,12 @@ fn exclusive_residency_and_generation_specific_cancellation_are_enforced()
             Qwen4WorkerError::UnconfirmedRetirement
         ))
     ));
+    assert!(matches!(
+        service.native_admission(),
+        Err(AppCoreError::Qwen4Worker(
+            Qwen4WorkerError::UnconfirmedRetirement
+        ))
+    ));
     Ok(())
 }
 

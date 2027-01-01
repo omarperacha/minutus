@@ -6,6 +6,11 @@ use super::{
     latest_user_selection_text, product_output_tokens, working_context,
 };
 
+#[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+mod registration_probe;
+#[cfg(test)]
+mod registration_tests;
+
 impl AppCore {
     pub(crate) fn model_for_binding(
         &self,
@@ -328,6 +333,66 @@ impl AppCore {
         asset_ids: &[AssetId],
         emit: impl FnMut(GenerationEvent),
     ) -> Result<(), AppCoreError> {
+        self.generate_prepared_chat(
+            generation_id,
+            prompt,
+            (context_tokens, output_tokens),
+            binding,
+            asset_ids,
+            &DownloadCancellation::new(),
+            emit,
+        )
+    }
+
+    /// Exercises a preallocated Ollama pass cancellation handle in the qualification harness.
+    ///
+    /// # Errors
+    ///
+    /// Rejects a foreign activity, a non-Ollama prompt, a cancelled pass or a provider failure.
+    #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+    pub fn generate_ollama_for_steering_probe(
+        &self,
+        generation_id: &str,
+        prepared: crate::PreparedChatGeneration,
+        activity: &crate::ChatActivityLease,
+        pass_cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        emit: impl FnMut(GenerationEvent),
+    ) -> Result<(), AppCoreError> {
+        self.foreground_activity.validate_chat(activity)?;
+        if !matches!(prepared.prompt, PreparedChatPrompt::Qwen(_)) {
+            return Err(InferenceError::ProfileBindingMismatch.into());
+        }
+        self.generate_prepared_chat(
+            generation_id,
+            prepared.prompt,
+            (prepared.context_tokens, prepared.output_tokens),
+            &prepared.binding,
+            &prepared.asset_ids,
+            &DownloadCancellation::for_request_and_local(
+                activity.cancellation_flag().clone(),
+                pass_cancelled,
+            ),
+            emit,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "generation binds the admitted prompt and its runtime cancellation handle"
+    )]
+    fn generate_prepared_chat(
+        &self,
+        generation_id: &str,
+        prompt: PreparedChatPrompt,
+        (context_tokens, output_tokens): (u32, u32),
+        binding: &GenerationBinding,
+        asset_ids: &[AssetId],
+        cancellation: &DownloadCancellation,
+        emit: impl FnMut(GenerationEvent),
+    ) -> Result<(), AppCoreError> {
+        if cancellation.is_cancelled() {
+            return Err(InferenceError::Cancelled.into());
+        }
         let images = self.read_generation_images(asset_ids)?;
         match prompt {
             #[cfg(unix)]
@@ -371,17 +436,11 @@ impl AppCore {
                 }
                 let mut decoder = QwenStreamDecoder::new(generation_id)
                     .map_err(|_| InferenceError::InvalidPrompt)?;
-                let cancellation = DownloadCancellation::new();
-                if self
-                    .ollama_generations
-                    .lock()
-                    .map_err(|_| AppCoreError::OllamaServiceUnavailable)?
-                    .insert(generation_id.to_owned(), cancellation.clone())
-                    .is_some()
-                {
-                    return Err(InferenceError::GenerationAlreadyActive.into());
-                }
+                self.register_ollama_generation(generation_id, cancellation)?;
                 let result = self.with_ollama_provider(|provider| {
+                    if cancellation.is_cancelled() {
+                        return Err(InferenceError::Cancelled.into());
+                    }
                     let verified = provider.verify_model(model)?;
                     let expected = GenerationBinding::qwen_ollama(
                         model.key().id(),
@@ -415,7 +474,7 @@ impl AppCore {
                         output_tokens,
                     )?;
                     provider
-                        .stream_chat_events(&native, &cancellation, &mut decoder, emit)
+                        .stream_chat_events(&native, cancellation, &mut decoder, emit)
                         .map_err(AppCoreError::from)
                 });
                 self.ollama_generations
@@ -425,6 +484,27 @@ impl AppCore {
                 result
             }
         }
+    }
+
+    fn register_ollama_generation(
+        &self,
+        generation_id: &str,
+        cancellation: &DownloadCancellation,
+    ) -> Result<(), AppCoreError> {
+        let mut generations = self
+            .ollama_generations
+            .lock()
+            .map_err(|_| AppCoreError::OllamaServiceUnavailable)?;
+        let std::collections::hash_map::Entry::Vacant(entry) =
+            generations.entry(generation_id.to_owned())
+        else {
+            return Err(InferenceError::GenerationAlreadyActive.into());
+        };
+        if cancellation.is_cancelled() {
+            return Err(InferenceError::Cancelled.into());
+        }
+        entry.insert(cancellation.clone());
+        Ok(())
     }
 
     pub(super) fn read_generation_images(

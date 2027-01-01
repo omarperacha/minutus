@@ -35,7 +35,7 @@ use model_runtime::OllamaProviderConfig;
 use model_runtime::{
     CompanionKind, DownloadCancellation, DownloadError, DownloadPhase, ImportError,
     InferenceBackend, InferenceError, ModelOutputFailureKind, OLLAMA_GUARDIAN_ARGUMENT,
-    OllamaError, run_ollama_guardian,
+    OllamaError, OllamaGuardianRetirement, run_ollama_guardian,
 };
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -390,7 +390,8 @@ fn guardian_mode(mut arguments: std::iter::Skip<std::env::ArgsOs>) -> ExitCode {
         return ExitCode::FAILURE;
     }
     match run_ollama_guardian(Path::new(&executable)) {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(OllamaGuardianRetirement::Confirmed) => ExitCode::SUCCESS,
+        Ok(OllamaGuardianRetirement::Unverified) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("Minutus's Ollama guardian failed: {error}");
             ExitCode::FAILURE
@@ -473,7 +474,9 @@ fn main() -> ExitCode {
         .nth(1)
         .as_deref()
         .is_some_and(|argument| {
-            argument == OsStr::new("--qwen-efficiency-eval")
+            (cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                && argument == OsStr::new("--steering-provider-probe"))
+                || argument == OsStr::new("--qwen-efficiency-eval")
                 || argument == OsStr::new("--glimmer-usability-eval")
                 || argument == OsStr::new("--inkling-usability-eval")
         })
