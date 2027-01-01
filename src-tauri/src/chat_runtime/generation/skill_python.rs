@@ -1,5 +1,8 @@
 //! Native execution review and artifact saving for skill scripts.
 
+use super::steering_owner::OwnerWindow;
+
+mod artifact;
 use std::{fs, io::Write};
 
 use app_core::{AppCore, ChatActivityLease, PythonSkillResult};
@@ -45,6 +48,7 @@ pub(super) fn run(
     workspaces: &[ChatToolWorkspace],
     skill: &SkillTurn,
     calls: &[ParsedToolCall],
+    owner: Option<&OwnerWindow<'_>>,
 ) -> Result<Outcome, IpcError> {
     let [call] = calls else {
         return Err(IpcError::invalid_request("Call skill.run_python by itself"));
@@ -94,11 +98,13 @@ pub(super) fn run(
         .inputs()
         .map(|(path, bytes, _)| json!({"path":path,"bytes":bytes}))
         .collect::<Vec<_>>();
-    let accept = !activity.is_cancelled() && app.dialog().message(format!(
+    let accept = live_modal_value(activity, || {
+        app.dialog().message(format!(
         "Allow this bundled Python script to run once?\n\nSkill: {}\nRevision: {}\nScript: {}\nArguments: {}\nWorkspace: {}\nProject inputs: {}",
         skill.active().name(), skill.active().revision(), json!(path), json!(arguments), json!(workspace_label), json!(input_labels)
-    )).title("Run Python skill?").buttons(MessageDialogButtons::OkCancelCustom("Run once".into(), "Cancel".into())).blocking_show();
-    if !accept || activity.is_cancelled() {
+    )).title("Run Python skill?").buttons(MessageDialogButtons::OkCancelCustom("Run once".into(), "Cancel".into())).blocking_show()
+    });
+    if accept != Some(true) {
         return Ok(Outcome::Declined);
     }
     let outcome = match core.run_confirmed_python_skill(review, text_artifact) {
@@ -109,6 +115,7 @@ pub(super) fn run(
             "Skill result.txt",
             "Text document",
             "txt",
+            owner,
         ),
         Ok(PythonSkillResult::Completed(None)) => Ok(Outcome::Completed),
         Ok(PythonSkillResult::MissingModule(name)) => Ok(Outcome::MissingModule(name)),
@@ -203,38 +210,64 @@ pub(super) fn save_new_artifact(
     default_name: &str,
     file_type: &str,
     extension: &str,
+    owner: Option<&OwnerWindow<'_>>,
+) -> Result<Outcome, IpcError> {
+    let destination = live_modal_value(activity, || {
+        app.dialog()
+            .file()
+            .add_filter(file_type, &[extension])
+            .set_file_name(default_name)
+            .blocking_save_file()
+    })
+    .flatten();
+    let Some(destination) = destination else {
+        return Ok(Outcome::SaveCancelled);
+    };
+    let destination = destination.into_path().map_err(|_| IpcError::internal())?;
+    publish_new_artifact(activity, &destination, bytes, owner)
+}
+
+pub(super) fn live_modal_value<T>(
+    activity: &ChatActivityLease,
+    run_modal: impl FnOnce() -> T,
+) -> Option<T> {
+    if activity.is_cancelled() {
+        return None;
+    }
+    let result = run_modal();
+    (!activity.is_cancelled()).then_some(result)
+}
+
+fn publish_new_artifact(
+    activity: &ChatActivityLease,
+    destination: &std::path::Path,
+    bytes: &[u8],
+    owner: Option<&OwnerWindow<'_>>,
 ) -> Result<Outcome, IpcError> {
     if activity.is_cancelled() {
         return Ok(Outcome::SaveCancelled);
     }
-    let Some(destination) = app
-        .dialog()
-        .file()
-        .add_filter(file_type, &[extension])
-        .set_file_name(default_name)
-        .blocking_save_file()
-    else {
-        return Ok(Outcome::SaveCancelled);
-    };
-    if activity.is_cancelled() {
-        return Ok(Outcome::SaveCancelled);
-    }
-    // The panel authorises creation, while create_new also rejects replacements
-    // and links that appeared after selection.
-    let destination = destination.into_path().map_err(|_| IpcError::internal())?;
-    let mut output = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&destination)
-        .map_err(|_| IpcError::permission_denied("Choose a new file name in a writable folder"))?;
-    if output
-        .write_all(bytes)
-        .and_then(|()| output.sync_all())
-        .is_err()
-    {
-        drop(output);
-        let _ = fs::remove_file(destination);
-        return Err(IpcError::internal());
+    if let Some(owner) = owner {
+        if !artifact::publish(activity, destination, bytes, owner)? {
+            return Ok(Outcome::SaveCancelled);
+        }
+    } else {
+        let mut output = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)
+            .map_err(|_| {
+                IpcError::permission_denied("Choose a new file name in a writable folder")
+            })?;
+        if output
+            .write_all(bytes)
+            .and_then(|()| output.sync_all())
+            .is_err()
+        {
+            drop(output);
+            let _ = fs::remove_file(destination);
+            return Err(IpcError::internal());
+        }
     }
     // Return a display name as data. Save Panel destinations can be outside
     // every workspace, and their directory paths are private.
@@ -249,6 +282,74 @@ pub(super) fn save_new_artifact(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn late_native_approval_and_destination_after_stop_cannot_publish()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let core = AppCore::initialize(directory.path().join("profile"))?;
+        let activity = core.begin_chat_activity()?;
+        assert_eq!(
+            live_modal_value(&activity, || {
+                activity.cancel();
+                true
+            }),
+            None
+        );
+        let destination = directory.path().join("stale.txt");
+        assert!(matches!(
+            publish_new_artifact(&activity, &destination, b"stale", None)
+                .map_err(|error| error.message)?,
+            Outcome::SaveCancelled
+        ));
+        assert!(!destination.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn scoped_skill_save_records_verified_publication_and_fences_stop()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::chat_runtime::generation::steering_owner::{
+            OwnerEntry, dispatch_identity, enter,
+        };
+        let directory = tempfile::tempdir()?;
+        let core = AppCore::initialize(directory.path().join("profile"))?;
+        let now = "2026-08-14T12:00:00Z";
+        core.create_project("Artifact fixture", now)?;
+        let conversation = core.create_conversation(now)?;
+        let scope =
+            core.begin_steering_task(conversation.project_id.clone(), conversation.id.clone())?;
+        assert!(core.with_storage(|store| store.bind_steering_pass(&scope, 0, "pass"))?);
+        let identity = dispatch_identity(&core, &conversation, &scope.task_id)?;
+        let OwnerEntry::Allowed(Some(owner)) = enter(&core, &identity, &[call(&json!({}))])? else {
+            return Err("skill window unavailable".into());
+        };
+        let activity = core.begin_chat_activity()?;
+        let destination = directory.path().join("selected.txt");
+        assert!(matches!(
+            publish_new_artifact(&activity, &destination, b"artifact bytes", Some(&owner))
+                .map_err(|error| error.message)?,
+            Outcome::Saved { .. }
+        ));
+        assert_eq!(fs::read(destination)?, b"artifact bytes");
+        let effects = core.with_storage(|store| store.steering_effects(&scope))?;
+        assert_eq!(effects.len(), 1);
+        assert_eq!(effects[0].owner, "skill-artifact-save");
+        assert_eq!(
+            effects[0].disposition,
+            app_core::EffectDisposition::Verified
+        );
+
+        core.with_storage(|store| store.stop_registered_steering_task(&scope.task_id))?;
+        let after_stop = directory.path().join("must-not-exist.txt");
+        assert!(matches!(
+            publish_new_artifact(&activity, &after_stop, b"stale", Some(&owner))
+                .map_err(|error| error.message)?,
+            Outcome::SaveCancelled
+        ));
+        assert!(!after_stop.exists());
+        Ok(())
+    }
 
     fn call(arguments: &Value) -> ParsedToolCall {
         ParsedToolCall {

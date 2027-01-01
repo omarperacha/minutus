@@ -38,3 +38,5 @@ mod v27;
 pub(super) use v27::MIGRATION_27;
 mod v28;
 pub(super) use v28::MIGRATION_28;
+mod v29;
+pub(super) use v29::MIGRATION_29;

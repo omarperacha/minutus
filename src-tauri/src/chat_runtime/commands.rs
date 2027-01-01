@@ -145,7 +145,11 @@ pub(crate) fn stop_chat_generation(
     if control.cancel(&request_id)?.is_none() {
         return Ok(false);
     }
-    core.stop_generation(&request_id.0)
+    let durable_stop =
+        core.with_storage(|storage| storage.stop_registered_steering_task(&request_id));
+    let provider_stop = core.stop_generation(&request_id.0);
+    durable_stop
+        .and(provider_stop)
         .map(|_| true)
         .map_err(app_core_error)
 }

@@ -9,8 +9,8 @@ use model_runtime::qwen4::{
 
 use super::{
     AppCore, AppCoreError, AssetId, AtomicBool, ChatActivityLease, ContextAdmissionError,
-    GenerationBinding, GenerationEvent, InferenceError, ModelSelection, PromptPreparationTiming,
-    PromptRenderRequest,
+    DownloadCancellation, GenerationBinding, GenerationEvent, InferenceError, ModelSelection,
+    PromptPreparationTiming, PromptRenderRequest,
 };
 use crate::models::{NativeCacheScope, NativeChatRequest};
 
@@ -21,6 +21,7 @@ pub struct Qwen4Prompt {
     activity: Option<Arc<ChatActivityLease>>,
     cache: Option<NativeCacheScope>,
     effort: Qwen4Effort,
+    pass: Option<Arc<Qwen4PassCancellation>>,
 }
 
 impl Qwen4Prompt {
@@ -34,6 +35,7 @@ impl Qwen4Prompt {
             admitted: OnceLock::new(),
             activity: activity.cloned(),
             cache: None,
+            pass: None,
         }
     }
 
@@ -42,9 +44,84 @@ impl Qwen4Prompt {
         self
     }
 
+    pub(super) fn with_steering_pass(mut self, pass: Qwen4PassCancellation) -> Self {
+        self.pass = Some(Arc::new(pass));
+        self
+    }
+
     pub(crate) fn for_answer_only_recovery(mut self) -> Self {
         self.effort = Qwen4Effort::Off;
         self
+    }
+}
+
+/// Native worker phases available to the steering fixture.
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub enum Qwen4SteeringPhase {
+    /// Exact host count returned before binding the pass.
+    CountReturned,
+    /// The native decoder buffered tool JSON before observing the tool close marker.
+    PartialToolCall,
+    /// The worker completed a native batch with more prompt positions pending.
+    PrefillProgress {
+        /// Positions already evaluated.
+        positions: u32,
+        /// Total exact admitted positions.
+        total: u32,
+    },
+}
+
+/// One cold Qwen4 pass, shared across exact count and native generation.
+#[derive(Clone)]
+pub(super) struct Qwen4PassCancellation {
+    id: String,
+    scope: crate::SteeringScope,
+    revision: u32,
+    cancel: DownloadCancellation,
+    observe: Arc<dyn Fn(Qwen4SteeringPhase) + Send + Sync>,
+}
+
+impl Qwen4PassCancellation {
+    #[cfg(any(
+        test,
+        all(debug_assertions, target_os = "macos", target_arch = "aarch64")
+    ))]
+    pub(super) fn new(
+        (scope, revision, id): (&crate::SteeringScope, u32, &str),
+        activity: &ChatActivityLease,
+        cancelled: &Arc<AtomicBool>,
+        observe: Arc<dyn Fn(Qwen4SteeringPhase) + Send + Sync>,
+    ) -> Self {
+        Self {
+            id: id.to_owned(),
+            scope: scope.clone(),
+            revision,
+            cancel: DownloadCancellation::for_request_and_local(
+                Arc::clone(activity.cancellation_flag()),
+                Arc::clone(cancelled),
+            ),
+            observe,
+        }
+    }
+
+    fn check_current(&self, core: &AppCore) -> Result<(), AppCoreError> {
+        if core.with_storage(|store| {
+            store.steering_pass_is_current(&self.scope, self.revision, &self.id)
+        })? {
+            Ok(())
+        } else {
+            Err(InferenceError::Cancelled.into())
+        }
+    }
+
+    pub(super) fn for_pass(&self, id: &str) -> Result<&DownloadCancellation, AppCoreError> {
+        if self.id != id {
+            return Err(InferenceError::ProfileBindingMismatch.into());
+        }
+        if self.cancel.is_cancelled() {
+            return Err(InferenceError::Cancelled.into());
+        }
+        Ok(&self.cancel)
     }
 }
 
@@ -84,6 +161,11 @@ impl AppCore {
         profile: &model_runtime::ActiveInferenceProfile,
         cancellation: Option<&AtomicBool>,
     ) -> Result<(u64, String, PromptPreparationTiming), AppCoreError> {
+        let pass_cancellation = prompt
+            .pass
+            .as_ref()
+            .map(|pass| pass.for_pass(generation_id))
+            .transpose()?;
         let model = self.qwen4_model_for_binding(profile.binding(), profile.context_tokens())?;
         let images = self.read_generation_images(asset_ids)?;
         let request = qwen4_request(model, &prompt.request, prompt.effort, &images)?;
@@ -97,7 +179,7 @@ impl AppCore {
                 },
                 &request,
                 (profile.context_tokens(), output),
-                cancellation,
+                (cancellation, pass_cancellation),
             )
             .map_err(|error| match error {
                 AppCoreError::Qwen4Worker(Qwen4WorkerError::Cancelled) => {
@@ -112,6 +194,10 @@ impl AppCore {
                 }
                 other => other,
             })?;
+        if let Some(pass) = prompt.pass.as_ref() {
+            (pass.observe)(Qwen4SteeringPhase::CountReturned);
+            pass.for_pass(generation_id)?;
+        }
         let input_tokens = u64::from(occupied.tokens.max(occupied.positions));
         let required = input_tokens + u64::from(output);
         if required > u64::from(profile.context_tokens()) {
@@ -134,6 +220,10 @@ impl AppCore {
         ))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "native decode, cancellation and terminal delivery share one provider callback lifetime"
+    )]
     pub(super) fn start_qwen4_generation(
         &self,
         generation_id: &str,
@@ -151,7 +241,15 @@ impl AppCore {
             activity,
             cache,
             effort,
+            pass,
         } = prompt;
+        let pass_cancellation = pass
+            .as_ref()
+            .map(|pass| pass.for_pass(generation_id))
+            .transpose()?;
+        if let Some(pass) = pass.as_ref() {
+            pass.check_current(self)?;
+        }
         let chat = qwen4_request(model, &request, effort, images)?;
         let admission = admitted
             .into_inner()
@@ -176,12 +274,23 @@ impl AppCore {
                 cache: cache.as_ref(),
             },
             &chat,
-            (context, output),
+            ((context, output), pass_cancellation),
             |actual| actual == admission.occupied,
             |event| {
+                if pass_cancellation.is_some_and(DownloadCancellation::is_cancelled) {
+                    return;
+                }
                 generated_tokens += u64::from(matches!(event, Qwen4WorkerEvent::Token { .. }));
                 match event {
                     Qwen4WorkerEvent::PrefillStarted => prefill_start = Some(Instant::now()),
+                    Qwen4WorkerEvent::PrefillProgress { positions, total } => {
+                        if let Some(pass) = pass.as_ref() {
+                            (pass.observe)(Qwen4SteeringPhase::PrefillProgress {
+                                positions,
+                                total,
+                            });
+                        }
+                    }
                     Qwen4WorkerEvent::PrefillFinished => prefill_end = Some(Instant::now()),
                     Qwen4WorkerEvent::PrefixReused(tokens) => {
                         cached_prompt_tokens = Some(u64::from(tokens));
@@ -189,6 +298,11 @@ impl AppCore {
                     Qwen4WorkerEvent::Token { .. } => {}
                 }
                 decoder.push(event, &mut emit);
+                if let Some(pass) = pass.as_ref()
+                    && decoder.is_buffering_tool_call()
+                {
+                    (pass.observe)(Qwen4SteeringPhase::PartialToolCall);
+                }
                 if decoder.is_terminal() {
                     let _ = self.qwen4.cancel(Some(generation_id));
                 }
@@ -207,9 +321,14 @@ impl AppCore {
                         ..model_runtime::GenerationMetrics::default()
                     },
                 });
-                if activity.as_ref().is_some_and(|lease| lease.is_cancelled()) {
+                if activity.as_ref().is_some_and(|lease| lease.is_cancelled())
+                    || pass_cancellation.is_some_and(DownloadCancellation::is_cancelled)
+                {
                     decoder.transport_failed(Qwen4WorkerError::Cancelled, &mut emit);
                     return Err(InferenceError::Cancelled.into());
+                }
+                if let Some(pass) = pass.as_ref() {
+                    pass.check_current(self)?;
                 }
                 decoder.finish(reason, &mut emit);
                 Ok(())
@@ -251,4 +370,57 @@ fn context_exceeded(required_tokens: u64, available_tokens: u32) -> AppCoreError
         available_tokens: u64::from(available_tokens),
     }
     .into()
+}
+
+#[cfg(test)]
+mod steering_tests {
+    use super::*;
+
+    #[test]
+    fn qwen4_pass_flag_is_shared_without_stopping_its_task()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let core = AppCore::initialize(directory.path())?;
+        let activity = core.begin_chat_activity()?;
+        let scope = crate::SteeringScope {
+            project_id: ipc_types::ProjectId("project".into()),
+            conversation_id: ipc_types::ConversationId("conversation".into()),
+            task_id: ipc_types::RequestId("task".into()),
+        };
+        let first_flag = Arc::new(AtomicBool::new(false));
+        let first = Qwen4PassCancellation::new(
+            (&scope, 0, "first"),
+            &activity,
+            &first_flag,
+            Arc::new(|_| {}),
+        );
+        let already_registered = first.for_pass("first")?.clone();
+        assert!(matches!(
+            first.for_pass("successor"),
+            Err(AppCoreError::Inference(
+                InferenceError::ProfileBindingMismatch
+            ))
+        ));
+        first_flag.store(true, std::sync::atomic::Ordering::Release);
+        assert!(already_registered.is_cancelled());
+        assert!(!activity.is_cancelled());
+        assert!(matches!(
+            first.for_pass("first"),
+            Err(AppCoreError::Inference(InferenceError::Cancelled))
+        ));
+
+        let successor = Qwen4PassCancellation::new(
+            (&scope, 1, "successor"),
+            &activity,
+            &Arc::new(AtomicBool::new(false)),
+            Arc::new(|_| {}),
+        );
+        assert!(!successor.for_pass("successor")?.is_cancelled());
+        activity.cancel();
+        assert!(matches!(
+            successor.for_pass("successor"),
+            Err(AppCoreError::Inference(InferenceError::Cancelled))
+        ));
+        Ok(())
+    }
 }

@@ -52,6 +52,8 @@ pub(crate) struct ChatPromptScope<'a> {
     pub(crate) activity: Option<&'a Arc<ChatActivityLease>>,
     pub(crate) cancellation: Option<&'a AtomicBool>,
     pub(crate) answer_only_recovery: bool,
+    #[cfg(unix)]
+    qwen4_pass: Option<&'a super::qwen4::Qwen4PassCancellation>,
     #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
     observe_ollama_admission: Option<&'a dyn Fn(OllamaProbeAdmissionPhase)>,
 }
@@ -278,6 +280,11 @@ fn prepare_provider_prompt(
             if binding.adapter() == ModelAdapterKind::Qwen4Native {
                 let prompt =
                     crate::Qwen4Prompt::new(request, scope.activity).for_conversation(conversation);
+                let prompt = if let Some(pass) = scope.qwen4_pass {
+                    prompt.with_steering_pass(pass.clone())
+                } else {
+                    prompt
+                };
                 let prompt = if scope.answer_only_recovery {
                     prompt.for_answer_only_recovery()
                 } else {
@@ -623,6 +630,65 @@ impl AppCore {
             context_tokens_override,
             continuation,
         )
+    }
+
+    /// Prepares a cold Qwen4 pass using an already allocated host cancellation flag.
+    ///
+    /// # Errors
+    /// Rejects an invalid or foreign lease, a different backend and ordinary exact admission failures.
+    #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the probe uses the trusted exact preparation inputs"
+    )]
+    pub fn prepare_qwen4_steering_probe(
+        &self,
+        scope: &crate::SteeringScope,
+        (revision, pass): (u32, &str),
+        date: &str,
+        orchestration: ToolOrchestrationContext,
+        (profile, tools): (ExecutionProfileDecision, Vec<PromptToolDefinition>),
+        activity: &Arc<ChatActivityLease>,
+        cancelled: &Arc<AtomicBool>,
+        observe: Arc<dyn Fn(super::qwen4::Qwen4SteeringPhase) + Send + Sync>,
+    ) -> Result<PreparedChatGeneration, AppCoreError> {
+        self.foreground_activity.validate_chat(activity)?;
+        let qwen4_pass = super::qwen4::Qwen4PassCancellation::new(
+            (scope, revision, pass),
+            activity,
+            cancelled,
+            observe,
+        );
+        qwen4_pass.for_pass(pass)?;
+        let conversation = self
+            .with_storage(|store| store.prepare_steering_prompt_history(scope, revision))?
+            .ok_or(InferenceError::Cancelled)?;
+        let prepared = self.prepare_chat_prompt_scoped(
+            pass,
+            &conversation,
+            date,
+            tools,
+            256,
+            orchestration,
+            profile,
+            &RichInputPresentationPolicy::default(),
+            ChatPromptScope {
+                activity: Some(activity),
+                cancellation: Some(cancelled),
+                qwen4_pass: Some(&qwen4_pass),
+                ..ChatPromptScope::default()
+            },
+            Some(32_768),
+            None,
+        )?;
+        if !matches!(prepared.prompt, PreparedChatPrompt::Qwen4(_)) {
+            return Err(InferenceError::ProfileBindingMismatch.into());
+        }
+        qwen4_pass.for_pass(pass)?;
+        if !self.with_storage(|store| store.bind_steering_pass(scope, revision, pass))? {
+            return Err(InferenceError::Cancelled.into());
+        }
+        Ok(prepared)
     }
 
     /// Qualifies an Ollama pass cancelled at an exact admission boundary.

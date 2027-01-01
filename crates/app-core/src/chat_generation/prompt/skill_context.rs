@@ -144,7 +144,7 @@ impl AppCore {
             },
             &chat,
             (context, 2),
-            None,
+            (None, None),
         ) {
             Ok(admitted) => Ok(u64::from(admitted.tokens)),
             Err(AppCoreError::Qwen4Worker(Qwen4WorkerError::InvalidAdmission)) => Ok(u64::MAX),

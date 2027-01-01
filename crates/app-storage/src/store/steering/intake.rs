@@ -194,7 +194,13 @@ fn lookup(
             )?;
             let disposition = match (count >= JOURNAL_LIMIT, task.state) {
                 (true, _) => SteeringOutcome::Full,
-                (false, SteeringTaskState::Active) => SteeringOutcome::Unknown,
+                (false, SteeringTaskState::Active) => {
+                    if super::owner_window::owner_window_open(connection, &scope.task_id)? {
+                        SteeringOutcome::OperationUnavailable
+                    } else {
+                        SteeringOutcome::Unknown
+                    }
+                }
                 (false, state) => SteeringOutcome::Closed(state),
             };
             (disposition, None, false)

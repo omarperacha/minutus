@@ -135,6 +135,7 @@ impl AppCore {
         let mut conversation = self
             .conversation(conversation_id)?
             .ok_or(AppCoreError::ConversationNotFound)?;
+        let previous_len = conversation.messages.len();
         conversation.messages.push(Message {
             id: MessageId(uuid::Uuid::now_v7().to_string()),
             conversation_id: conversation_id.clone(),
@@ -149,7 +150,7 @@ impl AppCore {
             created_at: created_at.to_owned(),
         });
         created_at.clone_into(&mut conversation.updated_at);
-        self.update_conversation(&conversation)?;
+        self.append_conversation_suffix(&conversation, previous_len, None)?;
         Ok(conversation)
     }
 
@@ -217,12 +218,13 @@ impl AppCore {
             parts,
             created_at: created_at.to_owned(),
         };
+        let previous_len = conversation.messages.len();
         conversation.messages.push(message.clone());
-        if let Some(title) = automatic_title {
-            conversation.title = title;
-        }
         created_at.clone_into(&mut conversation.updated_at);
-        self.update_conversation(&conversation)?;
+        let title_change = automatic_title
+            .as_deref()
+            .map(|title| (conversation.title.as_str(), title));
+        self.persist_conversation_suffix(&conversation, previous_len, None, title_change)?;
         Ok(message)
     }
 }

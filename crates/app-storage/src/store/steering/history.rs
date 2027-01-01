@@ -1,13 +1,38 @@
 use ipc_types::{ConversationId, Message, MessageId, MessagePart, MessageRole};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Transaction, params};
 
 use super::{
     ApplicationStore, SteeringProgress, SteeringScope, SteeringTaskState, SteeringTurn,
     StorageError, scoped_task, validate_key, validate_scope,
 };
-use crate::store::conversations::{message_part_asset_ids, role_name};
+use crate::store::conversations::append_message;
 
 impl ApplicationStore {
+    /// Settles accepted input for preparation without marking it incorporated.
+    ///
+    /// # Errors
+    /// Returns a storage error if the scope or its history cannot be checked.
+    pub fn prepare_steering_prompt_history(
+        &mut self,
+        scope: &SteeringScope,
+        revision: u32,
+    ) -> Result<Option<ipc_types::Conversation>, StorageError> {
+        let available = self.steering_transaction(|tx| {
+            if !is_current(tx, scope, revision)?
+                || super::owner_window::owner_window_open(tx, &scope.task_id)?
+            {
+                return Ok(false);
+            }
+            settle_pending(tx, &scope.task_id.0, &scope.conversation_id)?;
+            Ok(true)
+        })?;
+        if available {
+            self.conversation(&scope.conversation_id)
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Materialises the exact admitted input and binds its pass if the revision is current.
     ///
     /// # Errors
@@ -20,7 +45,9 @@ impl ApplicationStore {
     ) -> Result<bool, StorageError> {
         validate_key(pass_id)?;
         self.steering_transaction(|tx| {
-            if !is_current(tx, scope, revision)? {
+            if !is_current(tx, scope, revision)?
+                || super::owner_window::owner_window_open(tx, &scope.task_id)?
+            {
                 return Ok(false);
             }
             tx.execute(
@@ -39,6 +66,30 @@ impl ApplicationStore {
             )?;
             Ok(true)
         })
+    }
+
+    /// Verifies the current exact pass before generation or terminal delivery.
+    ///
+    /// # Errors
+    /// Returns validation or database failures.
+    pub fn steering_pass_is_current(
+        &self,
+        scope: &SteeringScope,
+        revision: u32,
+        pass: &str,
+    ) -> Result<bool, StorageError> {
+        validate_scope(scope)?;
+        validate_key(pass)?;
+        Ok(self.connection.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM steering_tasks t JOIN conversations c ON c.id=t.conversation_id
+                JOIN steering_passes p ON p.task_id=t.id AND p.pass_id=t.pass_id AND p.revision=t.revision
+                WHERE t.id=?1 AND c.id=?2 AND c.project_id=?3 AND t.state='active'
+                    AND t.revision=?4 AND t.pass_id=?5
+            )",
+            params![scope.task_id.0, scope.conversation_id.0, scope.project_id.0, revision, pass],
+            |row| row.get(0),
+        )?)
     }
 
     /// Commits a final assistant message and terminal disposition atomically.
@@ -70,7 +121,9 @@ impl ApplicationStore {
             ));
         }
         self.steering_transaction(|tx| {
-            if !is_current(tx, scope, revision)? {
+            if !is_current(tx, scope, revision)?
+                || super::owner_window::owner_window_open(tx, &scope.task_id)?
+            {
                 return Ok(false);
             }
             let matches: bool = tx.query_row(
@@ -117,6 +170,7 @@ impl ApplicationStore {
     /// Returns persistence errors, with no partially recovered batch.
     pub fn recover_steering_after_restart(&mut self) -> Result<usize, StorageError> {
         self.steering_transaction(|tx| {
+            super::owner_window::recover_owner_windows(tx)?;
             let mut statement = tx.prepare(
                 "SELECT id,conversation_id FROM steering_tasks WHERE state='active' ORDER BY id",
             )?;
@@ -238,53 +292,5 @@ fn settle_pending(
             params![task, message.id.0],
         )?;
     }
-    Ok(())
-}
-
-pub(super) fn append_message(
-    tx: &Transaction<'_>,
-    conversation: &ConversationId,
-    message: &Message,
-) -> Result<(), StorageError> {
-    validate_key(&message.id.0)?;
-    super::intake::validate_timestamp(&message.created_at)?;
-    if message.conversation_id != *conversation {
-        return Err(StorageError::InvalidRecord(
-            "steering message scope mismatch",
-        ));
-    }
-    let position: i64 = tx
-        .query_row(
-            "SELECT position FROM messages WHERE conversation_id=?1 ORDER BY position DESC LIMIT 1",
-            [&conversation.0],
-            |row| row.get(0),
-        )
-        .optional()?
-        .unwrap_or(-1);
-    let position = position
-        .checked_add(1)
-        .ok_or(StorageError::CorruptDatabase)?;
-    tx.execute(
-        "INSERT INTO messages(id,conversation_id,position,role,parts_json,created_at)
-         VALUES (?1,?2,?3,?4,?5,?6)",
-        params![
-            message.id.0,
-            conversation.0,
-            position,
-            role_name(&message.role),
-            serde_json::to_string(&message.parts)?,
-            message.created_at
-        ],
-    )?;
-    for asset in message.parts.iter().flat_map(message_part_asset_ids) {
-        tx.execute(
-            "INSERT OR IGNORE INTO message_assets(message_id,asset_id) VALUES (?1,?2)",
-            params![message.id.0, asset.0],
-        )?;
-    }
-    tx.execute(
-        "UPDATE conversations SET updated_at=MAX(updated_at,?2) WHERE id=?1",
-        params![conversation.0, message.created_at],
-    )?;
     Ok(())
 }

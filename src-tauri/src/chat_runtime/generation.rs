@@ -45,6 +45,7 @@ mod native_tool_admission_tests;
 mod plan_pending;
 mod recall_scope;
 mod recovery_flow;
+mod steering_owner;
 #[cfg(debug_assertions)]
 pub(crate) use recovery_flow::qualify_stage_argument_recovery;
 mod round;
@@ -648,6 +649,16 @@ fn execute_chat_generation_inner(
         } else {
             context_for(tool_state, execution_profile)
         };
+        let dispatch_identity =
+            match steering_owner::dispatch_identity(core, &conversation, request_id) {
+                Ok(identity) => identity,
+                Err(error) => {
+                    return terminal_error(
+                        generation_error(error),
+                        GenerationFailureCategory::ToolValidation,
+                    );
+                }
+            };
         let generation_started = Instant::now();
         let mut generated = match execute_chat_generation_round(
             app,
@@ -768,7 +779,20 @@ fn execute_chat_generation_inner(
         {
             return terminal;
         }
+        let owner_window = match steering_owner::enter(core, &dispatch_identity, &generated.calls) {
+            Ok(steering_owner::OwnerEntry::Allowed(window)) => window,
+            Ok(steering_owner::OwnerEntry::Stale) => return ChatTerminal::Cancelled,
+            Err(error) => {
+                return terminal_error(
+                    generation_error(error),
+                    GenerationFailureCategory::ToolValidation,
+                );
+            }
+        };
         if !generated.calls.is_empty() {
+            if chat_activity.is_cancelled() {
+                return ChatTerminal::Cancelled;
+            }
             emit_chat_phase(
                 app,
                 &conversation.id,
@@ -901,10 +925,20 @@ fn execute_chat_generation_inner(
                     &workspaces,
                     skill,
                     &generated.calls,
+                    owner_window.as_ref(),
                 )
             } else {
                 Err(skills::not_available())
             };
+            if let Ok(skill_python::Outcome::Failed(_)) = &run
+                && let Err(error) =
+                    core.with_storage(|store| store.note_steering_owner_uncertainty(request_id))
+            {
+                return terminal_error(
+                    generation_error(error),
+                    GenerationFailureCategory::ToolValidation,
+                );
+            }
             let run = match run {
                 Ok(outcome) => outcome,
                 Err(error) => {

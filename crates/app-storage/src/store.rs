@@ -61,6 +61,7 @@ pub struct ApplicationStore {
     connection: Connection,
     // Live workflow claims cannot cross handles or survive reopening a database.
     contract_attempt_owner: std::sync::Arc<()>,
+    pending_owner_uncertainty: std::collections::HashSet<String>,
     #[cfg(test)]
     fail_next_steering_ack: bool,
 }
@@ -82,6 +83,7 @@ impl ApplicationStore {
         Ok(Self {
             connection,
             contract_attempt_owner: std::sync::Arc::new(()),
+            pending_owner_uncertainty: std::collections::HashSet::new(),
             #[cfg(test)]
             fail_next_steering_ack: false,
         })

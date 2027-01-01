@@ -130,6 +130,24 @@ mod tests {
             host.with_storage(|storage| storage.steering_effects(&next))?
                 .is_empty()
         );
+        host.with_storage(|store| store.stop_steering_task(&next))?;
+        let ordinary = host.append_user_message(
+            &conversation.id,
+            "A fresh chat turn.".into(),
+            Vec::new(),
+            now,
+        )?;
+        assert_eq!(ordinary.messages.len(), 2);
+        host.append_assistant_message(
+            &conversation.id,
+            None,
+            Vec::new(),
+            "An ordinary reply.".into(),
+            now,
+        )?;
+        let saved = host.conversation(&conversation.id)?.ok_or("missing chat")?;
+        assert_eq!(saved.messages.len(), 3);
+        assert_eq!(saved.messages[0].id, turns[0].message_id);
         Ok(())
     }
 }

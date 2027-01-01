@@ -116,7 +116,7 @@ pub(crate) async fn undo_filesystem_write(
     request: FilesystemUndoRequest,
 ) -> Result<Conversation, IpcError> {
     request.validate()?;
-    let mut conversation = core
+    let conversation = core
         .conversation(&request.conversation_id)
         .map_err(app_core_error)?
         .ok_or_else(|| IpcError::invalid_request("The conversation is unavailable"))?;
@@ -129,21 +129,26 @@ pub(crate) async fn undo_filesystem_write(
         filesystem_undo_plan(&conversation, &request.write_call_id)?;
     let undo_result = run_workspace_operation(
         Arc::clone(core.inner()),
-        request.project_id,
+        request.project_id.clone(),
         grant_id.clone(),
         move |core, root| core.filesystem_undo_text(&grant_id, root, &changes),
     )
     .await?;
-    conversation.messages[result_message_index]
-        .parts
-        .push(MessagePart::FilesystemUndo {
-            write_call_id: request.write_call_id,
-            result: undo_result,
-        });
-    conversation.updated_at = current_timestamp()?;
-    core.update_conversation(&conversation)
-        .map_err(app_core_error)?;
-    Ok(conversation)
+    let timestamp = current_timestamp()?;
+    core.with_storage(|storage| {
+        storage.record_filesystem_undo(
+            &request.project_id,
+            &request.conversation_id,
+            &conversation.messages[result_message_index].id,
+            &request.write_call_id,
+            undo_result,
+            &timestamp,
+        )
+    })
+    .map_err(app_core_error)?;
+    core.conversation(&request.conversation_id)
+        .map_err(app_core_error)?
+        .ok_or_else(|| IpcError::invalid_request("The conversation is unavailable"))
 }
 
 #[tauri::command]

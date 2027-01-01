@@ -5,7 +5,7 @@ mod web;
 #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
 pub use chat_generation::OllamaProbeAdmissionPhase;
 #[cfg(unix)]
-pub use chat_generation::{GlimmerPrompt, Qwen4Prompt};
+pub use chat_generation::{GlimmerPrompt, Qwen4Prompt, Qwen4SteeringPhase};
 
 pub use web::{
     AuthorizedSearchRequest, AuthorizedWebRequest, PreparedSearchToolResult, PreparedWebToolResult,
@@ -93,6 +93,10 @@ use execution_context::WorkingPromptAdapterContext;
 pub use execution_context::*;
 
 pub use app_storage::{ContractStepState, StoredWorkflowIntent, StoredWorkflowScope};
+pub use app_storage::{
+    EffectDisposition, SteeringArtifactAttempt, SteeringDispatch, SteeringOutcome,
+    SteeringOwnerWindow, SteeringScope,
+};
 pub use app_storage::{
     StoredDeclaredWorkflowStep, StoredGenericWorkflowEvidence, StoredGenericWorkflowPreparation,
     StoredWorkflowComparison, StoredWorkflowCondition, StoredWorkflowConditionResult,

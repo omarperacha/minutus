@@ -11,7 +11,7 @@ use schema::{
     MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_12, MIGRATION_13, MIGRATION_14,
     MIGRATION_15, MIGRATION_16, MIGRATION_17, MIGRATION_18, MIGRATION_19, MIGRATION_20,
     MIGRATION_21, MIGRATION_22, MIGRATION_23, MIGRATION_24, MIGRATION_25, MIGRATION_26,
-    MIGRATION_27, MIGRATION_28,
+    MIGRATION_27, MIGRATION_28, MIGRATION_29,
 };
 
 /// `SQLite` application identifier for ASCII `ZETA`.
@@ -23,7 +23,10 @@ pub(crate) fn remove_steering_schema_for_legacy_fixture(
     connection: &rusqlite::Connection,
 ) -> rusqlite::Result<()> {
     connection.execute_batch(
-        "DROP TRIGGER steering_prevent_resurrection;
+        "DROP TABLE steering_artifact_attempts;
+         DROP TABLE steering_owner_windows;
+         DELETE FROM schema_migrations WHERE version = 29;
+         DROP TRIGGER steering_prevent_resurrection;
          DROP TRIGGER steering_retain_deleted_identity;
          DROP TABLE steering_effects;
          DROP TABLE steering_passes;
@@ -35,9 +38,11 @@ pub(crate) fn remove_steering_schema_for_legacy_fixture(
 }
 
 /// Latest schema version understood by this build.
-pub const SCHEMA_VERSION: u32 = 28;
+pub const SCHEMA_VERSION: u32 = 29;
 
-const REQUIRED_TABLES: [&str; 42] = [
+const REQUIRED_TABLES: [&str; 44] = [
+    "steering_owner_windows",
+    "steering_artifact_attempts",
     "steering_tasks",
     "steering_receipts",
     "steering_passes",
@@ -111,7 +116,7 @@ const REQUIRED_WORKFLOW_TRIGGERS: [&str; 9] = [
     "contract_observation_immutable",
 ];
 
-const MIGRATIONS: [&str; 28] = [
+const MIGRATIONS: [&str; 29] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -140,6 +145,7 @@ const MIGRATIONS: [&str; 28] = [
     MIGRATION_26,
     MIGRATION_27,
     MIGRATION_28,
+    MIGRATION_29,
 ];
 
 pub(crate) fn initialize(connection: &mut Connection) -> Result<(), StorageError> {

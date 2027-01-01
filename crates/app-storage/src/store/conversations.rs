@@ -1,3 +1,6 @@
+use ipc_types::{FilesystemUndoResult, MessageId, RequestId, ToolCallId};
+use rusqlite::Transaction;
+
 use super::{
     ApplicationStore, AssetId, Conversation, ConversationId, ConversationSummary,
     MAX_CONVERSATION_TITLE_BYTES, Message, MessagePart, MessageRole, ModelSelection,
@@ -75,6 +78,132 @@ impl ApplicationStore {
             }
         }
         transaction.commit()?;
+        Ok(())
+    }
+
+    /// Appends a specific suffix to an existing conversation in one transaction.
+    /// An in-flight steered task permits only settlement from its current owner window.
+    ///
+    /// # Errors
+    /// Returns an error for a stale tail, unavailable owner, invalid record or database failure.
+    pub fn append_conversation_suffix(
+        &mut self,
+        conversation: &Conversation,
+        previous_len: usize,
+        owner_request: Option<&RequestId>,
+        automatic_title: Option<(&str, &str)>,
+    ) -> Result<(), StorageError> {
+        validate_conversation(conversation)?;
+        let (previous, suffix) = conversation
+            .messages
+            .split_at_checked(previous_len)
+            .ok_or(StorageError::InvalidRecord("invalid history suffix"))?;
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let available: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id=?1 AND c.project_id=?2
+              AND NOT EXISTS (
+                SELECT 1 FROM steering_tasks t LEFT JOIN steering_owner_windows w ON w.task_id=t.id
+                WHERE t.conversation_id=c.id
+                  AND (t.state='active' OR w.id IS NOT NULL)
+                  AND (w.id IS NULL OR ?3 IS NULL OR t.id<>?3)
+              ))",
+            params![
+                conversation.id.0,
+                conversation.project_id.0,
+                owner_request.map(|request| &request.0)
+            ],
+            |row| row.get(0),
+        )?;
+        if !available {
+            return Err(StorageError::InvalidRecord(
+                "conversation history is unavailable for append",
+            ));
+        }
+        let tail = tx.query_row(
+            "SELECT position,id FROM messages WHERE conversation_id=?1 ORDER BY position DESC LIMIT 1",
+            [&conversation.id.0], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+        ).optional()?;
+        let previous_len = i64::try_from(previous_len)
+            .map_err(|_| StorageError::InvalidRecord("too many conversation messages"))?;
+        let expected_tail = previous
+            .last()
+            .map(|message| (previous_len - 1, message.id.0.as_str()));
+        if tail.as_ref().map(|(position, id)| (*position, id.as_str())) != expected_tail {
+            return Err(StorageError::InvalidRecord(
+                "stale conversation history tail",
+            ));
+        }
+        for message in suffix {
+            append_message(&tx, &conversation.id, message)?;
+        }
+        if let Some((prior, next)) = automatic_title {
+            validate_conversation_title(next)?;
+            tx.execute(
+                "UPDATE conversations SET title=?3 WHERE id=?1 AND title=?2",
+                params![conversation.id.0, prior, next],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Records a user-requested undo against its existing tool result by stable message ID.
+    ///
+    /// # Errors
+    /// Returns an error if the scoped write record is missing or the result conflicts.
+    pub fn record_filesystem_undo(
+        &mut self,
+        project: &ProjectId,
+        conversation: &ConversationId,
+        message: &MessageId,
+        call: &ToolCallId,
+        result: FilesystemUndoResult,
+        updated_at: &str,
+    ) -> Result<(), StorageError> {
+        let tx = self
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let json: String = tx.query_row(
+            "SELECT m.parts_json FROM messages m JOIN conversations c ON c.id=m.conversation_id
+             WHERE m.id=?1 AND c.id=?2 AND c.project_id=?3 AND m.role='tool'",
+            params![message.0, conversation.0, project.0],
+            |row| row.get(0),
+        )?;
+        let mut parts: Vec<MessagePart> = serde_json::from_str(&json)?;
+        if !parts.iter().any(|part| matches!(part, MessagePart::FilesystemWriteRecord { write_call_id, .. } if write_call_id == call)) {
+            return Err(StorageError::InvalidRecord("filesystem undo has no matching write record"));
+        }
+        for part in &parts {
+            if let MessagePart::FilesystemUndo {
+                write_call_id,
+                result: existing,
+            } = part
+                && write_call_id == call
+            {
+                return if *existing == result {
+                    Ok(())
+                } else {
+                    Err(StorageError::InvalidRecord(
+                        "filesystem undo already recorded",
+                    ))
+                };
+            }
+        }
+        parts.push(MessagePart::FilesystemUndo {
+            write_call_id: call.clone(),
+            result,
+        });
+        tx.execute(
+            "UPDATE messages SET parts_json=?2 WHERE id=?1",
+            params![message.0, serde_json::to_string(&parts)?],
+        )?;
+        tx.execute(
+            "UPDATE conversations SET updated_at=MAX(updated_at,?2) WHERE id=?1",
+            params![conversation.0, updated_at],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -407,4 +536,50 @@ fn parse_role(role: &str) -> Result<MessageRole, StorageError> {
         "tool" => Ok(MessageRole::Tool),
         _ => Err(StorageError::CorruptDatabase),
     }
+}
+
+pub(super) fn append_message(
+    tx: &Transaction<'_>,
+    conversation: &ConversationId,
+    message: &Message,
+) -> Result<(), StorageError> {
+    if message.conversation_id != *conversation {
+        return Err(StorageError::InvalidRecord(
+            "steering message scope mismatch",
+        ));
+    }
+    let position: i64 = tx
+        .query_row(
+            "SELECT position FROM messages WHERE conversation_id=?1 ORDER BY position DESC LIMIT 1",
+            [&conversation.0],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(-1);
+    let position = position
+        .checked_add(1)
+        .ok_or(StorageError::CorruptDatabase)?;
+    tx.execute(
+        "INSERT INTO messages(id,conversation_id,position,role,parts_json,created_at)
+         VALUES (?1,?2,?3,?4,?5,?6)",
+        params![
+            message.id.0,
+            conversation.0,
+            position,
+            role_name(&message.role),
+            serde_json::to_string(&message.parts)?,
+            message.created_at
+        ],
+    )?;
+    for asset in message.parts.iter().flat_map(message_part_asset_ids) {
+        tx.execute(
+            "INSERT OR IGNORE INTO message_assets(message_id,asset_id) VALUES (?1,?2)",
+            params![message.id.0, asset.0],
+        )?;
+    }
+    tx.execute(
+        "UPDATE conversations SET updated_at=MAX(updated_at,?2) WHERE id=?1",
+        params![conversation.0, message.created_at],
+    )?;
+    Ok(())
 }

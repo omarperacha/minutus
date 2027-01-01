@@ -58,6 +58,40 @@ impl AppCore {
         self.persist_conversation(conversation, false)
     }
 
+    /// Appends a checked message suffix under the managed-assets lock.
+    ///
+    /// # Errors
+    /// Returns an error when storage, the expected history tail or its owner is unavailable.
+    pub fn append_conversation_suffix(
+        &self,
+        conversation: &Conversation,
+        previous_len: usize,
+        owner_request: Option<&ipc_types::RequestId>,
+    ) -> Result<(), AppCoreError> {
+        self.persist_conversation_suffix(conversation, previous_len, owner_request, None)
+    }
+
+    pub(super) fn persist_conversation_suffix(
+        &self,
+        conversation: &Conversation,
+        previous_len: usize,
+        owner_request: Option<&ipc_types::RequestId>,
+        automatic_title: Option<(&str, &str)>,
+    ) -> Result<(), AppCoreError> {
+        let _operation = self
+            .asset_operations
+            .lock()
+            .map_err(|_| AppCoreError::AssetOperationsUnavailable)?;
+        self.with_storage(|storage| {
+            storage.append_conversation_suffix(
+                conversation,
+                previous_len,
+                owner_request,
+                automatic_title,
+            )
+        })
+    }
+
     /// Replaces an existing conversation and reaps its unreferenced assets.
     ///
     /// # Errors

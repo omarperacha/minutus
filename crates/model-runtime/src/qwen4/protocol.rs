@@ -68,6 +68,13 @@ impl Qwen4Admission {
 pub enum Qwen4WorkerEvent<'a> {
     /// Native prompt evaluation has begun.
     PrefillStarted,
+    /// At least one native batch has evaluated, with prompt positions still pending.
+    PrefillProgress {
+        /// Prompt positions evaluated so far.
+        positions: u32,
+        /// Exact admitted prompt positions.
+        total: u32,
+    },
     /// Exact prompt-token count restored from the native worker's state.
     PrefixReused(u32),
     /// Native prompt evaluation has finished.
@@ -255,6 +262,12 @@ impl Generation {
                     return Err(Failure::InvalidResponse);
                 }
                 self.prefilled = position;
+                if position < self.prompt_positions {
+                    emit(Qwen4WorkerEvent::PrefillProgress {
+                        positions: position,
+                        total: self.prompt_positions,
+                    });
+                }
             }
             (Phase::Prefill, 3)
                 if self.prefilled == self.prompt_positions

@@ -10,7 +10,7 @@ const NOW: &str = "2026-08-14T12:00:00Z";
 type TestResult = Result<(), Box<dyn Error>>;
 
 struct Fixture {
-    _directory: TempDir,
+    directory: TempDir,
     path: PathBuf,
     scope: SteeringScope,
     snapshot: Conversation,
@@ -44,7 +44,7 @@ impl Fixture {
         store.begin_steering_task(&scope)?;
         Ok((
             Self {
-                _directory: directory,
+                directory,
                 path,
                 scope,
                 snapshot,
@@ -492,5 +492,52 @@ fn concurrent_late_receipt_and_delete_never_allow_a_stale_snapshot_to_win() -> T
         fixture.retry(&mut store, "one", "clarifier")?.outcome,
         SteeringOutcome::Unavailable
     );
+    Ok(())
+}
+
+mod owner_windows;
+
+#[test]
+fn preparation_preserves_text_without_admitting_a_superseded_pass() -> TestResult {
+    let (fixture, mut store) = Fixture::begin()?;
+    fixture.send(&mut store, "first", "First direction")?;
+    let first = store
+        .prepare_steering_prompt_history(&fixture.scope, 1)?
+        .ok_or("prompt history missing")?;
+    assert_eq!(first.messages.len(), 1);
+    assert_eq!(
+        store.steering_turns(&fixture.scope)?[0].progress.pass_id,
+        None
+    );
+
+    fixture.send(&mut store, "second", "Clarify the first direction")?;
+    assert!(!store.bind_steering_pass(&fixture.scope, 1, "old-pass")?);
+    assert!(
+        store
+            .prepare_steering_prompt_history(&fixture.scope, 1)?
+            .is_none()
+    );
+    let next = store
+        .prepare_steering_prompt_history(&fixture.scope, 2)?
+        .ok_or("revised prompt history missing")?;
+    assert_eq!(
+        next.messages
+            .iter()
+            .map(|message| &message.parts)
+            .collect::<Vec<_>>(),
+        [
+            &vec![MessagePart::Text {
+                text: "First direction".into()
+            }],
+            &vec![MessagePart::Text {
+                text: "Clarify the first direction".into()
+            }]
+        ]
+    );
+    assert!(store.bind_steering_pass(&fixture.scope, 2, "new-pass")?);
+    assert!(store.steering_pass_is_current(&fixture.scope, 2, "new-pass")?);
+    assert!(!store.steering_pass_is_current(&fixture.scope, 1, "old-pass")?);
+    store.stop_steering_task(&fixture.scope)?;
+    assert!(!store.steering_pass_is_current(&fixture.scope, 2, "new-pass")?);
     Ok(())
 }

@@ -281,7 +281,7 @@ fn deleting_a_conversation_during_admission_evicts_its_worker_and_rejects_the_pa
             activity: None,
             cache: Some(&deleted),
         },
-        None,
+        (None, None),
         Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
         |_, _| Ok(()),
     );
@@ -310,7 +310,7 @@ fn native_passes_reuse_the_desktop_lease_and_observe_stop_between_workers()
         app.with_active_qwen4_worker(
             &key,
             NativeChatRequest::isolated("request", activity),
-            None,
+            (None, None),
             Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
             |worker, cancel| worker.generate(&tokens, 1, cancel, |_| {}),
         )

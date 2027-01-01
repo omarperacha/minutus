@@ -26,6 +26,7 @@ use model_runtime::{GenerationEvent, InferenceError};
 use super::{EvalResult, packaged_model, provider};
 
 mod matrix;
+mod native_qwen4;
 
 const DATE: &str = "2026-12-31";
 const START: &str = "List a numbered sequence of 200 short colour names. Begin with red.";
@@ -38,6 +39,32 @@ enum Trigger {
     BeforeOutput,
     Output,
     Matrix(matrix::Case),
+    Native(native_qwen4::Case),
+}
+
+fn parse_phase(trigger: Option<&str>) -> EvalResult<Trigger> {
+    let phase = match trigger {
+        Some("registration") => Trigger::Registration,
+        Some("count") => Trigger::Count,
+        Some("before-output") => Trigger::BeforeOutput,
+        Some("output") => Trigger::Output,
+        Some("prefill") => Trigger::Matrix(matrix::Case::Prefill),
+        Some("prefill-stop") => Trigger::Matrix(matrix::Case::Stop),
+        Some("prefill-no-receipt") => Trigger::Matrix(matrix::Case::NoReceipt),
+        Some("admission") => Trigger::Matrix(matrix::Case::Admission),
+        Some("native-matrix") => Trigger::Native(native_qwen4::Case::Matrix),
+        Some("native-registration") => Trigger::Native(native_qwen4::Case::Registration),
+        Some("native-count") => Trigger::Native(native_qwen4::Case::Count),
+        Some("native-prefill") => Trigger::Native(native_qwen4::Case::Prefill),
+        Some("native-reasoning") => Trigger::Native(native_qwen4::Case::Reasoning),
+        Some("native-partial-tool") => Trigger::Native(native_qwen4::Case::PartialTool),
+        Some("native-follow-up") => Trigger::Native(native_qwen4::Case::FollowUp),
+        Some("native-output") => Trigger::Native(native_qwen4::Case::Output),
+        Some("native-stop") => Trigger::Native(native_qwen4::Case::Stop),
+        Some("native-no-receipt") => Trigger::Native(native_qwen4::Case::NoReceipt),
+        _ => return Err("unknown probe phase".into()),
+    };
+    Ok(phase)
 }
 
 pub(super) fn run() -> EvalResult<()> {
@@ -47,17 +74,7 @@ pub(super) fn run() -> EvalResult<()> {
             "pass a packaged evaluator flag, phase, new run directory and model files".into(),
         );
     };
-    let trigger = match trigger.to_str() {
-        Some("registration") => Trigger::Registration,
-        Some("count") => Trigger::Count,
-        Some("before-output") => Trigger::BeforeOutput,
-        Some("output") => Trigger::Output,
-        Some("prefill") => Trigger::Matrix(matrix::Case::Prefill),
-        Some("prefill-stop") => Trigger::Matrix(matrix::Case::Stop),
-        Some("prefill-no-receipt") => Trigger::Matrix(matrix::Case::NoReceipt),
-        Some("admission") => Trigger::Matrix(matrix::Case::Admission),
-        _ => return Err("unknown probe phase".into()),
-    };
+    let trigger = parse_phase(trigger.to_str())?;
     if std::env::var_os("ZETA_DEV_OLLAMA_ADDRESS").is_some() {
         return Err("the steering probe requires the bundled provider".into());
     }
@@ -72,6 +89,12 @@ pub(super) fn run() -> EvalResult<()> {
         .join("zeta-tokenizer");
     let (core, selection) =
         provider::initialize(&directory, &application, &tokenizer, files, packaged)?;
+    if let Trigger::Native(case) = trigger {
+        let selection = selection
+            .filter(|selection| selection.model_id == "qwen/qwen4-35b-a3b")
+            .ok_or("the signed native matrix requires Qwen4")?;
+        return native_qwen4::run(&Arc::new(core), &selection, case);
+    }
     if let Trigger::Matrix(case) = trigger {
         if packaged.is_some() {
             return Err("the signed matrix requires managed Ollama GGUF".into());

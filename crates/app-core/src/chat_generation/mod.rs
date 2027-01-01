@@ -34,7 +34,7 @@ pub(crate) use prompt::ChatPromptScope;
 #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
 pub use prompt::OllamaProbeAdmissionPhase;
 #[cfg(unix)]
-pub use qwen4::Qwen4Prompt;
+pub use qwen4::{Qwen4Prompt, Qwen4SteeringPhase};
 pub use scheduling::ToolScheduleLimits;
 
 #[cfg(test)]

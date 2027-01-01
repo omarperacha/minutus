@@ -68,6 +68,8 @@ pub(crate) struct Qwen4Service {
     active: Mutex<Option<ActiveRequest>>,
     pub(super) resident: Mutex<Option<NativeResident>>,
     unconfirmed: AtomicBool,
+    #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+    withhold_retirement: AtomicBool,
 }
 
 impl Qwen4Service {
@@ -104,9 +106,15 @@ impl Qwen4Service {
     }
 
     fn retire(&self, worker: &mut Qwen4Worker) -> Result<(), Qwen4WorkerError> {
-        worker.retire().inspect_err(|_| {
-            self.unconfirmed.store(true, Ordering::Release);
-        })
+        worker
+            .retire()
+            .inspect_err(|_| self.mark_unconfirmed_retirement())?;
+        #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+        if self.withhold_retirement.swap(false, Ordering::AcqRel) {
+            self.mark_unconfirmed_retirement();
+            return Err(Qwen4WorkerError::UnconfirmedRetirement);
+        }
+        Ok(())
     }
 
     pub(super) fn retire_glimmer(
@@ -247,6 +255,14 @@ impl Drop for ActiveLease<'_> {
 }
 
 impl AppCore {
+    /// Withholds the next native Qwen4 retirement receipt in the signed fixture.
+    #[cfg(all(debug_assertions, target_os = "macos", target_arch = "aarch64"))]
+    pub fn withhold_qwen4_retirement_for_steering_probe(&self) {
+        self.qwen4
+            .withhold_retirement
+            .store(true, Ordering::Release);
+    }
+
     /// Installs the desktop-owned native executable configuration before sharing the app.
     #[must_use]
     pub fn with_qwen4_worker(mut self, executable: PinnedQwen4Worker) -> Self {
@@ -273,7 +289,7 @@ impl AppCore {
         self.with_active_qwen4_worker(
             key,
             NativeChatRequest::isolated(request_id, Some(activity)),
-            None,
+            (None, None),
             Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
             |_, _| Ok(()),
         )
@@ -303,7 +319,7 @@ impl AppCore {
         request: NativeChatRequest<'_>,
         chat: &Qwen4Chat<'_>,
         limits: (u32, u32),
-        cancellation: Option<&AtomicBool>,
+        cancellation: (Option<&AtomicBool>, Option<&DownloadCancellation>),
     ) -> Result<Qwen4Admission, AppCoreError> {
         let (context, output) = limits;
         self.with_active_qwen4_worker(
@@ -334,7 +350,7 @@ impl AppCore {
         self.with_active_qwen4_worker(
             key,
             NativeChatRequest::isolated(generation_id, None),
-            None,
+            (None, None),
             Qwen4WorkerMode::Inference(QWEN4_CONTEXT_TOKENS),
             |worker, cancel| worker.generate(tokens, output_tokens, cancel, emit),
         )
@@ -357,7 +373,7 @@ impl AppCore {
             key,
             NativeChatRequest::isolated(generation_id, None),
             chat,
-            (QWEN4_CONTEXT_TOKENS, output_tokens),
+            ((QWEN4_CONTEXT_TOKENS, output_tokens), None),
             admit,
             emit,
         )
@@ -368,15 +384,14 @@ impl AppCore {
         key: &ModelKey,
         request: NativeChatRequest<'_>,
         chat: &Qwen4Chat<'_>,
-        limits: (u32, u32),
+        ((context, output_tokens), pass_cancellation): ((u32, u32), Option<&DownloadCancellation>),
         admit: impl FnOnce(Qwen4Admission) -> bool,
         emit: impl FnMut(Qwen4WorkerEvent<'_>),
     ) -> Result<Qwen4Finish, AppCoreError> {
-        let (context, output_tokens) = limits;
         self.with_active_qwen4_worker(
             key,
             request,
-            None,
+            (None, pass_cancellation),
             Qwen4WorkerMode::Inference(context),
             |worker, cancel| worker.generate_chat(chat, output_tokens, cancel, admit, emit),
         )
@@ -391,7 +406,7 @@ impl AppCore {
         self.with_active_qwen4_worker(
             key,
             NativeChatRequest::isolated(request.0, Some(request.1)),
-            None,
+            (None, None),
             Qwen4WorkerMode::OutputTokenizer,
             |worker, cancel| worker.count_output(text, cancel),
         )
@@ -401,7 +416,7 @@ impl AppCore {
         &self,
         key: &ModelKey,
         request: NativeChatRequest<'_>,
-        cancellation: Option<&AtomicBool>,
+        (cancellation, pass_cancellation): (Option<&AtomicBool>, Option<&DownloadCancellation>),
         mode: Qwen4WorkerMode,
         run: impl FnOnce(&mut Qwen4Worker, &DownloadCancellation) -> Result<T, Qwen4WorkerError>,
     ) -> Result<T, AppCoreError> {
@@ -416,10 +431,12 @@ impl AppCore {
         } else {
             Some(self.foreground_activity.begin_chat()?)
         };
-        let cancel = activity.map_or_else(
-            DownloadCancellation::new,
-            ChatActivityLease::worker_cancellation,
-        );
+        let cancel = pass_cancellation.cloned().unwrap_or_else(|| {
+            activity.map_or_else(
+                DownloadCancellation::new,
+                ChatActivityLease::worker_cancellation,
+            )
+        });
         if cancel.is_cancelled() || cancellation.is_some_and(|flag| flag.load(Ordering::Acquire)) {
             return Err(Qwen4WorkerError::Cancelled.into());
         }
@@ -477,7 +494,7 @@ impl AppCore {
             WorkerInput {
                 executable,
                 key,
-                cache,
+                cache: cache.filter(|_| pass_cancellation.is_none()),
                 mode,
                 files,
             },

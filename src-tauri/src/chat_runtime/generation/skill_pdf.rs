@@ -1,5 +1,6 @@
 //! Native approval and artifact delivery for the pinned PDF skill operation.
 
+use super::steering_owner::OwnerWindow;
 use app_core::{AppCore, ChatActivityLease};
 use ipc_types::{Conversation, IpcError};
 use model_runtime::{ParsedToolCall, PromptToolDefinition};
@@ -9,7 +10,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 use crate::{chat_tools::ChatToolWorkspace, workspace_bookmark};
 
 use super::{
-    skill_python::{Outcome, save_new_artifact},
+    skill_python::{Outcome, live_modal_value, save_new_artifact},
     skills::SkillTurn,
 };
 
@@ -36,6 +37,7 @@ pub(super) fn run(
     workspaces: &[ChatToolWorkspace],
     skill: &SkillTurn,
     calls: &[ParsedToolCall],
+    owner: Option<&OwnerWindow<'_>>,
 ) -> Result<Outcome, IpcError> {
     let [call] = calls else {
         return Err(IpcError::invalid_request("Call skill.fill_pdf by itself"));
@@ -79,11 +81,13 @@ pub(super) fn run(
         fields,
     )?;
     drop(access);
-    let accepted = !activity.is_cancelled() && app.dialog().message(format!(
+    let accepted = live_modal_value(activity, || {
+        app.dialog().message(format!(
         "Allow the reviewed PDF skill to fill a copy of this form?\n\nWorkspace: {}\nSource: {input}\nSkill revision: {}\nFields: {}\n\nMinutus will ask where to save the filled copy.",
         workspace.display_name, skill.active().revision(), review.fields()
-    )).title("Run PDF skill?").buttons(MessageDialogButtons::OkCancelCustom("Run once".into(), "Cancel".into())).blocking_show();
-    if !accepted || activity.is_cancelled() {
+    )).title("Run PDF skill?").buttons(MessageDialogButtons::OkCancelCustom("Run once".into(), "Cancel".into())).blocking_show()
+    });
+    if accepted != Some(true) {
         return Ok(Outcome::Declined);
     }
     let outcome = core.fill_confirmed_skill_pdf(review).and_then(|bytes| {
@@ -94,6 +98,7 @@ pub(super) fn run(
             "Filled form.pdf",
             "PDF document",
             "pdf",
+            owner,
         )
     });
     Ok(outcome.unwrap_or_else(Outcome::Failed))

@@ -8,6 +8,8 @@ use crate::{ApplicationStore, StorageError};
 mod effects;
 mod history;
 mod intake;
+mod owner_window;
+pub use owner_window::{SteeringArtifactAttempt, SteeringDispatch, SteeringOwnerWindow};
 
 #[cfg(test)]
 mod tests;
@@ -65,6 +67,8 @@ pub enum SteeringOutcome {
     Full,
     /// The supplied ID is already bound to another text.
     Conflict,
+    /// The current operation cannot safely accept steering. No input was accepted.
+    OperationUnavailable,
     /// The task or conversation is unavailable in this scope.
     Unavailable,
     /// No recorded receipt exists for this input in an active task.
@@ -223,7 +227,9 @@ fn insert_task(
     validate_scope(scope)?;
     let inserted = tx.execute(
         "INSERT INTO steering_tasks (id, conversation_id, predecessor, state)
-         SELECT ?1,id,?4,'active' FROM conversations WHERE id=?2 AND project_id=?3",
+         SELECT ?1,c.id,?4,'active' FROM conversations c WHERE c.id=?2 AND c.project_id=?3
+         AND NOT EXISTS (SELECT 1 FROM steering_owner_windows w JOIN steering_tasks t
+            ON t.id=w.task_id WHERE t.conversation_id=c.id)",
         params![
             scope.task_id.0,
             scope.conversation_id.0,

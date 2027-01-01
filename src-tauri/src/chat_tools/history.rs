@@ -26,8 +26,14 @@ pub(crate) fn persist_tool_exchanges(
     submitted_assets: &[AssetId],
     binding_sha256: &str,
 ) -> Result<(), IpcError> {
-    #[cfg(not(debug_assertions))]
-    let _ = request_id;
+    let uncertain = exchanges.iter().any(|exchange| match exchange {
+        Err(_) => true,
+        Ok(exchange) => matches!(exchange.result.outcome, ToolOutcome::Failed { .. }),
+    });
+    if uncertain {
+        core.with_storage(|store| store.note_steering_owner_uncertainty(request_id))
+            .map_err(app_core_error)?;
+    }
     let exchanges = exchanges.into_iter().collect::<Result<Vec<_>, _>>()?;
     let inspected_asset_ids = exchanges
         .iter()
@@ -56,6 +62,7 @@ pub(crate) fn persist_tool_exchanges(
             request: exchange.request.clone(),
         });
     }
+    let previous_len = conversation.messages.len();
     conversation.messages.push(Message {
         id: MessageId(uuid::Uuid::now_v7().to_string()),
         conversation_id: conversation.id.clone(),
@@ -84,7 +91,10 @@ pub(crate) fn persist_tool_exchanges(
         });
     }
     conversation.updated_at.clone_from(&created_at);
-    if let Err(error) = core.update_conversation(conversation) {
+    if let Err(error) =
+        core.append_conversation_suffix(conversation, previous_len, Some(request_id))
+    {
+        let _ = core.with_storage(|store| store.note_steering_owner_uncertainty(request_id));
         for asset_id in &inspected_asset_ids {
             let _ = core.discard_unreferenced_image(asset_id);
         }

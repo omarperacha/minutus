@@ -81,6 +81,12 @@ impl Qwen4StreamDecoder {
         })
     }
 
+    /// Whether the decoder has accumulated an incomplete native tool invocation.
+    #[must_use]
+    pub fn is_buffering_tool_call(&self) -> bool {
+        self.channel == Channel::Tool && !self.tool.is_empty()
+    }
+
     /// Classifies one validated worker event and emits bounded UTF-8 fragments.
     pub fn push(&mut self, event: Qwen4WorkerEvent<'_>, mut emit: impl FnMut(GenerationEvent)) {
         if self.channel == Channel::Closed {
