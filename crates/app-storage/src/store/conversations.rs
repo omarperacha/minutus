@@ -19,6 +19,15 @@ impl ApplicationStore {
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM steering_tasks WHERE conversation_id = ?1)",
+            [&conversation.id.0],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Err(StorageError::InvalidRecord(
+                "steering history requires an ordered write",
+            ));
+        }
         transaction.execute(
             "INSERT INTO conversations (id, title, created_at, updated_at, project_id)
              VALUES (?1, ?2, ?3, ?4, ?5)
@@ -329,7 +338,7 @@ impl ApplicationStore {
     }
 }
 
-fn message_part_asset_ids(part: &MessagePart) -> Vec<&AssetId> {
+pub(super) fn message_part_asset_ids(part: &MessagePart) -> Vec<&AssetId> {
     match part {
         MessagePart::Asset { asset_id } => vec![asset_id],
         MessagePart::ToolResult { result } => match &result.outcome {
@@ -384,7 +393,7 @@ fn validate_conversation_title(title: &str) -> Result<(), StorageError> {
     Ok(())
 }
 
-const fn role_name(role: &MessageRole) -> &'static str {
+pub(super) const fn role_name(role: &MessageRole) -> &'static str {
     match role {
         MessageRole::User => "user",
         MessageRole::Assistant => "assistant",

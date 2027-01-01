@@ -70,6 +70,7 @@ fn glimmer_retirement_preserves_chat_and_records_replacement_once() -> Result<()
         ],
     )?;
     let original = store.conversation(&chat)?;
+    crate::migration::remove_steering_schema_for_legacy_fixture(&store.connection)?;
     store.connection.execute_batch(
         "ALTER TABLE conversations DROP COLUMN glimmer_replaced;
          DELETE FROM schema_migrations WHERE version = 27;

@@ -39,6 +39,7 @@ mod projects;
 mod rich_evidence;
 mod semantic_compaction;
 mod skills;
+pub(crate) mod steering;
 mod workspaces;
 
 use assets::query_unreferenced_assets;
@@ -60,6 +61,8 @@ pub struct ApplicationStore {
     connection: Connection,
     // Live workflow claims cannot cross handles or survive reopening a database.
     contract_attempt_owner: std::sync::Arc<()>,
+    #[cfg(test)]
+    fail_next_steering_ack: bool,
 }
 
 impl ApplicationStore {
@@ -79,6 +82,8 @@ impl ApplicationStore {
         Ok(Self {
             connection,
             contract_attempt_owner: std::sync::Arc::new(()),
+            #[cfg(test)]
+            fail_next_steering_ack: false,
         })
     }
 

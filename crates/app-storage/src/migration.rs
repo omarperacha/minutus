@@ -11,16 +11,38 @@ use schema::{
     MIGRATION_8, MIGRATION_9, MIGRATION_10, MIGRATION_11, MIGRATION_12, MIGRATION_13, MIGRATION_14,
     MIGRATION_15, MIGRATION_16, MIGRATION_17, MIGRATION_18, MIGRATION_19, MIGRATION_20,
     MIGRATION_21, MIGRATION_22, MIGRATION_23, MIGRATION_24, MIGRATION_25, MIGRATION_26,
-    MIGRATION_27,
+    MIGRATION_27, MIGRATION_28,
 };
 
 /// `SQLite` application identifier for ASCII `ZETA`.
 const APPLICATION_ID: u32 = 0x5A45_5441;
 
-/// Latest schema version understood by this build.
-pub const SCHEMA_VERSION: u32 = 27;
+// Fixtures that rewind a current database must also remove the later schema.
+#[cfg(test)]
+pub(crate) fn remove_steering_schema_for_legacy_fixture(
+    connection: &rusqlite::Connection,
+) -> rusqlite::Result<()> {
+    connection.execute_batch(
+        "DROP TRIGGER steering_prevent_resurrection;
+         DROP TRIGGER steering_retain_deleted_identity;
+         DROP TABLE steering_effects;
+         DROP TABLE steering_passes;
+         DROP TABLE steering_receipts;
+         DROP TABLE steering_tasks;
+         DROP TABLE steering_deleted_conversations;
+         DELETE FROM schema_migrations WHERE version = 28;",
+    )
+}
 
-const REQUIRED_TABLES: [&str; 37] = [
+/// Latest schema version understood by this build.
+pub const SCHEMA_VERSION: u32 = 28;
+
+const REQUIRED_TABLES: [&str; 42] = [
+    "steering_tasks",
+    "steering_receipts",
+    "steering_passes",
+    "steering_effects",
+    "steering_deleted_conversations",
     "installed_skills",
     "contract_workflow_declarations",
     "contract_workflow_preparations",
@@ -89,7 +111,7 @@ const REQUIRED_WORKFLOW_TRIGGERS: [&str; 9] = [
     "contract_observation_immutable",
 ];
 
-const MIGRATIONS: [&str; 27] = [
+const MIGRATIONS: [&str; 28] = [
     MIGRATION_1,
     MIGRATION_2,
     MIGRATION_3,
@@ -117,6 +139,7 @@ const MIGRATIONS: [&str; 27] = [
     MIGRATION_25,
     MIGRATION_26,
     MIGRATION_27,
+    MIGRATION_28,
 ];
 
 pub(crate) fn initialize(connection: &mut Connection) -> Result<(), StorageError> {
@@ -207,6 +230,10 @@ fn validate(connection: &Connection) -> Result<(), StorageError> {
     for name in REQUIRED_NONCE_TRIGGERS
         .into_iter()
         .chain(REQUIRED_WORKFLOW_TRIGGERS)
+        .chain([
+            "steering_retain_deleted_identity",
+            "steering_prevent_resurrection",
+        ])
     {
         let count: i64 = connection.query_row(
             "SELECT count(*) FROM sqlite_schema WHERE type='trigger' AND name=?1",

@@ -36,3 +36,5 @@ mod v26;
 pub(super) use v26::MIGRATION_26;
 mod v27;
 pub(super) use v27::MIGRATION_27;
+mod v28;
+pub(super) use v28::MIGRATION_28;
